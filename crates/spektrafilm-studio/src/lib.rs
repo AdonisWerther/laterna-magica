@@ -1,6 +1,7 @@
 //! Shared Spektrafilm Studio engine: recipes, portable user store, ICC-aware I/O,
 //! profile catalog/updater, scanner FX, tiled full-res export, and 3-mode rendering.
 
+pub mod analog_defects;
 pub mod catalog;
 pub mod chromatic_aberration;
 pub mod engine;
