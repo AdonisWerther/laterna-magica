@@ -3,9 +3,12 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{
-    LutEntry, PresetSummary, StudioRecipe, UserStore, WorkingColorSpace, WorkflowMode,
-    is_raw_extension,
+    LutEntry, OverlayManifest, PresetSummary, ProfileSummary, RemoteReleaseInfo, StudioRecipe,
+    UserStore, WorkingColorSpace, WorkflowMode, is_raw_extension, prettify_profile_id,
+    read_overlay_manifest,
 };
+
+use crate::theme::StudioThemeConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DroppedFileKind {
@@ -13,6 +16,7 @@ pub enum DroppedFileKind {
     Lut,
     Recipe,
     PresetBundle,
+    SpektrafilmArchive,
     Unsupported,
 }
 
@@ -40,6 +44,7 @@ pub fn classify_dropped_file(path: &Path) -> DroppedFileKind {
         Some("jpg" | "jpeg" | "png" | "tif" | "tiff") => DroppedFileKind::Image,
         Some("cube" | "vlt") => DroppedFileKind::Lut,
         Some("json") => DroppedFileKind::Recipe,
+        Some("zip") => DroppedFileKind::SpektrafilmArchive,
         _ => DroppedFileKind::Unsupported,
     }
 }
@@ -50,12 +55,53 @@ pub enum CompareMode {
     Split,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Film,
+    Optics,
+    Grain,
+    Darkroom,
+    Scanner,
+    Lut,
+    Setup,
+}
+
+impl InspectorTab {
+    pub const ALL: &'static [InspectorTab] = &[
+        InspectorTab::Film,
+        InspectorTab::Optics,
+        InspectorTab::Grain,
+        InspectorTab::Darkroom,
+        InspectorTab::Scanner,
+        InspectorTab::Lut,
+        InspectorTab::Setup,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Film => "Film",
+            Self::Optics => "Optik",
+            Self::Grain => "Korn",
+            Self::Darkroom => "Labor",
+            Self::Scanner => "Scan",
+            Self::Lut => "LUT",
+            Self::Setup => "Setup",
+        }
+    }
+}
+
 /// Core UI state testable without creating a native window.
 pub struct StudioAppState {
     pub store: UserStore,
+    pub theme: StudioThemeConfig,
+    pub theme_dirty: bool,
     pub recipe: StudioRecipe,
+    pub active_tab: InspectorTab,
+    pub film_category_filter: String,
     pub film_profiles: Vec<String>,
     pub print_profiles: Vec<String>,
+    pub film_catalog: Vec<ProfileSummary>,
+    pub print_catalog: Vec<ProfileSummary>,
     pub presets: Vec<PresetSummary>,
     pub luts: Vec<LutEntry>,
     pub selected_preset_id: Option<String>,
@@ -68,6 +114,8 @@ pub struct StudioAppState {
     pub last_backend: String,
     pub compare_mode: CompareMode,
     pub split_ratio: f32,
+    pub dragging_split: bool,
+    pub show_histogram: bool,
     pub zoom: f32,
     pub last_fit_scale: f32,
     pub pan: [f32; 2],
@@ -79,6 +127,12 @@ pub struct StudioAppState {
     pub s9_export_size: usize,
     pub batch_input_dir: Option<PathBuf>,
     pub batch_output_dir: Option<PathBuf>,
+    // Spektrafilm data/profile updater state
+    pub overlay_manifest: Option<OverlayManifest>,
+    pub updater_repo: String,
+    pub updater_remote: Option<RemoteReleaseInfo>,
+    pub updater_busy: bool,
+    pub updater_status: Option<String>,
     pub status_message: String,
     pub error_message: Option<String>,
 }
@@ -91,11 +145,19 @@ impl StudioAppState {
     ) -> Self {
         let presets = store.list_presets().unwrap_or_default();
         let luts = store.list_luts().unwrap_or_default();
+        let theme = StudioThemeConfig::load_or_default(&store.ui_theme_path());
+        let overlay_manifest = read_overlay_manifest(&store.spektrafilm_overlay_dir());
         Self {
             store,
+            theme,
+            theme_dirty: false,
             recipe: StudioRecipe::default(),
+            active_tab: InspectorTab::Film,
+            film_category_filter: "Alle".to_string(),
             film_profiles,
             print_profiles,
+            film_catalog: Vec::new(),
+            print_catalog: Vec::new(),
             presets,
             luts,
             selected_preset_id: None,
@@ -108,6 +170,8 @@ impl StudioAppState {
             last_backend: "GPU".to_string(),
             compare_mode: CompareMode::Off,
             split_ratio: 0.5,
+            dragging_split: false,
+            show_histogram: true,
             zoom: 1.0,
             last_fit_scale: 1.0,
             pan: [0.0, 0.0],
@@ -119,14 +183,64 @@ impl StudioAppState {
             s9_export_size: 33,
             batch_input_dir: None,
             batch_output_dir: None,
+            overlay_manifest,
+            updater_repo: "andreavolpato/spektrafilm".to_string(),
+            updater_remote: None,
+            updater_busy: false,
+            updater_status: None,
             status_message: "Bereit – Foto oder Lumix-LUT laden".to_string(),
             error_message: None,
         }
     }
 
+    pub fn set_catalogs(&mut self, films: Vec<ProfileSummary>, prints: Vec<ProfileSummary>) {
+        self.film_profiles = films.iter().map(|f| f.id.clone()).collect();
+        self.print_profiles = prints.iter().map(|p| p.id.clone()).collect();
+        self.film_catalog = films;
+        self.print_catalog = prints;
+        self.overlay_manifest = read_overlay_manifest(&self.store.spektrafilm_overlay_dir());
+    }
+
+    pub fn active_film_summary(&self) -> Option<&ProfileSummary> {
+        self.film_catalog
+            .iter()
+            .find(|f| f.id == self.recipe.film_profile)
+    }
+
+    pub fn active_film_display_name(&self) -> String {
+        if self.recipe.mode == WorkflowMode::LutPlusAnalogOptics {
+            return self
+                .recipe
+                .lut
+                .lut_name
+                .clone()
+                .unwrap_or_else(|| "LUT + Analog-Optik".to_string());
+        }
+        self.active_film_summary()
+            .map(|s| s.display_name.clone())
+            .unwrap_or_else(|| prettify_profile_id(&self.recipe.film_profile))
+    }
+
+    pub fn select_film_profile(&mut self, id: &str) {
+        self.recipe.film_profile = id.to_string();
+        self.recipe.print_profile = None;
+        self.recipe.runtime.film_render.development_time = None;
+        // Automatically configure positive slide films cleanly (avoiding paper inversion)
+        if let Some(info) = self.film_catalog.iter().find(|f| f.id == id) {
+            if info.is_positive {
+                self.recipe.scan_film = true;
+                self.recipe.force_print_positive = false;
+            } else {
+                self.recipe.scan_film = false;
+            }
+        }
+        self.mark_dirty();
+    }
+
     pub fn refresh_user_library(&mut self) {
         self.presets = self.store.list_presets().unwrap_or_default();
         self.luts = self.store.list_luts().unwrap_or_default();
+        self.overlay_manifest = read_overlay_manifest(&self.store.spektrafilm_overlay_dir());
     }
 
     pub fn mark_dirty(&mut self) {
@@ -143,6 +257,11 @@ impl StudioAppState {
     pub fn set_mode(&mut self, mode: WorkflowMode) {
         if self.recipe.mode != mode {
             self.recipe.mode = mode;
+            if mode == WorkflowMode::LutPlusAnalogOptics
+                && matches!(self.active_tab, InspectorTab::Film | InspectorTab::Darkroom)
+            {
+                self.active_tab = InspectorTab::Lut;
+            }
             self.mark_dirty();
         }
     }

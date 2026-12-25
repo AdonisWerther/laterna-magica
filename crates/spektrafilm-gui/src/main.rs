@@ -8,17 +8,22 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{ColorImage, ComboBox, RichText, TextureHandle, TextureOptions};
+use egui::{ColorImage, ComboBox, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions};
 use spektrafilm_gui::canvas;
+use spektrafilm_gui::components::{accent_button, pill_button};
 use spektrafilm_gui::export_dialog::{self, DialogAction};
+use spektrafilm_gui::histogram::PreviewHistogram;
 use spektrafilm_gui::panels::{self, PanelAction};
 use spektrafilm_gui::state::{CompareMode, DroppedFileKind, StudioAppState, classify_dropped_file};
-use spektrafilm_gui::theme::{self, ACCENT_AMBER, TEXT_MUTED};
+use spektrafilm_gui::theme;
 use spektrafilm_lut::sanitize_lumix_filename;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    ExportBackend, LoadedImage, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
-    encode_linear_rec2020_to_space, is_raw_extension, load_image, save_image,
+    ExportBackend, LoadedImage, RemoteReleaseInfo, StudioEngine, StudioRecipe, UserStore,
+    WorkingColorSpace, check_github_latest_release, download_and_install_release,
+    encode_linear_rec2020_to_space, import_profile_json, import_spektrafilm_archive,
+    import_spektrafilm_directory, is_raw_extension, load_image, reset_overlay, rollback_overlay,
+    save_image,
 };
 
 const PREVIEW_MAX_DIM: u32 = 1600;
@@ -32,10 +37,13 @@ enum WorkerMsg {
     PreviewDone {
         generation: u64,
         image: ColorImage,
+        histogram: PreviewHistogram,
         elapsed_ms: u64,
         backend: String,
     },
     JobFinished(String),
+    GithubReleaseFound(RemoteReleaseInfo),
+    SpektrafilmUpdated(String),
     Error(String),
 }
 
@@ -45,6 +53,7 @@ struct SpektrafilmStudioApp {
     loaded_image: Option<Arc<LoadedImage>>,
     original_tex: Option<TextureHandle>,
     processed_tex: Option<TextureHandle>,
+    histogram: Option<PreviewHistogram>,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
     render_gen: u64,
@@ -55,17 +64,29 @@ struct SpektrafilmStudioApp {
 
 impl SpektrafilmStudioApp {
     fn new(cc: &eframe::CreationContext<'_>, initial_file: Option<PathBuf>) -> Self {
-        theme::apply_darkroom_theme(&cc.egui_ctx);
+        theme::install_studio_fonts(&cc.egui_ctx);
 
         let data_dir = locate_data_dir();
         let store = UserStore::default_portable_near_exe();
-        let engine = Arc::new(
-            StudioEngine::new(&data_dir)
-                .unwrap_or_else(|e| panic!("Spektrafilm data/ nicht gefunden ({}): {e:#}", data_dir.display())),
-        );
-        let films = engine.list_film_profiles().unwrap_or_default();
-        let papers = engine.list_print_profiles().unwrap_or_default();
-        let state = StudioAppState::new(store, films, papers);
+        let engine = Arc::new(StudioEngine::new(&data_dir).unwrap_or_else(|e| {
+            panic!(
+                "Spektrafilm data/ nicht gefunden ({}): {e:#}",
+                data_dir.display()
+            )
+        }));
+
+        let overlay = store.spektrafilm_overlay_dir();
+        let film_summaries = engine
+            .list_film_profile_summaries(Some(&overlay))
+            .unwrap_or_default();
+        let print_summaries = engine
+            .list_print_profile_summaries(Some(&overlay))
+            .unwrap_or_default();
+
+        let mut state = StudioAppState::new(store, Vec::new(), Vec::new());
+        state.set_catalogs(film_summaries, print_summaries);
+        theme::apply_studio_theme(&cc.egui_ctx, &state.theme);
+
         let (tx, rx) = mpsc::channel();
 
         let mut app = Self {
@@ -74,6 +95,7 @@ impl SpektrafilmStudioApp {
             loaded_image: None,
             original_tex: None,
             processed_tex: None,
+            histogram: None,
             tx,
             rx,
             render_gen: 0,
@@ -88,6 +110,19 @@ impl SpektrafilmStudioApp {
         app
     }
 
+    fn reload_profile_catalogs(&mut self) {
+        let overlay = self.state.store.spektrafilm_overlay_dir();
+        let films = self
+            .engine
+            .list_film_profile_summaries(Some(&overlay))
+            .unwrap_or_default();
+        let prints = self
+            .engine
+            .list_print_profile_summaries(Some(&overlay))
+            .unwrap_or_default();
+        self.state.set_catalogs(films, prints);
+    }
+
     fn handle_file_path(&mut self, path: &Path, ctx: &egui::Context) {
         self.state.error_message = None;
         match classify_dropped_file(path) {
@@ -98,17 +133,25 @@ impl SpektrafilmStudioApp {
                 }
             }
             DroppedFileKind::Recipe => {
-                match std::fs::read_to_string(path).and_then(|s| {
-                    StudioRecipe::from_json_str(&s)
-                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
-                }) {
-                    Ok(rec) => {
+                // Support both StudioRecipe `.json` and raw Spektrafilm film/paper profile `.json`!
+                if let Ok(raw) = std::fs::read_to_string(path) {
+                    if let Ok(rec) = StudioRecipe::from_json_str(&raw) {
                         self.state.recipe = rec;
                         self.state.mark_dirty();
                         self.state.status_message = format!("Rezept geladen: {}", path.display());
+                        return;
+                    }
+                }
+                let overlay = self.state.store.spektrafilm_overlay_dir();
+                match import_profile_json(path, &overlay) {
+                    Ok(summary) => {
+                        self.reload_profile_catalogs();
+                        self.state.status_message =
+                            format!("Spektrafilm-Profil importiert: {}", summary.display_name);
                     }
                     Err(e) => {
-                        self.state.error_message = Some(format!("Rezept konnte nicht geladen werden: {e}"));
+                        self.state.error_message =
+                            Some(format!("JSON weder Rezept noch Spektrafilm-Profil: {e:#}"));
                     }
                 }
             }
@@ -123,8 +166,26 @@ impl SpektrafilmStudioApp {
                     self.state.error_message = Some(format!("Bundle-Import fehlgeschlagen: {e:#}"));
                 }
             },
+            DroppedFileKind::SpektrafilmArchive => {
+                let overlay = self.state.store.spektrafilm_overlay_dir();
+                match import_spektrafilm_archive(path, &overlay, None) {
+                    Ok(rep) => {
+                        self.reload_profile_catalogs();
+                        self.state.status_message = format!(
+                            "Spektrafilm-Update installiert: {} Profile, {} Assets ({})",
+                            rep.profiles_imported, rep.assets_imported, rep.source_label
+                        );
+                        self.state.mark_dirty();
+                    }
+                    Err(e) => {
+                        self.state.error_message =
+                            Some(format!("Spektrafilm-Archiv konnte nicht importiert werden: {e:#}"));
+                    }
+                }
+            }
             DroppedFileKind::Unsupported => {
-                self.state.error_message = Some(format!("Dateityp nicht unterstützt: {}", path.display()));
+                self.state.error_message =
+                    Some(format!("Dateityp nicht unterstützt: {}", path.display()));
             }
         }
     }
@@ -136,13 +197,18 @@ impl SpektrafilmStudioApp {
             .recipe
             .input_color_space_override
             .unwrap_or(self.state.recipe.export.output_color_space);
-        self.state.status_message = format!("Lade {}…", path.file_name().unwrap_or_default().to_string_lossy());
+        self.state.status_message = format!(
+            "Lade {}…",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
         self.state.preview_rendering = true;
         std::thread::spawn(move || {
             match load_image(&path, fallback) {
                 Ok(loaded) => {
-                    let preview_orig =
-                        spektrafilm_studio::engine::resize_max_dim(&loaded.linear_rec2020, PREVIEW_MAX_DIM);
+                    let preview_orig = spektrafilm_studio::engine::resize_max_dim(
+                        &loaded.linear_rec2020,
+                        PREVIEW_MAX_DIM,
+                    );
                     let display = imagebuf_to_egui_color_image(&preview_orig);
                     let _ = tx.send(WorkerMsg::ImageLoaded {
                         path,
@@ -151,7 +217,9 @@ impl SpektrafilmStudioApp {
                     });
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!("Bild konnte nicht geladen werden: {e:#}")));
+                    let _ = tx.send(WorkerMsg::Error(format!(
+                        "Bild konnte nicht geladen werden: {e:#}"
+                    )));
                 }
             }
             ctx.request_repaint();
@@ -181,9 +249,11 @@ impl SpektrafilmStudioApp {
             ) {
                 Ok(res) => {
                     let display = imagebuf_to_egui_color_image(&res.linear_rec2020);
+                    let histogram = PreviewHistogram::from_color_image(&display);
                     let _ = tx.send(WorkerMsg::PreviewDone {
                         generation,
                         image: display,
+                        histogram,
                         elapsed_ms: res.elapsed_ms,
                         backend: res.backend_used,
                     });
@@ -208,20 +278,32 @@ impl SpektrafilmStudioApp {
         let cancel = self.cancel_export.clone();
         cancel.store(false, Ordering::Relaxed);
         self.busy_export = true;
-        self.state.status_message = format!("Exportiere 100% Originalauflösung nach {}…", out_path.display());
+        self.state.status_message = format!(
+            "Exportiere 100% Originalauflösung nach {}…",
+            out_path.display()
+        );
 
         std::thread::spawn(move || {
-            // Delegate true f64 reference export to sibling `spektrafilm-f64.exe` when present
             if recipe.export.backend == ExportBackend::CpuF64 {
                 if let (Some(src_path), Some(f64_bin)) = (input_path.as_deref(), locate_f64_cli()) {
-                    match run_f64_subprocess(&f64_bin, src_path, &out_path, &recipe, engine.data_dir(), store.root(), &cancel) {
+                    match run_f64_subprocess(
+                        &f64_bin,
+                        src_path,
+                        &out_path,
+                        &recipe,
+                        engine.data_dir(),
+                        store.root(),
+                        &cancel,
+                    ) {
                         Ok(msg) => {
                             let _ = tx.send(WorkerMsg::JobFinished(msg));
                             ctx.request_repaint();
                             return;
                         }
                         Err(e) => {
-                            let _ = tx.send(WorkerMsg::Error(format!("f64 Referenz-Export fehlgeschlagen: {e:#}")));
+                            let _ = tx.send(WorkerMsg::Error(format!(
+                                "f64 Referenz-Export fehlgeschlagen: {e:#}"
+                            )));
                             ctx.request_repaint();
                             return;
                         }
@@ -315,7 +397,58 @@ impl SpektrafilmStudioApp {
                     )));
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!("LUT-Export fehlgeschlagen: {e:#}")));
+                    let _ = tx.send(WorkerMsg::Error(format!(
+                        "LUT-Export fehlgeschlagen: {e:#}"
+                    )));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_github_check(&mut self, ctx: egui::Context) {
+        let repo = self.state.updater_repo.clone();
+        let tx = self.tx.clone();
+        self.state.updater_busy = true;
+        self.state.updater_status = Some(format!("Prüfe GitHub ({repo})…"));
+        std::thread::spawn(move || {
+            match check_github_latest_release(&repo) {
+                Ok(info) => {
+                    let _ = tx.send(WorkerMsg::GithubReleaseFound(info));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Error(format!(
+                        "GitHub-Prüfung fehlgeschlagen: {e:#}"
+                    )));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_github_install(&mut self, ctx: egui::Context) {
+        let Some(release) = self.state.updater_remote.clone() else {
+            return;
+        };
+        let overlay = self.state.store.spektrafilm_overlay_dir();
+        let tx = self.tx.clone();
+        self.state.updater_busy = true;
+        self.state.updater_status = Some(format!(
+            "Lade {} ({}) herunter…",
+            release.repo, release.tag_name
+        ));
+        std::thread::spawn(move || {
+            match download_and_install_release(&release, &overlay) {
+                Ok(rep) => {
+                    let _ = tx.send(WorkerMsg::SpektrafilmUpdated(format!(
+                        "Update installiert: {} Profile, {} Assets aus {}",
+                        rep.profiles_imported, rep.assets_imported, rep.source_label
+                    )));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::Error(format!(
+                        "Spektrafilm-Update fehlgeschlagen: {e:#}"
+                    )));
                 }
             }
             ctx.request_repaint();
@@ -354,6 +487,7 @@ impl SpektrafilmStudioApp {
                 WorkerMsg::PreviewDone {
                     generation,
                     image,
+                    histogram,
                     elapsed_ms,
                     backend,
                 } => {
@@ -363,6 +497,7 @@ impl SpektrafilmStudioApp {
                             image,
                             TextureOptions::LINEAR,
                         ));
+                        self.histogram = Some(histogram);
                         self.state.last_render_ms = Some(elapsed_ms);
                         self.state.last_backend = backend;
                         self.state.preview_rendering = false;
@@ -372,8 +507,24 @@ impl SpektrafilmStudioApp {
                     self.busy_export = false;
                     self.state.status_message = msg;
                 }
+                WorkerMsg::GithubReleaseFound(info) => {
+                    self.state.updater_busy = false;
+                    self.state.updater_status = Some(format!(
+                        "Gefunden: {} ({}) — bereit zum Installieren",
+                        info.name, info.tag_name
+                    ));
+                    self.state.updater_remote = Some(info);
+                }
+                WorkerMsg::SpektrafilmUpdated(msg) => {
+                    self.state.updater_busy = false;
+                    self.state.updater_status = Some(msg.clone());
+                    self.state.status_message = msg;
+                    self.reload_profile_catalogs();
+                    self.state.mark_dirty();
+                }
                 WorkerMsg::Error(err) => {
                     self.busy_export = false;
+                    self.state.updater_busy = false;
                     self.state.preview_rendering = false;
                     self.state.error_message = Some(err);
                 }
@@ -385,6 +536,11 @@ impl SpektrafilmStudioApp {
 impl eframe::App for SpektrafilmStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
+
+        if self.state.theme_dirty {
+            theme::apply_studio_theme(ctx, &self.state.theme);
+            self.state.theme_dirty = false;
+        }
 
         // Handle Drag & Drop anywhere on the window
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -416,156 +572,318 @@ impl eframe::App for SpektrafilmStudioApp {
             }
         }
 
-        // Top toolbar
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Öffnen…").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter(
-                            "Fotos & RAW",
-                            &["jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3", "nef", "orf"],
+        let theme_cfg = self.state.theme.clone();
+
+        // Top studio toolbar
+        egui::TopBottomPanel::top("top_bar")
+            .frame(
+                Frame::new()
+                    .fill(theme_cfg.c_topbar())
+                    .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
+                    .inner_margin(Margin::symmetric(12, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("SPEKTRAFILM")
+                            .strong()
+                            .size(14.5)
+                            .color(theme_cfg.c_accent()),
+                    );
+                    ui.label(
+                        RichText::new("STUDIO")
+                            .size(13.5)
+                            .color(theme_cfg.c_muted()),
+                    );
+                    ui.add_space(10.0);
+
+                    if pill_button(ui, &theme_cfg, "Öffnen…", false).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter(
+                                "Fotos & RAW",
+                                &[
+                                    "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw",
+                                    "cr2", "cr3", "nef", "orf",
+                                ],
+                            )
+                            .pick_file()
+                        {
+                            self.handle_file_path(&path, ctx);
+                        }
+                    }
+                    if pill_button(ui, &theme_cfg, "Batch…", false).clicked() {
+                        self.state.show_batch_dialog = true;
+                    }
+
+                    ui.separator();
+
+                    let split_active = self.state.compare_mode == CompareMode::Split;
+                    if pill_button(ui, &theme_cfg, "Split", split_active)
+                        .on_hover_text("Vorher/Nachher Split-Ansicht (oder Leertaste gedrückt halten)")
+                        .clicked()
+                    {
+                        self.state.compare_mode = if split_active {
+                            CompareMode::Off
+                        } else {
+                            CompareMode::Split
+                        };
+                    }
+                    if pill_button(ui, &theme_cfg, "Fit", false).clicked() {
+                        self.state.reset_view();
+                    }
+                    if pill_button(ui, &theme_cfg, "1:1", false).clicked() {
+                        self.state.zoom_to_actual_pixels();
+                    }
+                    if pill_button(ui, &theme_cfg, "Hist", self.state.show_histogram)
+                        .on_hover_text("Live RGB/Luminanz-Histogramm ein-/ausblenden")
+                        .clicked()
+                    {
+                        self.state.show_histogram = !self.state.show_histogram;
+                    }
+
+                    ui.separator();
+
+                    ComboBox::from_id_salt("top_color_space")
+                        .selected_text(self.state.recipe.export.output_color_space.display_name())
+                        .width(142.0)
+                        .show_ui(ui, |ui| {
+                            let mut cs = self.state.recipe.export.output_color_space;
+                            ui.selectable_value(
+                                &mut cs,
+                                WorkingColorSpace::AdobeRgb,
+                                "Adobe RGB (1998)",
+                            );
+                            ui.selectable_value(&mut cs, WorkingColorSpace::Srgb, "sRGB");
+                            self.state.set_color_space(cs);
+                        });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if pill_button(ui, &theme_cfg, "?", false)
+                            .on_hover_text("Über Spektrafilm Studio & Lizenzen")
+                            .clicked()
+                        {
+                            self.state.show_about_dialog = true;
+                        }
+                        if accent_button(
+                            ui,
+                            &theme_cfg,
+                            "Export (100%)",
+                            self.loaded_image.is_some() && !self.busy_export,
                         )
+                        .clicked()
+                        {
+                            self.state.show_export_dialog = true;
+                        }
+                    });
+                });
+            });
+
+        // Bottom telemetry bar
+        egui::TopBottomPanel::bottom("status_bar")
+            .frame(
+                Frame::new()
+                    .fill(theme_cfg.c_topbar())
+                    .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
+                    .inner_margin(Margin::symmetric(12, 5)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(err) = &self.state.error_message {
+                        ui.label(
+                            RichText::new(format!("Fehler: {err}"))
+                                .small()
+                                .color(egui::Color32::from_rgb(245, 110, 110)),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(&self.state.status_message)
+                                .small()
+                                .color(theme_cfg.c_muted()),
+                        );
+                    }
+                    if self.busy_export && ui.small_button("Abbrechen").clicked() {
+                        self.cancel_export.store(true, Ordering::Relaxed);
+                        self.state.status_message = "Abbruch angefordert…".to_string();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("100% Originalauflösung")
+                                .small()
+                                .strong()
+                                .color(theme_cfg.c_accent()),
+                        );
+                        if let Some(ms) = self.state.last_render_ms {
+                            ui.separator();
+                            ui.label(
+                                RichText::new(format!("{} · {ms} ms", self.state.last_backend))
+                                    .small()
+                                    .monospace()
+                                    .color(theme_cfg.c_muted()),
+                            );
+                        }
+                        if let Some((w, h)) = self.state.image_dims {
+                            ui.separator();
+                            ui.label(
+                                RichText::new(format!("{w}×{h} px"))
+                                    .small()
+                                    .monospace()
+                                    .color(theme_cfg.c_muted()),
+                            );
+                        }
+                    });
+                });
+            });
+
+        // Right modular Studio Inspector
+        egui::SidePanel::right("controls_panel")
+            .frame(
+                Frame::new()
+                    .fill(theme_cfg.c_panel())
+                    .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
+                    .inner_margin(Margin::symmetric(10, 10)),
+            )
+            .resizable(true)
+            .default_width(self.state.theme.sidebar_width)
+            .min_width(320.0)
+            .max_width(480.0)
+            .show(ctx, |ui| match panels::show_right_panel(ui, &mut self.state) {
+                PanelAction::None => {}
+                PanelAction::ImportLutDialog => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Lumix LUT (.cube, .vlt)", &["cube", "vlt"])
                         .pick_file()
                     {
                         self.handle_file_path(&path, ctx);
                     }
                 }
-                if ui.button("Batch…").clicked() {
-                    self.state.show_batch_dialog = true;
-                }
-                ui.separator();
-
-                let split_active = self.state.compare_mode == CompareMode::Split;
-                if ui
-                    .selectable_label(split_active, "Split-Vergleich")
-                    .on_hover_text("Oder jederzeit Leertaste gedrückt halten für Originalbild")
-                    .clicked()
-                {
-                    self.state.compare_mode = if split_active {
-                        CompareMode::Off
-                    } else {
-                        CompareMode::Split
-                    };
-                }
-                if ui.button("Fit").clicked() {
-                    self.state.reset_view();
-                }
-                if ui.button("100%").clicked() {
-                    self.state.zoom_to_actual_pixels();
-                }
-                ui.separator();
-
-                ComboBox::from_id_salt("top_color_space")
-                    .selected_text(self.state.recipe.export.output_color_space.display_name())
-                    .show_ui(ui, |ui| {
-                        let mut cs = self.state.recipe.export.output_color_space;
-                        ui.selectable_value(&mut cs, WorkingColorSpace::AdobeRgb, "Adobe RGB (1998)");
-                        ui.selectable_value(&mut cs, WorkingColorSpace::Srgb, "sRGB");
-                        self.state.set_color_space(cs);
-                    });
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("?").on_hover_text("Über Spektrafilm Studio & Lizenzen").clicked() {
-                        self.state.show_about_dialog = true;
-                    }
-                    let export_btn = egui::Button::new(RichText::new("Export (100%)").strong().color(egui::Color32::BLACK))
-                        .fill(ACCENT_AMBER);
-                    if ui
-                        .add_enabled(self.loaded_image.is_some() && !self.busy_export, export_btn)
-                        .clicked()
+                PanelAction::ImportPresetBundleDialog => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Spektrafilm Preset Bundle", &["zip", "json"])
+                        .pick_file()
                     {
-                        self.state.show_export_dialog = true;
+                        self.handle_file_path(&path, ctx);
                     }
-                });
-            });
-        });
-
-        // Bottom status bar
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(err) = &self.state.error_message {
-                    ui.label(RichText::new(format!("Fehler: {err}")).color(egui::Color32::from_rgb(240, 100, 100)));
-                } else {
-                    ui.label(RichText::new(&self.state.status_message).small());
                 }
-                if self.busy_export && ui.small_button("Abbrechen").clicked() {
-                    self.cancel_export.store(true, Ordering::Relaxed);
-                    self.state.status_message = "Abbruch angefordert…".to_string();
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("Export: 100% Original")
-                            .small()
-                            .strong()
-                            .color(ACCENT_AMBER),
+                PanelAction::ExportPresetBundleDialog => {
+                    let default_name = format!(
+                        "{}.sfpreset.zip",
+                        sanitize_lumix_filename(&self.state.recipe.name)
                     );
-                    if let Some(ms) = self.state.last_render_ms {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("{}: {ms} ms", self.state.last_backend))
-                                .small()
-                                .color(TEXT_MUTED),
-                        );
-                    }
-                    if let Some((w, h)) = self.state.image_dims {
-                        ui.separator();
-                        ui.label(RichText::new(format!("{w}×{h} px")).small().color(TEXT_MUTED));
-                    }
-                });
-            });
-        });
-
-        // Right editing sidebar
-        egui::SidePanel::right("controls_panel")
-            .resizable(true)
-            .default_width(330.0)
-            .min_width(290.0)
-            .show(ctx, |ui| {
-                match panels::show_right_panel(ui, &mut self.state) {
-                    PanelAction::None => {}
-                    PanelAction::ImportLutDialog => {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Lumix LUT (.cube, .vlt)", &["cube", "vlt"])
-                            .pick_file()
-                        {
-                            self.handle_file_path(&path, ctx);
-                        }
-                    }
-                    PanelAction::ImportPresetBundleDialog => {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Spektrafilm Preset Bundle", &["zip", "json"])
-                            .pick_file()
-                        {
-                            self.handle_file_path(&path, ctx);
-                        }
-                    }
-                    PanelAction::ExportPresetBundleDialog => {
-                        let default_name = format!(
-                            "{}.sfpreset.zip",
-                            sanitize_lumix_filename(&self.state.recipe.name)
-                        );
-                        if let Some(out) = rfd::FileDialog::new()
-                            .set_file_name(&default_name)
-                            .add_filter("Preset Bundle (.sfpreset.zip)", &["zip"])
-                            .save_file()
-                        {
-                            match self.state.store.export_preset_bundle(&self.state.recipe, &out) {
-                                Ok(()) => {
-                                    self.state.status_message = format!("Bundle gespeichert: {}", out.display());
-                                }
-                                Err(e) => {
-                                    self.state.error_message = Some(format!("Bundle-Export fehlgeschlagen: {e:#}"));
-                                }
+                    if let Some(out) = rfd::FileDialog::new()
+                        .set_file_name(&default_name)
+                        .add_filter("Preset Bundle (.sfpreset.zip)", &["zip"])
+                        .save_file()
+                    {
+                        match self.state.store.export_preset_bundle(&self.state.recipe, &out) {
+                            Ok(()) => {
+                                self.state.status_message =
+                                    format!("Bundle gespeichert: {}", out.display());
+                            }
+                            Err(e) => {
+                                self.state.error_message =
+                                    Some(format!("Bundle-Export fehlgeschlagen: {e:#}"));
                             }
                         }
                     }
-                    PanelAction::OpenS9LutExportDialog => {
-                        self.state.show_s9_lut_dialog = true;
+                }
+                PanelAction::OpenS9LutExportDialog => {
+                    self.state.show_s9_lut_dialog = true;
+                }
+                PanelAction::ImportSpektrafilmJsonDialog => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Spektrafilm Profil (.json)", &["json"])
+                        .pick_file()
+                    {
+                        let overlay = self.state.store.spektrafilm_overlay_dir();
+                        match import_profile_json(&path, &overlay) {
+                            Ok(summary) => {
+                                self.reload_profile_catalogs();
+                                self.state.updater_status =
+                                    Some(format!("Profil importiert: {}", summary.display_name));
+                                self.state.status_message =
+                                    format!("Neues Profil aktiv: {}", summary.display_name);
+                                self.state.mark_dirty();
+                            }
+                            Err(e) => {
+                                self.state.error_message = Some(format!("{e:#}"));
+                            }
+                        }
+                    }
+                }
+                PanelAction::ImportSpektrafilmZipDialog => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Spektrafilm Archiv (.zip)", &["zip"])
+                        .pick_file()
+                    {
+                        let overlay = self.state.store.spektrafilm_overlay_dir();
+                        match import_spektrafilm_archive(&path, &overlay, None) {
+                            Ok(rep) => {
+                                self.reload_profile_catalogs();
+                                let msg = format!(
+                                    "Archiv importiert: {} Profile, {} Assets ({})",
+                                    rep.profiles_imported, rep.assets_imported, rep.source_label
+                                );
+                                self.state.updater_status = Some(msg.clone());
+                                self.state.status_message = msg;
+                                self.state.mark_dirty();
+                            }
+                            Err(e) => {
+                                self.state.error_message = Some(format!("{e:#}"));
+                            }
+                        }
+                    }
+                }
+                PanelAction::ImportSpektrafilmDirDialog => {
+                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                        let overlay = self.state.store.spektrafilm_overlay_dir();
+                        match import_spektrafilm_directory(&dir, &overlay) {
+                            Ok(rep) => {
+                                self.reload_profile_catalogs();
+                                let msg = format!(
+                                    "Ordner importiert: {} Profile, {} Assets",
+                                    rep.profiles_imported, rep.assets_imported
+                                );
+                                self.state.updater_status = Some(msg.clone());
+                                self.state.status_message = msg;
+                                self.state.mark_dirty();
+                            }
+                            Err(e) => {
+                                self.state.error_message = Some(format!("{e:#}"));
+                            }
+                        }
+                    }
+                }
+                PanelAction::CheckGithubRelease => {
+                    self.spawn_github_check(ctx.clone());
+                }
+                PanelAction::InstallGithubRelease => {
+                    self.spawn_github_install(ctx.clone());
+                }
+                PanelAction::RollbackSpektrafilmOverlay => {
+                    let overlay = self.state.store.spektrafilm_overlay_dir();
+                    match rollback_overlay(&overlay) {
+                        Ok(()) => {
+                            self.reload_profile_catalogs();
+                            self.state.updater_status = Some("Vorheriger Stand wiederhergestellt.".into());
+                            self.state.mark_dirty();
+                        }
+                        Err(e) => self.state.error_message = Some(format!("{e:#}")),
+                    }
+                }
+                PanelAction::ResetSpektrafilmOverlay => {
+                    let overlay = self.state.store.spektrafilm_overlay_dir();
+                    match reset_overlay(&overlay) {
+                        Ok(()) => {
+                            self.reload_profile_catalogs();
+                            self.state.updater_status = Some("Auf gebündelte Standard-Profile zurückgesetzt.".into());
+                            self.state.mark_dirty();
+                        }
+                        Err(e) => self.state.error_message = Some(format!("{e:#}")),
                     }
                 }
             });
 
-        // Central preview canvas
+        // Central darkroom preview canvas
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -574,6 +892,7 @@ impl eframe::App for SpektrafilmStudioApp {
                     &mut self.state,
                     self.processed_tex.as_ref(),
                     self.original_tex.as_ref(),
+                    self.histogram.as_ref(),
                 );
             });
 
@@ -618,7 +937,6 @@ impl eframe::App for SpektrafilmStudioApp {
 }
 
 fn imagebuf_to_egui_color_image(linear_rec2020: &ImageBuf) -> ColorImage {
-    // Always convert linear Rec.2020 cleanly to sRGB for egui window display
     let encoded = encode_linear_rec2020_to_space(linear_rec2020, WorkingColorSpace::Srgb);
     let mut pixels = Vec::with_capacity(encoded.len() * 4);
     for px in encoded {
@@ -756,7 +1074,11 @@ fn locate_data_dir() -> PathBuf {
             }
         }
     }
-    for candidate in [PathBuf::from("data"), PathBuf::from("../data"), PathBuf::from("../../data")] {
+    for candidate in [
+        PathBuf::from("data"),
+        PathBuf::from("../data"),
+        PathBuf::from("../../data"),
+    ] {
         if candidate.join("profiles").is_dir() {
             return candidate;
         }
@@ -777,8 +1099,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Spektrafilm Studio")
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([900.0, 600.0])
+            .with_inner_size([1380.0, 860.0])
+            .with_min_inner_size([960.0, 620.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
