@@ -1,12 +1,19 @@
+mod mcp;
+
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use serde_json::json;
 use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_core::pipeline::Pipeline;
 use spektrafilm_core::profile;
+use spektrafilm_lut::LutColorSpace;
 use spektrafilm_math::image::ImageBuf;
+use spektrafilm_studio::{
+    ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace, inspect_image,
+};
 
 #[derive(Parser)]
 #[command(
@@ -56,11 +63,130 @@ enum Commands {
         #[arg(long, default_value = "data")]
         data_dir: PathBuf,
     },
-    /// List available film and paper profiles.
+    /// List available film and paper profiles, saved presets, and imported LUTs.
     ListProfiles {
         /// Path to the data directory.
         #[arg(long, default_value = "data")]
         data_dir: PathBuf,
+        /// Optional path to the portable user library directory.
+        #[arg(long)]
+        user_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect an image file (resolution, format, ICC profile, EXIF, clipping stats).
+    Inspect {
+        /// Path to input image (RAW, JPG, PNG, TIFF).
+        input: PathBuf,
+        /// Fallback color space when no ICC profile is embedded (adobe-rgb or srgb).
+        #[arg(long, default_value = "adobe-rgb")]
+        color_space: String,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render a single image through a StudioRecipe JSON or saved preset (100% original resolution unless --max-dim is set).
+    Render {
+        /// Input image path (RAW, JPG, PNG, TIFF).
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Output image path.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Path to a .sfrecipe.json file.
+        #[arg(long)]
+        recipe: Option<PathBuf>,
+        /// Saved preset ID from the portable user library.
+        #[arg(long)]
+        preset: Option<String>,
+        /// Override output color space (adobe-rgb or srgb).
+        #[arg(long)]
+        color_space: Option<String>,
+        /// Override compute backend (gpu or cpu-f64).
+        #[arg(long)]
+        backend: Option<String>,
+        /// Optional max long-edge dimension (preview mode; omit for 100% original resolution).
+        #[arg(long)]
+        max_dim: Option<u32>,
+        /// Allow overwriting existing output file.
+        #[arg(long)]
+        overwrite: bool,
+        /// Path to the data directory.
+        #[arg(long, default_value = "data")]
+        data_dir: PathBuf,
+        /// Optional path to the portable user library directory.
+        #[arg(long)]
+        user_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Batch-render a directory of images using a StudioRecipe or preset at 100% original resolution.
+    Batch {
+        /// Input folder of images.
+        #[arg(long)]
+        input_dir: PathBuf,
+        /// Output folder.
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Path to a .sfrecipe.json file.
+        #[arg(long)]
+        recipe: Option<PathBuf>,
+        /// Saved preset ID from the portable user library.
+        #[arg(long)]
+        preset: Option<String>,
+        /// Allow overwriting existing files in output-dir.
+        #[arg(long)]
+        overwrite: bool,
+        /// Path to the data directory.
+        #[arg(long, default_value = "data")]
+        data_dir: PathBuf,
+        /// Optional path to the portable user library directory.
+        #[arg(long)]
+        user_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export a StudioRecipe as a Lumix S9 / LUMIX Lab-compatible 33-point .cube LUT.
+    ExportLumixLut {
+        /// Path to a .sfrecipe.json file.
+        #[arg(long)]
+        recipe: Option<PathBuf>,
+        /// Saved preset ID from the portable user library.
+        #[arg(long)]
+        preset: Option<String>,
+        /// Input space expected by the camera/app: vlog, srgb (std), or adobe-rgb.
+        #[arg(long, default_value = "vlog")]
+        input_space: String,
+        /// LUT cube grid size (default 33 for Lumix S9).
+        #[arg(long, default_value = "33")]
+        size: usize,
+        /// Output .cube path.
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Path to the data directory.
+        #[arg(long, default_value = "data")]
+        data_dir: PathBuf,
+        /// Optional path to the portable user library directory.
+        #[arg(long)]
+        user_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a local stdio MCP (Model Context Protocol) server for AI agents.
+    Mcp {
+        /// Path to the data directory.
+        #[arg(long, default_value = "data")]
+        data_dir: PathBuf,
+        /// Optional path to the portable user library directory.
+        #[arg(long)]
+        user_dir: Option<PathBuf>,
+        /// Restrict agent image access to one or more allowed directories.
+        #[arg(long = "allowed-dir")]
+        allowed_dirs: Vec<PathBuf>,
     },
     /// Export a 3D CUBE LUT for use in other software.
     ExportLut {
@@ -82,11 +208,58 @@ enum Commands {
     },
 }
 
+fn resolve_data_dir(requested: &Path) -> PathBuf {
+    if requested.join("profiles").is_dir() {
+        return requested.to_path_buf();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let near = dir.join("data");
+            if near.join("profiles").is_dir() {
+                return near;
+            }
+        }
+    }
+    requested.to_path_buf()
+}
+
+fn resolve_user_store(user_dir: Option<PathBuf>) -> UserStore {
+    match user_dir {
+        Some(dir) => UserStore::new(dir),
+        None => UserStore::default_portable_near_exe(),
+    }
+}
+
+fn load_cli_recipe(
+    recipe_path: Option<&Path>,
+    preset_id: Option<&str>,
+    store: &UserStore,
+) -> Result<StudioRecipe> {
+    if let Some(p) = recipe_path {
+        let text = std::fs::read_to_string(p)
+            .with_context(|| format!("failed to read recipe '{}'", p.display()))?;
+        return StudioRecipe::from_json_str(&text);
+    }
+    if let Some(id) = preset_id {
+        return store.load_preset(id);
+    }
+    Ok(StudioRecipe::default())
+}
+
+fn parse_working_space(s: &str) -> Result<WorkingColorSpace> {
+    match s.to_ascii_lowercase().as_str() {
+        "adobe-rgb" | "adobe_rgb" | "adobergb" => Ok(WorkingColorSpace::AdobeRgb),
+        "srgb" => Ok(WorkingColorSpace::Srgb),
+        other => bail!("unknown color space '{other}' (expected adobe-rgb or srgb)"),
+    }
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
 
@@ -105,6 +278,7 @@ fn main() -> Result<()> {
             iters,
             data_dir,
         } => {
+            let data_dir = resolve_data_dir(&data_dir);
             cmd_process(
                 &input,
                 &output,
@@ -118,8 +292,172 @@ fn main() -> Result<()> {
                 &data_dir,
             )?;
         }
-        Commands::ListProfiles { data_dir } => {
-            cmd_list_profiles(&data_dir);
+        Commands::ListProfiles {
+            data_dir,
+            user_dir,
+            json: as_json,
+        } => {
+            let data_dir = resolve_data_dir(&data_dir);
+            if as_json {
+                let engine = StudioEngine::new(&data_dir)?;
+                let store = resolve_user_store(user_dir);
+                let out = json!({
+                    "films": engine.list_film_profiles()?,
+                    "papers": engine.list_print_profiles()?,
+                    "presets": store.list_presets()?,
+                    "luts": store.list_luts()?,
+                    "gpu_available": engine.has_gpu(),
+                });
+                println!("{}", serde_json::to_string_pretty(&out)?);
+            } else {
+                cmd_list_profiles(&data_dir);
+            }
+        }
+        Commands::Inspect {
+            input,
+            color_space,
+            json: as_json,
+        } => {
+            let fallback = parse_working_space(&color_space)?;
+            let info = inspect_image(&input, fallback)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&info)?);
+            } else {
+                println!(
+                    "{}: {}x{} {} (ICC: {:?}, luma={:.3}, shadow_clip={:.1}%, highlight_clip={:.1}%)",
+                    info.path,
+                    info.width,
+                    info.height,
+                    info.format,
+                    info.detected_icc,
+                    info.mean_luma,
+                    info.shadow_clip_pct,
+                    info.highlight_clip_pct
+                );
+            }
+        }
+        Commands::Render {
+            input,
+            output,
+            recipe,
+            preset,
+            color_space,
+            backend,
+            max_dim,
+            overwrite,
+            data_dir,
+            user_dir,
+            json: as_json,
+        } => {
+            let data_dir = resolve_data_dir(&data_dir);
+            let store = resolve_user_store(user_dir);
+            let engine = StudioEngine::new(&data_dir)?;
+            let mut rec = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
+            if let Some(cs) = color_space {
+                rec.export.output_color_space = parse_working_space(&cs)?;
+            }
+            let force_backend = match backend.as_deref() {
+                Some("gpu") | Some("gpu_f32") => Some(ExportBackend::GpuF32),
+                Some("cpu") | Some("cpu-f64") | Some("cpu_f64") => Some(ExportBackend::CpuF64),
+                Some(other) => bail!("unknown backend '{other}' (expected gpu or cpu-f64)"),
+                None => None,
+            };
+            let summary = engine.render_file_to_file(
+                &input,
+                &output,
+                &rec,
+                &store,
+                max_dim,
+                force_backend,
+                overwrite,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "Rendered {} -> {} ({}x{}, {:?}, {}, {} ms)",
+                    summary.input_path,
+                    summary.output_path,
+                    summary.output_width,
+                    summary.output_height,
+                    summary.color_space,
+                    summary.backend_used,
+                    summary.elapsed_ms
+                );
+            }
+        }
+        Commands::Batch {
+            input_dir,
+            output_dir,
+            recipe,
+            preset,
+            overwrite,
+            data_dir,
+            user_dir,
+            json: as_json,
+        } => {
+            let data_dir = resolve_data_dir(&data_dir);
+            let store = resolve_user_store(user_dir);
+            let engine = StudioEngine::new(&data_dir)?;
+            let rec = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
+            let items =
+                mcp::run_batch_dir(&engine, &store, &input_dir, &output_dir, &rec, overwrite)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({ "count": items.len(), "items": items }))?
+                );
+            } else {
+                println!("Batch rendered {} image(s) into {}", items.len(), output_dir.display());
+            }
+        }
+        Commands::ExportLumixLut {
+            recipe,
+            preset,
+            input_space,
+            size,
+            output,
+            data_dir,
+            user_dir,
+            json: as_json,
+        } => {
+            let data_dir = resolve_data_dir(&data_dir);
+            let store = resolve_user_store(user_dir);
+            let engine = StudioEngine::new(&data_dir)?;
+            let rec = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
+            let space = match input_space.to_ascii_lowercase().as_str() {
+                "vlog" | "v-log" => LutColorSpace::VLog,
+                "srgb" | "std" | "standard" => LutColorSpace::Srgb,
+                "adobe-rgb" | "adobe_rgb" | "adobergb" => LutColorSpace::AdobeRgb,
+                other => bail!("unknown --input-space '{other}' (expected vlog, srgb/std, or adobe-rgb)"),
+            };
+            engine.bake_lumix_lut(&rec, &store, space, size, &output)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "output": output.display().to_string(),
+                        "size": size,
+                        "input_space": space,
+                        "photostyle": space.lumix_photostyle_tag(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "Exported Lumix {size}-point .cube ({}) -> {}",
+                    space.lumix_photostyle_tag(),
+                    output.display()
+                );
+            }
+        }
+        Commands::Mcp {
+            data_dir,
+            user_dir,
+            allowed_dirs,
+        } => {
+            let data_dir = resolve_data_dir(&data_dir);
+            let store = resolve_user_store(user_dir);
+            mcp::run_mcp_stdio(&data_dir, &store, &allowed_dirs)?;
         }
         Commands::ExportLut {
             film,
@@ -128,6 +466,7 @@ fn main() -> Result<()> {
             output,
             data_dir,
         } => {
+            let data_dir = resolve_data_dir(&data_dir);
             cmd_export_lut(&film, paper.as_deref(), size, &output, &data_dir)?;
         }
     }

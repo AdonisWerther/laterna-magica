@@ -1,0 +1,464 @@
+use std::io::{self, BufRead, Write};
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use spektrafilm_lut::LutColorSpace;
+use spektrafilm_studio::{
+    ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace, inspect_image,
+    is_raw_extension,
+};
+
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+pub fn run_mcp_stdio(
+    data_dir: &Path,
+    user_store: &UserStore,
+    allowed_dirs: &[PathBuf],
+) -> Result<()> {
+    let engine = StudioEngine::new(data_dir)?;
+    let canonical_allowed: Vec<PathBuf> = allowed_dirs
+        .iter()
+        .map(|d| {
+            d.canonicalize()
+                .with_context(|| format!("invalid --allowed-dir '{}'", d.display()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout().lock();
+
+    for line_res in stdin.lock().lines() {
+        let line = line_res?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("Parse error: {e}") }
+                });
+                writeln!(stdout, "{err_resp}")?;
+                stdout.flush()?;
+                continue;
+            }
+        };
+
+        let id = req.get("id").cloned();
+        let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+        // JSON-RPC notifications (no id) require no response
+        if id.is_none() {
+            continue;
+        }
+        let id = id.unwrap();
+
+        let response = match method {
+            "initialize" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": {
+                        "name": "spektrafilm-studio",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }
+            }),
+            "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            "tools/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "tools": tool_definitions() }
+            }),
+            "tools/call" => {
+                let tool_name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                let args = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                match dispatch_tool(tool_name, &args, &engine, user_store, &canonical_allowed) {
+                    Ok(payload) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": serde_json::to_string_pretty(&payload)?
+                            }],
+                            "isError": false
+                        }
+                    }),
+                    Err(err) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": format!("{err:#}")
+                            }],
+                            "isError": true
+                        }
+                    }),
+                }
+            }
+            other => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("Method not found: {other}") }
+            }),
+        };
+
+        writeln!(stdout, "{response}")?;
+        stdout.flush()?;
+    }
+
+    Ok(())
+}
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "list_profiles",
+            "description": "List all available Spektrafilm film stocks, print papers, saved user presets, and imported Lumix .cube/.vlt LUTs.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "inspect_image",
+            "description": "Inspect an image (RAW, JPG, PNG, TIFF): resolution, format, embedded ICC profile (Adobe RGB / sRGB), EXIF camera info, and exposure/clipping statistics.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "fallback_color_space": { "type": "string", "enum": ["adobe_rgb", "srgb"] }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "render_preview",
+            "description": "Render a fast resized preview image (default max_dim=1024) with a StudioRecipe JSON so an AI agent can visually inspect and iterate on the look.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input": { "type": "string" },
+                    "output": { "type": "string" },
+                    "max_dim": { "type": "integer", "default": 1024 },
+                    "recipe": { "type": "object" },
+                    "preset": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": true }
+                },
+                "required": ["input", "output"]
+            }
+        },
+        {
+            "name": "render_full",
+            "description": "Render an image at 100% original resolution with embedded Adobe RGB or sRGB ICC profile. Never overwrites existing files unless overwrite=true.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input": { "type": "string" },
+                    "output": { "type": "string" },
+                    "recipe": { "type": "object" },
+                    "preset": { "type": "string" },
+                    "backend": { "type": "string", "enum": ["gpu_f32", "cpu_f64"] },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["input", "output"]
+            }
+        },
+        {
+            "name": "batch_render",
+            "description": "Apply a StudioRecipe or saved preset to all supported images (RAW/JPG/PNG/TIFF) in an input directory at 100% original resolution.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input_dir": { "type": "string" },
+                    "output_dir": { "type": "string" },
+                    "recipe": { "type": "object" },
+                    "preset": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["input_dir", "output_dir"]
+            }
+        },
+        {
+            "name": "save_preset",
+            "description": "Save a StudioRecipe into the shared portable user preset library so it immediately appears in Spektrafilm Studio GUI and Android exports.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "recipe": { "type": "object" }
+                },
+                "required": ["recipe"]
+            }
+        },
+        {
+            "name": "export_lumix_lut",
+            "description": "Bake a StudioRecipe's color transform into a Lumix S9 / LUMIX Lab-compatible 33-point .cube 3D LUT.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "recipe": { "type": "object" },
+                    "preset": { "type": "string" },
+                    "input_space": { "type": "string", "enum": ["vlog", "srgb", "adobe_rgb"], "default": "vlog" },
+                    "size": { "type": "integer", "default": 33 },
+                    "output": { "type": "string" }
+                },
+                "required": ["output"]
+            }
+        }
+    ])
+}
+
+fn dispatch_tool(
+    name: &str,
+    args: &Value,
+    engine: &StudioEngine,
+    store: &UserStore,
+    allowed_dirs: &[PathBuf],
+) -> Result<Value> {
+    match name {
+        "list_profiles" => Ok(json!({
+            "films": engine.list_film_profiles()?,
+            "papers": engine.list_print_profiles()?,
+            "presets": store.list_presets()?,
+            "luts": store.list_luts()?,
+            "gpu_available": engine.has_gpu(),
+        })),
+        "inspect_image" => {
+            let p = req_path(args, "path")?;
+            enforce_allowed_existing(&p, allowed_dirs)?;
+            let fallback = parse_color_space_opt(args.get("fallback_color_space"))
+                .unwrap_or(WorkingColorSpace::AdobeRgb);
+            let info = inspect_image(&p, fallback)?;
+            Ok(serde_json::to_value(info)?)
+        }
+        "render_preview" => {
+            let input = req_path(args, "input")?;
+            let output = req_path(args, "output")?;
+            enforce_allowed_existing(&input, allowed_dirs)?;
+            enforce_allowed_output(&output, allowed_dirs)?;
+            let recipe = resolve_recipe_arg(args, store)?;
+            let max_dim = args
+                .get("max_dim")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1024) as u32;
+            let overwrite = args
+                .get("overwrite")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            // Still guard against overwriting the original input file when input == output
+            if let (Ok(cin), Ok(cout)) = (input.canonicalize(), output.canonicalize()) {
+                if cin == cout && !args.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    bail!("refusing to overwrite input image with preview");
+                }
+            }
+            let summary = engine.render_file_to_file(
+                &input,
+                &output,
+                &recipe,
+                store,
+                Some(max_dim.max(16)),
+                None,
+                overwrite,
+            )?;
+            Ok(serde_json::to_value(summary)?)
+        }
+        "render_full" => {
+            let input = req_path(args, "input")?;
+            let output = req_path(args, "output")?;
+            enforce_allowed_existing(&input, allowed_dirs)?;
+            enforce_allowed_output(&output, allowed_dirs)?;
+            let recipe = resolve_recipe_arg(args, store)?;
+            let overwrite = args
+                .get("overwrite")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let backend = match args.get("backend").and_then(|v| v.as_str()) {
+                Some("gpu_f32") | Some("gpu") => Some(ExportBackend::GpuF32),
+                Some("cpu_f64") | Some("cpu") => Some(ExportBackend::CpuF64),
+                _ => None,
+            };
+            let summary = engine.render_file_to_file(
+                &input, &output, &recipe, store, None, backend, overwrite,
+            )?;
+            Ok(serde_json::to_value(summary)?)
+        }
+        "batch_render" => {
+            let input_dir = req_path(args, "input_dir")?;
+            let output_dir = req_path(args, "output_dir")?;
+            enforce_allowed_existing(&input_dir, allowed_dirs)?;
+            enforce_allowed_output(&output_dir, allowed_dirs)?;
+            let recipe = resolve_recipe_arg(args, store)?;
+            let overwrite = args
+                .get("overwrite")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let summaries = run_batch_dir(engine, store, &input_dir, &output_dir, &recipe, overwrite)?;
+            Ok(json!({ "count": summaries.len(), "items": summaries }))
+        }
+        "save_preset" => {
+            let val = args
+                .get("recipe")
+                .ok_or_else(|| anyhow::anyhow!("missing required 'recipe' object"))?;
+            let recipe = StudioRecipe::from_json_str(&val.to_string())?;
+            let path = store.save_preset(&recipe)?;
+            Ok(json!({ "saved_path": path.display().to_string(), "name": recipe.name }))
+        }
+        "export_lumix_lut" => {
+            let output = req_path(args, "output")?;
+            enforce_allowed_output(&output, allowed_dirs)?;
+            let recipe = resolve_recipe_arg(args, store)?;
+            let size = args.get("size").and_then(|v| v.as_u64()).unwrap_or(33) as usize;
+            let space = match args
+                .get("input_space")
+                .and_then(|v| v.as_str())
+                .unwrap_or("vlog")
+            {
+                "srgb" | "std" | "standard" => LutColorSpace::Srgb,
+                "adobe_rgb" | "adobe-rgb" => LutColorSpace::AdobeRgb,
+                _ => LutColorSpace::VLog,
+            };
+            engine.bake_lumix_lut(&recipe, store, space, size, &output)?;
+            Ok(json!({
+                "output_path": output.display().to_string(),
+                "size": size,
+                "input_space": space
+            }))
+        }
+        other => bail!("unknown MCP tool '{other}'"),
+    }
+}
+
+pub fn run_batch_dir(
+    engine: &StudioEngine,
+    store: &UserStore,
+    input_dir: &Path,
+    output_dir: &Path,
+    recipe: &StudioRecipe,
+    overwrite: bool,
+) -> Result<Vec<spektrafilm_studio::RenderSummary>> {
+    if !input_dir.is_dir() {
+        bail!("input_dir '{}' is not a directory", input_dir.display());
+    }
+    std::fs::create_dir_all(output_dir)?;
+    let mut files: Vec<PathBuf> = std::fs::read_dir(input_dir)?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| p.is_file() && is_supported_image(p))
+        .collect();
+    files.sort();
+
+    let ext = recipe.export.format.extension();
+    let mut results = Vec::with_capacity(files.len());
+    for file in files {
+        let stem = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image");
+        let out_path = output_dir.join(format!("{stem}_analog.{ext}"));
+        let summary =
+            engine.render_file_to_file(&file, &out_path, recipe, store, None, None, overwrite)?;
+        results.push(summary);
+    }
+    Ok(results)
+}
+
+fn is_supported_image(path: &Path) -> bool {
+    if is_raw_extension(path) {
+        return true;
+    }
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("jpg" | "jpeg" | "png" | "tif" | "tiff")
+    )
+}
+
+fn req_path(args: &Value, key: &str) -> Result<PathBuf> {
+    let s = args
+        .get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow::anyhow!("missing required string argument '{key}'"))?;
+    Ok(PathBuf::from(s))
+}
+
+fn resolve_recipe_arg(args: &Value, store: &UserStore) -> Result<StudioRecipe> {
+    if let Some(val) = args.get("recipe") {
+        return StudioRecipe::from_json_str(&val.to_string());
+    }
+    if let Some(preset_id) = args.get("preset").and_then(|v| v.as_str()) {
+        return store.load_preset(preset_id);
+    }
+    Ok(StudioRecipe::default())
+}
+
+fn parse_color_space_opt(val: Option<&Value>) -> Option<WorkingColorSpace> {
+    match val.and_then(|v| v.as_str()) {
+        Some("srgb") => Some(WorkingColorSpace::Srgb),
+        Some("adobe_rgb") | Some("adobe-rgb") => Some(WorkingColorSpace::AdobeRgb),
+        _ => None,
+    }
+}
+
+fn enforce_allowed_existing(path: &Path, allowed_dirs: &[PathBuf]) -> Result<()> {
+    if allowed_dirs.is_empty() {
+        return Ok(());
+    }
+    let canon = path
+        .canonicalize()
+        .with_context(|| format!("path '{}' does not exist", path.display()))?;
+    if allowed_dirs.iter().any(|dir| canon.starts_with(dir)) {
+        Ok(())
+    } else {
+        bail!(
+            "access denied: '{}' is outside allowed directories",
+            path.display()
+        )
+    }
+}
+
+fn enforce_allowed_output(path: &Path, allowed_dirs: &[PathBuf]) -> Result<()> {
+    if allowed_dirs.is_empty() {
+        return Ok(());
+    }
+    // Reject lexical `..` segments in output path
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        bail!(
+            "access denied: path traversal '..' not allowed in '{}'",
+            path.display()
+        );
+    }
+    if path.exists() {
+        return enforce_allowed_existing(path, allowed_dirs);
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canon_parent = parent.canonicalize().with_context(|| {
+        format!(
+            "output parent directory '{}' must exist under an allowed directory",
+            parent.display()
+        )
+    })?;
+    if allowed_dirs
+        .iter()
+        .any(|dir| canon_parent.starts_with(dir))
+    {
+        Ok(())
+    } else {
+        bail!(
+            "access denied: '{}' is outside allowed directories",
+            path.display()
+        )
+    }
+}
