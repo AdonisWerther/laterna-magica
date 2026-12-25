@@ -55,7 +55,8 @@ pub fn max_ca_padding_px(params: &ChromaticAberrationParams, full_long: f32) -> 
     let long = full_long.max(1.0);
     let lat = params.lateral_strength.clamp(0.0, 1.0);
     let max_ch = params.red_cyan.abs().max(params.blue_yellow.abs()).clamp(0.0, 1.0);
-    let lat_px = lat * 0.0065 * long * max_ch * 1.4;
+    let max_r_pow = 1.5_f32.powf(params.radial_power.clamp(1.0, 3.0));
+    let lat_px = lat * 0.0065 * long * max_ch * max_r_pow;
 
     let ax = params.axial_strength.clamp(0.0, 1.0);
     let ax_px = if ax > 1e-4 {
@@ -137,9 +138,9 @@ fn apply_spectral_lateral_ca(
             let off = (x as usize) * 3;
             if disp_px < 0.04 || dist < 1e-4 {
                 let src = img.get(x, y as u32);
-                row[off] = src[0];
-                row[off + 1] = src[1];
-                row[off + 2] = src[2];
+                row[off] = from_f64(sanitize_linear(to_f64(src[0])));
+                row[off + 1] = from_f64(sanitize_linear(to_f64(src[1])));
+                row[off + 2] = from_f64(sanitize_linear(to_f64(src[2])));
                 continue;
             }
 
@@ -199,9 +200,9 @@ fn apply_axial_loca_fringing(
         .enumerate()
         .for_each(|(idx, dst)| {
             let off = idx * 3;
-            let luma = (0.2627 * to_f64(img.data[off])
-                + 0.6780 * to_f64(img.data[off + 1])
-                + 0.0593 * to_f64(img.data[off + 2])) as f32;
+            let luma = (0.2627 * sanitize_linear(to_f64(img.data[off]))
+                + 0.6780 * sanitize_linear(to_f64(img.data[off + 1]))
+                + 0.0593 * sanitize_linear(to_f64(img.data[off + 2]))) as f32;
             *dst = (luma - thresh).max(0.0).min(4.0);
         });
 
@@ -233,9 +234,9 @@ fn apply_axial_loca_fringing(
             };
 
             let off = x * 3;
-            let mut r = to_f64(row[off]).max(0.0);
-            let mut g = to_f64(row[off + 1]).max(0.0);
-            let mut b = to_f64(row[off + 2]).max(0.0);
+            let mut r = sanitize_linear(to_f64(row[off]));
+            let mut g = sanitize_linear(to_f64(row[off + 1]));
+            let mut b = sanitize_linear(to_f64(row[off + 2]));
 
             let p_amt = bleed * ax * purple_w * spatial_mod * 0.65;
             let g_amt = (bleed * 0.55 + inner * 0.45) * ax * green_w * spatial_mod * 0.50;
@@ -252,6 +253,15 @@ fn apply_axial_loca_fringing(
     });
 
     out
+}
+
+#[inline]
+fn sanitize_linear(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(0.0, 1e6)
+    } else {
+        0.0
+    }
 }
 
 #[inline]
@@ -272,9 +282,18 @@ fn sample_bilinear_f64(img: &ImageBuf, sx: f32, sy: f32) -> [f64; 3] {
     let w01 = (1.0 - fx) * fy;
     let w11 = fx * fy;
     [
-        to_f64(p00[0]) * w00 + to_f64(p10[0]) * w10 + to_f64(p01[0]) * w01 + to_f64(p11[0]) * w11,
-        to_f64(p00[1]) * w00 + to_f64(p10[1]) * w10 + to_f64(p01[1]) * w01 + to_f64(p11[1]) * w11,
-        to_f64(p00[2]) * w00 + to_f64(p10[2]) * w10 + to_f64(p01[2]) * w01 + to_f64(p11[2]) * w11,
+        sanitize_linear(to_f64(p00[0])) * w00
+            + sanitize_linear(to_f64(p10[0])) * w10
+            + sanitize_linear(to_f64(p01[0])) * w01
+            + sanitize_linear(to_f64(p11[0])) * w11,
+        sanitize_linear(to_f64(p00[1])) * w00
+            + sanitize_linear(to_f64(p10[1])) * w10
+            + sanitize_linear(to_f64(p01[1])) * w01
+            + sanitize_linear(to_f64(p11[1])) * w11,
+        sanitize_linear(to_f64(p00[2])) * w00
+            + sanitize_linear(to_f64(p10[2])) * w10
+            + sanitize_linear(to_f64(p01[2])) * w01
+            + sanitize_linear(to_f64(p11[2])) * w11,
     ]
 }
 

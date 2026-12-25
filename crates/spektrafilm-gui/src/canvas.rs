@@ -207,9 +207,9 @@ pub fn show_canvas(
             let aspect = img_rect.width() / img_rect.height().max(1.0);
             let norm = (0.5 * aspect).hypot(0.5);
             let r_norm = bk.focus_radius.clamp(0.02, 0.85) * norm;
-            let za = bk.zone_aspect.clamp(0.3, 3.0);
-            let rx_px = (r_norm * za / aspect.max(0.1)) * img_rect.width();
-            let ry_px = (r_norm * za.sqrt()) * img_rect.height();
+            let za_sqrt = bk.zone_aspect.clamp(0.3, 3.0).sqrt();
+            let rx_px = (r_norm * za_sqrt / aspect.max(0.1)) * img_rect.width();
+            let ry_px = (r_norm / za_sqrt) * img_rect.height();
             let ang = bk.zone_angle_deg.clamp(-90.0, 90.0).to_radians();
             let (sa, ca) = ang.sin_cos();
 

@@ -230,7 +230,8 @@ pub fn apply_light_leaks(
             let s_amt = (skirt_env as f64) * intensity * spread * 0.55;
             let off = (x as usize) * 3;
             for c in 0..3 {
-                let v_lin = to_f64(row[off + c]).max(0.0);
+                let raw = to_f64(row[off + c]);
+                let v_lin = if raw.is_finite() { raw.clamp(0.0, 1e6) } else { 0.0 };
                 let leaked = v_lin + c_amt * core_rgb[c] + s_amt * skirt_rgb[c];
                 row[off + c] = from_f64(leaked.max(0.0));
             }
@@ -321,14 +322,17 @@ impl DefectField {
         let mut primitives = Vec::new();
         let mut cells: Vec<Vec<u32>> = vec![Vec::new(); GRID_N * GRID_N];
 
-        let pick_mono_color = |rng: &mut DetRng| -> [f64; 3] {
-            let is_dark = match params.polarity {
+        let pick_is_dark = |rng: &mut DetRng| -> bool {
+            match params.polarity {
                 DefectPolarity::Auto => film_is_positive,
                 DefectPolarity::Bright => false,
                 DefectPolarity::Dark => true,
                 DefectPolarity::Mixed => rng.f32() < 0.5,
-            };
-            if is_dark {
+            }
+        };
+
+        let pick_mono_color = |rng: &mut DetRng| -> [f64; 3] {
+            if pick_is_dark(rng) {
                 [0.006, 0.006, 0.006]
             } else {
                 [1.12, 1.12, 1.12]
@@ -336,15 +340,27 @@ impl DefectField {
         };
 
         let pick_scratch_color = |rng: &mut DetRng| -> [f64; 3] {
+            let is_dark = pick_is_dark(rng);
             if color_share > 1e-4 && rng.f32() < color_share {
-                // Physical top-emulsion-layer gouges on color negative film
-                match (rng.next_u64() % 3) as u8 {
-                    0 => [0.08, 0.86, 0.96], // Cyan (top red/cyan layer damaged)
-                    1 => [0.98, 0.22, 0.10], // Red-orange (yellow+magenta layers damaged)
-                    _ => [0.88, 0.90, 0.16], // Yellow-green (top yellow layer damaged)
+                if is_dark {
+                    // Subtractive dark dye-layer scratches for slide/positive film or Dark polarity
+                    match (rng.next_u64() % 3) as u8 {
+                        0 => [0.015, 0.16, 0.20], // Deep cyan-shadow gouge
+                        1 => [0.22, 0.035, 0.015], // Deep crimson-shadow gouge
+                        _ => [0.18, 0.19, 0.02],   // Deep olive-amber gouge
+                    }
+                } else {
+                    // Bright top-emulsion-layer gouges on color negative film
+                    match (rng.next_u64() % 3) as u8 {
+                        0 => [0.08, 0.86, 0.96], // Cyan (top red/cyan layer damaged)
+                        1 => [0.98, 0.22, 0.10], // Red-orange (yellow+magenta layers damaged)
+                        _ => [0.88, 0.90, 0.16], // Yellow-green (top yellow layer damaged)
+                    }
                 }
+            } else if is_dark {
+                [0.006, 0.006, 0.006]
             } else {
-                pick_mono_color(rng)
+                [1.12, 1.12, 1.12]
             }
         };
 
@@ -435,7 +451,7 @@ impl DefectField {
                     color,
                     opacity,
                 });
-                let pad_u = half_w * 2.5 / aspect.max(0.4);
+                let pad_u = half_w * 2.5 / aspect.max(1e-4);
                 let pad_v = half_w * 2.5;
                 insert_bbox(
                     &mut cells,
@@ -471,8 +487,8 @@ impl DefectField {
                 color,
                 opacity,
             });
-            let pad_u = radius * 1.8 / aspect.max(0.4);
-            let pad_v = radius * 1.8;
+            let pad_u = radius * 1.85 / aspect.max(1e-4);
+            let pad_v = radius * 1.85;
             insert_bbox(
                 &mut cells,
                 idx,
@@ -519,7 +535,7 @@ impl DefectField {
                     color,
                     opacity,
                 });
-                let pad_u = half_w * 2.5 / aspect.max(0.4);
+                let pad_u = half_w * 2.5 / aspect.max(1e-4);
                 let pad_v = half_w * 2.5;
                 insert_bbox(
                     &mut cells,
@@ -592,10 +608,11 @@ pub fn apply_scratches_and_dust(
             }
 
             let off = (x as usize) * 3;
+            let sanitize = |v: f64| if v.is_finite() { v.clamp(0.0, 1e6) } else { 0.0 };
             let mut rgb = [
-                to_f64(row[off]).max(0.0),
-                to_f64(row[off + 1]).max(0.0),
-                to_f64(row[off + 2]).max(0.0),
+                sanitize(to_f64(row[off])),
+                sanitize(to_f64(row[off + 1])),
+                sanitize(to_f64(row[off + 2])),
             ];
 
             for &prim_idx in bucket {
@@ -664,7 +681,7 @@ pub fn apply_scratches_and_dust(
                         let dx = (u - cx) * aspect;
                         let dy = v - cy;
                         let d = dx.hypot(dy);
-                        if d > radius * 1.6 {
+                        if d > radius * 1.75 {
                             0.0
                         } else {
                             let ang = dy.atan2(dx);
@@ -692,4 +709,94 @@ pub fn apply_scratches_and_dust(
     });
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mathematical proof for Finding #6: on an ultra-tall panorama (`aspect = 0.20 < 0.4`),
+    /// every primitive's spatial-grid bbox must cover every pixel where the primitive has non-zero
+    /// coverage — verified by checking every grid cell against brute-force primitive evaluation.
+    #[test]
+    fn test_spatial_grid_exact_equivalence_on_ultra_tall_panorama() {
+        let (w, h) = (80u32, 400u32); // aspect = 0.20
+        let sc = ScratchDustParams {
+            active: true,
+            polarity: DefectPolarity::Bright,
+            scratch_density: 1.0,
+            scratch_intensity: 1.0,
+            scratch_width: 2.5,
+            emulsion_color_scratches: 0.5,
+            dust_density: 1.0,
+            hair_fibers: 1.0,
+            seed: 4242,
+            ..ScratchDustParams::default()
+        };
+        let full_w = w as f32;
+        let full_h = h as f32;
+        let aspect = full_w / full_h;
+        let field = DefectField::build(&sc, false, false, full_w, full_h);
+
+        // Verify that for every pixel (x, y) and every primitive in the entire field,
+        // if the primitive has non-zero coverage at (u, v), its index is present in that pixel's grid cell!
+        let mut missing = 0usize;
+        for y in 0..h {
+            let v = (y as f32 + 0.5) / full_h;
+            let cy = ((v * GRID_N as f32).floor() as isize).clamp(0, GRID_N as isize - 1) as usize;
+            for x in 0..w {
+                let u = (x as f32 + 0.5) / full_w;
+                let cx = ((u * GRID_N as f32).floor() as isize).clamp(0, GRID_N as isize - 1) as usize;
+                let bucket = &field.cells[cy * GRID_N + cx];
+
+                for (idx, prim) in field.primitives.iter().enumerate() {
+                    let hit = match prim.kind {
+                        PrimitiveKind::VerticalScratch {
+                            x0,
+                            drift,
+                            jitter_amp,
+                            jitter_freq,
+                            phase,
+                            v0,
+                            v1,
+                            half_w,
+                            ..
+                        } => {
+                            v >= v0
+                                && v <= v1
+                                && (u - (x0 + drift * v + (v * jitter_freq + phase).sin() * jitter_amp))
+                                    .abs()
+                                    <= half_w * 2.2
+                        }
+                        PrimitiveKind::Segment {
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            half_w,
+                            ..
+                        } => {
+                            let dx = (x1 - x0) * aspect;
+                            let dy = y1 - y0;
+                            let px = (u - x0) * aspect;
+                            let py = v - y0;
+                            let len2 = (dx * dx + dy * dy).max(1e-10);
+                            let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
+                            (px - dx * t).hypot(py - dy * t) <= half_w * 2.2
+                        }
+                        PrimitiveKind::Dust { cx: dcx, cy: dcy, radius, .. } => {
+                            ((u - dcx) * aspect).hypot(v - dcy) <= radius * 1.75
+                        }
+                    };
+                    if hit && !bucket.contains(&(idx as u32)) {
+                        missing += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            missing, 0,
+            "spatial grid missed {missing} primitive-pixel hits on ultra-tall panorama (aspect=0.20)"
+        );
+    }
 }

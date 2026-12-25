@@ -389,9 +389,9 @@ fun ZoomableCompareCanvas(
                         val aspect = dispW / dispH.coerceAtLeast(1f)
                         val norm = hypot(0.5 * aspect, 0.5).toFloat()
                         val rNorm = focusRadius.coerceIn(0.02f, 0.85f) * norm
-                        val za = zoneAspect.coerceIn(0.3f, 3.0f)
-                        val rxPx = (rNorm * za / aspect.coerceAtLeast(0.1f)) * dispW
-                        val ryPx = (rNorm * sqrt(za)) * dispH
+                        val zaSqrt = sqrt(zoneAspect.coerceIn(0.3f, 3.0f))
+                        val rxPx = (rNorm * zaSqrt / aspect.coerceAtLeast(0.1f)) * dispW
+                        val ryPx = (rNorm / zaSqrt) * dispH
                         val ang = Math.toRadians(zoneAngleDeg.coerceIn(-90f, 90f).toDouble())
                         val ca = cos(ang).toFloat()
                         val sa = sin(ang).toFloat()

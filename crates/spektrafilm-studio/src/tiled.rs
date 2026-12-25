@@ -146,11 +146,12 @@ pub fn render_image_tiled_with_depth(
             let dst_x1 = (dst_x0 + effective_tile).min(w);
             let dst_y1 = (dst_y0 + effective_tile).min(h);
 
-            // Snap tile origin down to a 16-px multiple so bokeh mipmap levels 0..4 align bit-for-bit
-            let src_x0 = dst_x0.saturating_sub(effective_overlap) & !15;
-            let src_y0 = dst_y0.saturating_sub(effective_overlap) & !15;
-            let src_x1 = (dst_x1 + effective_overlap).min(w);
-            let src_y1 = (dst_y1 + effective_overlap).min(h);
+            // Snap tile origins down (and extents up) to 64-px multiples so all 7 bokeh mipmap levels
+            // (levels 0..=6, max stride 64 px) stay bit-aligned with full-frame pyramids.
+            let src_x0 = dst_x0.saturating_sub(effective_overlap) & !63;
+            let src_y0 = dst_y0.saturating_sub(effective_overlap) & !63;
+            let src_x1 = ((dst_x1 + effective_overlap + 63) & !63).min(w);
+            let src_y1 = ((dst_y1 + effective_overlap + 63) & !63).min(h);
 
             let tw = src_x1 - src_x0;
             let th = src_y1 - src_y0;

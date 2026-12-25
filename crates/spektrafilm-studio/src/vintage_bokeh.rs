@@ -55,8 +55,8 @@ impl DepthMapBuf {
         let h = rgb.height();
         let mut data = Vec::with_capacity((w as usize) * (h as usize));
         for px in rgb.pixels() {
-            let y = (0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2]).clamp(0.0, 1.0);
-            data.push(y);
+            let y = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+            data.push(if y.is_finite() { y.clamp(0.0, 1.0) } else { 0.0 });
         }
         Self::new(w, h, data)
     }
@@ -76,13 +76,15 @@ impl DepthMapBuf {
         let fy = sy - y0 as f32;
 
         let w = self.width as usize;
-        let d00 = self.data[y0 as usize * w + x0 as usize];
-        let d10 = self.data[y0 as usize * w + x1 as usize];
-        let d01 = self.data[y1 as usize * w + x0 as usize];
-        let d11 = self.data[y1 as usize * w + x1 as usize];
+        let sanitize = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let d00 = sanitize(self.data[y0 as usize * w + x0 as usize]);
+        let d10 = sanitize(self.data[y0 as usize * w + x1 as usize]);
+        let d01 = sanitize(self.data[y1 as usize * w + x0 as usize]);
+        let d11 = sanitize(self.data[y1 as usize * w + x1 as usize]);
         let top = d00 * (1.0 - fx) + d10 * fx;
         let bot = d01 * (1.0 - fx) + d11 * fx;
-        (top * (1.0 - fy) + bot * fy).clamp(0.0, 1.0)
+        let out = top * (1.0 - fy) + bot * fy;
+        if out.is_finite() { out.clamp(0.0, 1.0) } else { 0.0 }
     }
 }
 
@@ -97,8 +99,8 @@ pub fn max_bokeh_radius_px(params: &VintageBokehParams, full_long: f32) -> u32 {
         return 0;
     }
     let squeeze = params.anamorphic_squeeze.clamp(1.0, 2.2);
-    let swirl_pad = 1.0 + 0.35 * params.swirl_amount.clamp(0.0, 1.0);
-    let r = params.blur_strength.clamp(0.0, 0.04) * full_long.max(1.0) * squeeze.max(swirl_pad);
+    let swirl_pad = 1.0 + 0.36 * params.swirl_amount.clamp(0.0, 1.0);
+    let r = params.blur_strength.clamp(0.0, 0.04) * full_long.max(1.0) * squeeze * swirl_pad;
     r.ceil() as u32
 }
 
@@ -147,9 +149,9 @@ fn evaluate_radial_coc(nx: f32, ny: f32, aspect: f32, params: &VintageBokehParam
     let rx = dx * ca + dy * sa;
     let ry = -dx * sa + dy * ca;
 
-    let za = params.zone_aspect.clamp(0.3, 3.0);
-    let ex = rx / za;
-    let ey = ry * za.sqrt().recip().max(0.35);
+    let za_sqrt = params.zone_aspect.clamp(0.3, 3.0).sqrt();
+    let ex = rx / za_sqrt;
+    let ey = ry * za_sqrt;
     // Normalize relative to half-diagonal so focus_radius=0.5 covers half the frame nicely
     let norm = (0.5 * aspect).hypot(0.5).max(1e-4);
     let d = ex.hypot(ey) / norm;
@@ -213,6 +215,15 @@ struct MipPyramid {
     levels: Vec<MipLevel>,
 }
 
+#[inline]
+fn sanitize_linear_f64(v: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(0.0, 1e6)
+    } else {
+        0.0
+    }
+}
+
 impl MipPyramid {
     fn build(img: &ImageBuf) -> Self {
         let w0 = img.width.max(1);
@@ -220,9 +231,9 @@ impl MipPyramid {
         let mut rgb0 = Vec::with_capacity((w0 as usize) * (h0 as usize));
         for px in img.pixels() {
             rgb0.push([
-                to_f64(px[0]).max(0.0) as f32,
-                to_f64(px[1]).max(0.0) as f32,
-                to_f64(px[2]).max(0.0) as f32,
+                sanitize_linear_f64(to_f64(px[0])) as f32,
+                sanitize_linear_f64(to_f64(px[1])) as f32,
+                sanitize_linear_f64(to_f64(px[2])) as f32,
             ]);
         }
         let mut levels = vec![MipLevel {
@@ -389,9 +400,9 @@ pub fn apply_vintage_bokeh(
             if r_px < 0.35 || mip.is_none() {
                 let src = img.get(x, y as u32);
                 let off = (x as usize) * 3;
-                row[off] = from_f64((to_f64(src[0]).max(0.0) * vig_gain).max(0.0));
-                row[off + 1] = from_f64((to_f64(src[1]).max(0.0) * vig_gain).max(0.0));
-                row[off + 2] = from_f64((to_f64(src[2]).max(0.0) * vig_gain).max(0.0));
+                row[off] = from_f64(sanitize_linear_f64(to_f64(src[0])) * vig_gain);
+                row[off + 1] = from_f64(sanitize_linear_f64(to_f64(src[1])) * vig_gain);
+                row[off + 2] = from_f64(sanitize_linear_f64(to_f64(src[2])) * vig_gain);
                 continue;
             }
 
@@ -482,28 +493,30 @@ pub fn apply_vintage_bokeh(
                 };
 
                 let sample = pyramid.sample_trilinear(sx, sy, lod);
-                let luma = (0.2627 * sample[0] + 0.6780 * sample[1] + 0.0593 * sample[2]).max(0.0);
+                let luma = (0.2627 * sample[0] + 0.6780 * sample[1] + 0.0593 * sample[2]).clamp(0.0, 1e3);
                 let excess = (luma - 0.30).max(0.0);
-                let specular_w = 1.0 + hl_boost * excess * excess * 3.5;
+                let specular_w = (1.0 + hl_boost * excess * excess * 3.5).min(1e5);
 
                 let w_tap = (cat_eye_w * psf_w * bleed_w * specular_w) as f64;
-                sum[0] += sample[0] as f64 * w_tap;
-                sum[1] += sample[1] as f64 * w_tap;
-                sum[2] += sample[2] as f64 * w_tap;
-                w_total += w_tap;
+                if w_tap.is_finite() {
+                    sum[0] += sample[0] as f64 * w_tap;
+                    sum[1] += sample[1] as f64 * w_tap;
+                    sum[2] += sample[2] as f64 * w_tap;
+                    w_total += w_tap;
+                }
             }
 
             let off = (x as usize) * 3;
-            if w_total > 1e-9 {
+            if w_total > 1e-9 && w_total.is_finite() {
                 let inv_w = vig_gain / w_total;
-                row[off] = from_f64((sum[0] * inv_w).max(0.0));
-                row[off + 1] = from_f64((sum[1] * inv_w).max(0.0));
-                row[off + 2] = from_f64((sum[2] * inv_w).max(0.0));
+                row[off] = from_f64(sanitize_linear_f64(sum[0] * inv_w));
+                row[off + 1] = from_f64(sanitize_linear_f64(sum[1] * inv_w));
+                row[off + 2] = from_f64(sanitize_linear_f64(sum[2] * inv_w));
             } else {
                 let src = img.get(x, y as u32);
-                row[off] = from_f64((to_f64(src[0]).max(0.0) * vig_gain).max(0.0));
-                row[off + 1] = from_f64((to_f64(src[1]).max(0.0) * vig_gain).max(0.0));
-                row[off + 2] = from_f64((to_f64(src[2]).max(0.0) * vig_gain).max(0.0));
+                row[off] = from_f64(sanitize_linear_f64(to_f64(src[0])) * vig_gain);
+                row[off + 1] = from_f64(sanitize_linear_f64(to_f64(src[1])) * vig_gain);
+                row[off + 2] = from_f64(sanitize_linear_f64(to_f64(src[2])) * vig_gain);
             }
         }
     });
