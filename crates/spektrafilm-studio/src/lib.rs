@@ -2,6 +2,7 @@
 //! profile catalog/updater, scanner FX, tiled full-res export, and 3-mode rendering.
 
 pub mod catalog;
+pub mod chromatic_aberration;
 pub mod engine;
 pub mod inspect;
 pub mod io;
