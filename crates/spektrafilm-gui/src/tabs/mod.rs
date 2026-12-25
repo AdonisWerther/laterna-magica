@@ -1,4 +1,5 @@
 pub mod darkroom;
+pub mod defects;
 pub mod film;
 pub mod grain;
 pub mod lut;
@@ -82,10 +83,11 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
         .show(ui, |ui| {
             match state.active_tab {
                 InspectorTab::Film => film::show(ui, state),
-                InspectorTab::Optics => optics::show(ui, state),
+                InspectorTab::Optics => action = optics::show(ui, state),
                 InspectorTab::Grain => grain::show(ui, state),
                 InspectorTab::Darkroom => darkroom::show(ui, state),
                 InspectorTab::Scanner => scanner::show(ui, state),
+                InspectorTab::Defects => defects::show(ui, state),
                 InspectorTab::Lut => action = lut::show(ui, state),
                 InspectorTab::Setup => action = setup::show(ui, state),
             }

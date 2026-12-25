@@ -16,6 +16,8 @@ pub enum PanelAction {
     InstallGithubRelease,
     RollbackSpektrafilmOverlay,
     ResetSpektrafilmOverlay,
+    LoadDepthMapDialog,
+    ClearDepthMap,
 }
 
 /// Entry point for the modular right studio inspector panel.

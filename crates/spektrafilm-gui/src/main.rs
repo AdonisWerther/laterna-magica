@@ -19,11 +19,11 @@ use spektrafilm_gui::theme;
 use spektrafilm_lut::sanitize_lumix_filename;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    ExportBackend, LoadedImage, RemoteReleaseInfo, StudioEngine, StudioRecipe, UserStore,
-    WorkingColorSpace, check_github_latest_release, download_and_install_release,
-    encode_linear_rec2020_to_space, import_profile_json, import_spektrafilm_archive,
-    import_spektrafilm_directory, is_raw_extension, load_image, reset_overlay, rollback_overlay,
-    save_image,
+    DepthMapBuf, DepthSource, ExportBackend, LoadedImage, RemoteReleaseInfo, StudioEngine,
+    StudioRecipe, UserStore, WorkingColorSpace, check_github_latest_release,
+    download_and_install_release, encode_linear_rec2020_to_space, import_profile_json,
+    import_spektrafilm_archive, import_spektrafilm_directory, is_raw_extension, load_image,
+    render_image_tiled_with_depth, reset_overlay, rollback_overlay, save_image,
 };
 
 const PREVIEW_MAX_DIM: u32 = 1600;
@@ -41,6 +41,7 @@ enum WorkerMsg {
         elapsed_ms: u64,
         backend: String,
     },
+    ExportProgress(f32),
     JobFinished(String),
     GithubReleaseFound(RemoteReleaseInfo),
     SpektrafilmUpdated(String),
@@ -51,6 +52,7 @@ struct SpektrafilmStudioApp {
     engine: Arc<StudioEngine>,
     state: StudioAppState,
     loaded_image: Option<Arc<LoadedImage>>,
+    depth_map: Option<(PathBuf, Arc<DepthMapBuf>)>,
     original_tex: Option<TextureHandle>,
     processed_tex: Option<TextureHandle>,
     histogram: Option<PreviewHistogram>,
@@ -93,6 +95,7 @@ impl SpektrafilmStudioApp {
             engine,
             state,
             loaded_image: None,
+            depth_map: None,
             original_tex: None,
             processed_tex: None,
             histogram: None,
@@ -235,17 +238,20 @@ impl SpektrafilmStudioApp {
         let engine = self.engine.clone();
         let recipe = self.state.recipe.clone();
         let store = self.state.store.clone();
+        let depth_map = self.depth_map.as_ref().map(|(_, dm)| dm.clone());
         let tx = self.tx.clone();
         self.state.preview_dirty = false;
         self.state.preview_rendering = true;
 
         std::thread::spawn(move || {
-            match engine.render_image(
+            match engine.render_image_with_context(
                 &loaded.linear_rec2020,
                 &recipe,
                 &store,
                 Some(PREVIEW_MAX_DIM),
                 Some(ExportBackend::GpuF32),
+                None,
+                depth_map.as_deref(),
             ) {
                 Ok(res) => {
                     let display = imagebuf_to_egui_color_image(&res.linear_rec2020);
@@ -271,6 +277,8 @@ impl SpektrafilmStudioApp {
             return;
         };
         let input_path = self.state.current_image_path.clone();
+        let depth_path = self.depth_map.as_ref().map(|(p, _)| p.clone());
+        let depth_buf = self.depth_map.as_ref().map(|(_, dm)| dm.clone());
         let engine = self.engine.clone();
         let recipe = self.state.recipe.clone();
         let store = self.state.store.clone();
@@ -278,6 +286,7 @@ impl SpektrafilmStudioApp {
         let cancel = self.cancel_export.clone();
         cancel.store(false, Ordering::Relaxed);
         self.busy_export = true;
+        self.state.export_progress = Some(0.02);
         self.state.status_message = format!(
             "Exportiere 100% Originalauflösung nach {}…",
             out_path.display()
@@ -293,6 +302,7 @@ impl SpektrafilmStudioApp {
                         &recipe,
                         engine.data_dir(),
                         store.root(),
+                        depth_path.as_deref(),
                         &cancel,
                     ) {
                         Ok(msg) => {
@@ -311,22 +321,53 @@ impl SpektrafilmStudioApp {
                 }
             }
 
-            let res = engine
-                .render_image(&loaded.linear_rec2020, &recipe, &store, None, None)
-                .and_then(|rendered| {
-                    save_image(
-                        &out_path,
-                        &rendered.linear_rec2020,
-                        &recipe.export,
-                        engine.data_dir(),
-                        Some(&loaded.metadata),
-                    )?;
-                    Ok((
-                        rendered.linear_rec2020.width,
-                        rendered.linear_rec2020.height,
-                        rendered.elapsed_ms,
-                    ))
-                });
+            let long_dim = loaded.linear_rec2020.width.max(loaded.linear_rec2020.height);
+            let tx_prog = tx.clone();
+            let ctx_prog = ctx.clone();
+            let on_prog = move |p: f32| {
+                let _ = tx_prog.send(WorkerMsg::ExportProgress(p));
+                ctx_prog.request_repaint();
+            };
+
+            let render_res = if long_dim > 2560 {
+                render_image_tiled_with_depth(
+                    &engine,
+                    &loaded.linear_rec2020,
+                    &recipe,
+                    &store,
+                    2048,
+                    64,
+                    None,
+                    depth_buf.as_deref(),
+                    Some(&cancel),
+                    Some(&on_prog),
+                )
+            } else {
+                engine.render_image_with_context(
+                    &loaded.linear_rec2020,
+                    &recipe,
+                    &store,
+                    None,
+                    None,
+                    None,
+                    depth_buf.as_deref(),
+                )
+            };
+
+            let res = render_res.and_then(|rendered| {
+                save_image(
+                    &out_path,
+                    &rendered.linear_rec2020,
+                    &recipe.export,
+                    engine.data_dir(),
+                    Some(&loaded.metadata),
+                )?;
+                Ok((
+                    rendered.linear_rec2020.width,
+                    rendered.linear_rec2020.height,
+                    rendered.elapsed_ms,
+                ))
+            });
             match res {
                 Ok((w, h, ms)) => {
                     let _ = tx.send(WorkerMsg::JobFinished(format!(
@@ -469,6 +510,12 @@ impl SpektrafilmStudioApp {
                         loaded.metadata.original_height,
                     ));
                     self.state.detected_icc = loaded.metadata.detected_icc;
+                    // Clear stale per-photo external depth map when loading a new image
+                    self.depth_map = None;
+                    self.state.depth_map_name = None;
+                    if self.state.recipe.vintage_bokeh.depth_source == DepthSource::ExternalMap {
+                        self.state.recipe.vintage_bokeh.depth_source = DepthSource::RadialZone;
+                    }
                     self.state.reset_view();
                     self.original_tex = Some(ctx.load_texture(
                         "original_preview",
@@ -503,8 +550,12 @@ impl SpektrafilmStudioApp {
                         self.state.preview_rendering = false;
                     }
                 }
+                WorkerMsg::ExportProgress(p) => {
+                    self.state.export_progress = Some(p.clamp(0.0, 1.0));
+                }
                 WorkerMsg::JobFinished(msg) => {
                     self.busy_export = false;
+                    self.state.export_progress = None;
                     self.state.status_message = msg;
                 }
                 WorkerMsg::GithubReleaseFound(info) => {
@@ -524,6 +575,7 @@ impl SpektrafilmStudioApp {
                 }
                 WorkerMsg::Error(err) => {
                     self.busy_export = false;
+                    self.state.export_progress = None;
                     self.state.updater_busy = false;
                     self.state.preview_rendering = false;
                     self.state.error_message = Some(err);
@@ -701,9 +753,18 @@ impl eframe::App for SpektrafilmStudioApp {
                                 .color(theme_cfg.c_muted()),
                         );
                     }
-                    if self.busy_export && ui.small_button("Abbrechen").clicked() {
-                        self.cancel_export.store(true, Ordering::Relaxed);
-                        self.state.status_message = "Abbruch angefordert…".to_string();
+                    if self.busy_export {
+                        if let Some(p) = self.state.export_progress {
+                            ui.add(
+                                egui::ProgressBar::new(p)
+                                    .desired_width(120.0)
+                                    .show_percentage(),
+                            );
+                        }
+                        if ui.small_button("Abbrechen").clicked() {
+                            self.cancel_export.store(true, Ordering::Relaxed);
+                            self.state.status_message = "Abbruch angefordert…".to_string();
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
@@ -881,6 +942,39 @@ impl eframe::App for SpektrafilmStudioApp {
                         Err(e) => self.state.error_message = Some(format!("{e:#}")),
                     }
                 }
+                PanelAction::LoadDepthMapDialog => {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Tiefenkarte (.png, .jpg, .tif)", &["png", "jpg", "jpeg", "tif", "tiff"])
+                        .pick_file()
+                    {
+                        match DepthMapBuf::from_image_file(&path) {
+                            Ok(dm) => {
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .to_string();
+                                self.depth_map = Some((path, Arc::new(dm)));
+                                self.state.depth_map_name = Some(name.clone());
+                                self.state.recipe.vintage_bokeh.depth_source = DepthSource::ExternalMap;
+                                self.state.recipe.vintage_bokeh.active = true;
+                                self.state.status_message = format!("Tiefenkarte geladen: {name}");
+                                self.state.mark_dirty();
+                            }
+                            Err(e) => {
+                                self.state.error_message =
+                                    Some(format!("Tiefenkarte konnte nicht geladen werden: {e:#}"));
+                            }
+                        }
+                    }
+                }
+                PanelAction::ClearDepthMap => {
+                    self.depth_map = None;
+                    self.state.depth_map_name = None;
+                    self.state.recipe.vintage_bokeh.depth_source = DepthSource::RadialZone;
+                    self.state.status_message = "Tiefenkarte entfernt (Optische Fokus-Zone aktiv)".into();
+                    self.state.mark_dirty();
+                }
             });
 
         // Central darkroom preview canvas
@@ -893,6 +987,7 @@ impl eframe::App for SpektrafilmStudioApp {
                     self.processed_tex.as_ref(),
                     self.original_tex.as_ref(),
                     self.histogram.as_ref(),
+                    self.depth_map.as_ref().map(|(_, dm)| dm.as_ref()),
                 );
             });
 
@@ -968,6 +1063,7 @@ fn locate_f64_cli() -> Option<PathBuf> {
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_f64_subprocess(
     f64_bin: &Path,
     input: &Path,
@@ -975,6 +1071,7 @@ fn run_f64_subprocess(
     recipe: &StudioRecipe,
     data_dir: &Path,
     user_dir: &Path,
+    depth_map: Option<&Path>,
     cancel: &AtomicBool,
 ) -> anyhow::Result<String> {
     let tmp_recipe = std::env::temp_dir().join(format!(
@@ -983,25 +1080,28 @@ fn run_f64_subprocess(
     ));
     std::fs::write(&tmp_recipe, recipe.to_json_pretty()?)?;
 
-    let mut child = Command::new(f64_bin)
-        .args([
-            "render",
-            "--input",
-            input.to_str().unwrap_or_default(),
-            "--output",
-            output.to_str().unwrap_or_default(),
-            "--recipe",
-            tmp_recipe.to_str().unwrap_or_default(),
-            "--backend",
-            "cpu-f64",
-            "--data-dir",
-            data_dir.to_str().unwrap_or_default(),
-            "--user-dir",
-            user_dir.to_str().unwrap_or_default(),
-            "--overwrite",
-            "--json",
-        ])
-        .spawn()?;
+    let mut cmd = Command::new(f64_bin);
+    cmd.args([
+        "render",
+        "--input",
+        input.to_str().unwrap_or_default(),
+        "--output",
+        output.to_str().unwrap_or_default(),
+        "--recipe",
+        tmp_recipe.to_str().unwrap_or_default(),
+        "--backend",
+        "cpu-f64",
+        "--data-dir",
+        data_dir.to_str().unwrap_or_default(),
+        "--user-dir",
+        user_dir.to_str().unwrap_or_default(),
+        "--overwrite",
+        "--json",
+    ]);
+    if let Some(dp) = depth_map {
+        cmd.args(["--depth-map", dp.to_str().unwrap_or_default()]);
+    }
+    let mut child = cmd.spawn()?;
 
     loop {
         if cancel.load(Ordering::Relaxed) {

@@ -1,16 +1,18 @@
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
+use spektrafilm_studio::{DepthMapBuf, DepthSource};
 
 use crate::histogram::PreviewHistogram;
 use crate::state::{CompareMode, StudioAppState};
 
 /// Render the central darkroom preview canvas with cursor-anchored zoom, latched Split-Wipe handle,
-/// Spacebar Original hold, live RGB histogram, and floating status HUD.
+/// Spacebar Original hold, Vintage Bokeh focus-point picking & overlay, live RGB histogram, and HUD.
 pub fn show_canvas(
     ui: &mut egui::Ui,
     state: &mut StudioAppState,
     processed_tex: Option<&TextureHandle>,
     original_tex: Option<&TextureHandle>,
     histogram: Option<&PreviewHistogram>,
+    depth_map: Option<&DepthMapBuf>,
 ) {
     let available = ui.available_rect_before_wrap();
     let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
@@ -55,6 +57,35 @@ pub fn show_canvas(
     let display_size = tex_size * fit_scale * state.zoom;
     let center = rect.center() + Vec2::new(state.pan[0], state.pan[1]);
     let img_rect = Rect::from_center_size(center, display_size);
+
+    // Interactive Vintage Bokeh focus-point picking (Focus-Pick button or Shift+Click)
+    let shift_held = ui.input(|i| i.modifiers.shift);
+    let can_pick_focus = state.recipe.vintage_bokeh.active && (state.focus_pick_mode || shift_held);
+    if can_pick_focus && response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    }
+    if can_pick_focus && response.clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            if img_rect.contains(pos) {
+                let u = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.0, 1.0);
+                let v = ((pos.y - img_rect.top()) / img_rect.height().max(1.0)).clamp(0.0, 1.0);
+                state.recipe.vintage_bokeh.focus_x = u;
+                state.recipe.vintage_bokeh.focus_y = v;
+                if state.recipe.vintage_bokeh.depth_source == DepthSource::ExternalMap {
+                    if let Some(dm) = depth_map {
+                        let raw_z = dm.sample_bilinear(u, v);
+                        state.recipe.vintage_bokeh.focus_depth = if state.recipe.vintage_bokeh.invert_depth {
+                            1.0 - raw_z
+                        } else {
+                            raw_z
+                        };
+                    }
+                }
+                state.focus_pick_mode = false;
+                state.mark_dirty();
+            }
+        }
+    }
 
     // Latched split-wipe drag vs canvas pan
     let split_x = img_rect.left() + img_rect.width() * state.split_ratio.clamp(0.02, 0.98);
@@ -148,6 +179,52 @@ pub fn show_canvas(
         }
     } else {
         painter.image(proc_tex.id(), img_rect, full_uv, Color32::WHITE);
+    }
+
+    // Optional Vintage Bokeh focus-point crosshair & sharp-zone ring overlay (never baked into export)
+    if !hold_before && state.recipe.vintage_bokeh.active && state.show_focus_overlay {
+        let bk = &state.recipe.vintage_bokeh;
+        let fx_pos = Pos2::new(
+            img_rect.left() + img_rect.width() * bk.focus_x.clamp(0.0, 1.0),
+            img_rect.top() + img_rect.height() * bk.focus_y.clamp(0.0, 1.0),
+        );
+        let overlay_accent = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 200);
+        let ring_accent = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 125);
+
+        // Crosshair
+        painter.line_segment(
+            [fx_pos - Vec2::new(11.0, 0.0), fx_pos + Vec2::new(11.0, 0.0)],
+            Stroke::new(1.5_f32, overlay_accent),
+        );
+        painter.line_segment(
+            [fx_pos - Vec2::new(0.0, 11.0), fx_pos + Vec2::new(0.0, 11.0)],
+            Stroke::new(1.5_f32, overlay_accent),
+        );
+        painter.circle_stroke(fx_pos, 4.0, Stroke::new(1.4_f32, overlay_accent));
+
+        // Dashed sharp-zone ellipse for RadialZone / AutoAi
+        if bk.depth_source != DepthSource::ExternalMap {
+            let aspect = img_rect.width() / img_rect.height().max(1.0);
+            let norm = (0.5 * aspect).hypot(0.5);
+            let r_norm = bk.focus_radius.clamp(0.02, 0.85) * norm;
+            let za = bk.zone_aspect.clamp(0.3, 3.0);
+            let rx_px = (r_norm * za / aspect.max(0.1)) * img_rect.width();
+            let ry_px = (r_norm * za.sqrt()) * img_rect.height();
+            let ang = bk.zone_angle_deg.clamp(-90.0, 90.0).to_radians();
+            let (sa, ca) = ang.sin_cos();
+
+            let segs = 48;
+            for i in (0..segs).step_by(2) {
+                let t0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+                let t1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+                let pt = |t: f32| {
+                    let lx = t.cos() * rx_px;
+                    let ly = t.sin() * ry_px;
+                    Pos2::new(fx_pos.x + lx * ca - ly * sa, fx_pos.y + lx * sa + ly * ca)
+                };
+                painter.line_segment([pt(t0), pt(t1)], Stroke::new(1.1_f32, ring_accent));
+            }
+        }
     }
 
     // Optional live RGB/Luma histogram overlay in top-right corner
