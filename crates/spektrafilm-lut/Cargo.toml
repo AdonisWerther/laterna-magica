@@ -1,0 +1,11 @@
+[package]
+name = "spektrafilm-lut"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+spektrafilm-math.workspace = true
+serde.workspace = true
+rayon.workspace = true
+anyhow.workspace = true
