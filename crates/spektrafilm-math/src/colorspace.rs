@@ -81,6 +81,48 @@ pub const XYZ_TO_ACES_F64: [[f64; 3]; 3] = [
     [0.0, 0.0, 0.9912520182],
 ];
 
+/// Adobe RGB (1998) → CIE XYZ (D65), linear input.
+pub const ADOBE_RGB_TO_XYZ_F64: [[f64; 3]; 3] = [
+    [0.5767309, 0.1855540, 0.1881852],
+    [0.2973769, 0.6273491, 0.0752741],
+    [0.0270343, 0.0706872, 0.9911085],
+];
+
+/// CIE XYZ (D65) → Adobe RGB (1998) linear.
+pub const XYZ_TO_ADOBE_RGB_F64: [[f64; 3]; 3] = [
+    [2.0413690, -0.5649464, -0.3446944],
+    [-0.9692660, 1.8760108, 0.0415560],
+    [0.0134474, -0.1183897, 1.0154096],
+];
+
+/// Adobe RGB (1998) → CIE XYZ (D65), f32.
+pub const ADOBE_RGB_TO_XYZ: [[f32; 3]; 3] = [
+    [0.5767309, 0.1855540, 0.1881852],
+    [0.2973769, 0.6273491, 0.0752741],
+    [0.0270343, 0.0706872, 0.9911085],
+];
+
+/// CIE XYZ (D65) → Adobe RGB (1998), f32.
+pub const XYZ_TO_ADOBE_RGB: [[f32; 3]; 3] = [
+    [2.0413690, -0.5649464, -0.3446944],
+    [-0.9692660, 1.8760108, 0.0415560],
+    [0.0134474, -0.1183897, 1.0154096],
+];
+
+/// Panasonic V-Gamut → CIE XYZ (D65), linear input (Panasonic V-Log/V-Gamut spec v1.0).
+pub const VGAMUT_TO_XYZ_F64: [[f64; 3]; 3] = [
+    [0.679644, 0.152211, 0.118600],
+    [0.260686, 0.774894, -0.035580],
+    [-0.009310, -0.004612, 1.102980],
+];
+
+/// CIE XYZ (D65) → Panasonic V-Gamut linear (Panasonic V-Log/V-Gamut spec v1.0).
+pub const XYZ_TO_VGAMUT_F64: [[f64; 3]; 3] = [
+    [1.589012, -0.313204, -0.180965],
+    [-0.534053, 1.396011, 0.102458],
+    [0.011179, 0.003194, 0.905535],
+];
+
 /// CIE XYZ (D65) → sRGB linear.
 /// Exact inverse of the 4-digit SRGB_TO_XYZ above.
 pub const XYZ_TO_SRGB: [[f32; 3]; 3] = [
@@ -179,6 +221,98 @@ pub fn mat3_mul(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
         m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
         m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
     ]
+}
+
+/// Apply 3x3 f64 matrix to RGB triple.
+#[inline]
+pub fn mat3_mul_f64(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+/// Convert linear RGB between two D65 color spaces via CIE XYZ.
+#[inline]
+pub fn convert_rgb_linear(
+    rgb: [f64; 3],
+    src_to_xyz: &[[f64; 3]; 3],
+    xyz_to_dst: &[[f64; 3]; 3],
+) -> [f64; 3] {
+    mat3_mul_f64(xyz_to_dst, mat3_mul_f64(src_to_xyz, rgb))
+}
+
+/// Adobe RGB (1998) opto-electronic transfer function (gamma 256/563).
+#[inline]
+pub fn adobe_rgb_encode(linear: f64) -> f64 {
+    if linear <= 0.0 {
+        0.0
+    } else {
+        linear.powf(256.0 / 563.0)
+    }
+}
+
+/// Adobe RGB (1998) electro-optical transfer function (gamma 563/256).
+#[inline]
+pub fn adobe_rgb_decode(encoded: f64) -> f64 {
+    if encoded <= 0.0 {
+        0.0
+    } else {
+        encoded.powf(563.0 / 256.0)
+    }
+}
+
+/// IEC 61966-2-1 sRGB encode (linear -> display sRGB) in f64.
+#[inline]
+pub fn srgb_encode_f64(linear: f64) -> f64 {
+    if linear <= 0.0 {
+        0.0
+    } else if linear <= 0.0031308 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// IEC 61966-2-1 sRGB decode (display sRGB -> linear) in f64.
+#[inline]
+pub fn srgb_decode_f64(encoded: f64) -> f64 {
+    if encoded <= 0.0 {
+        0.0
+    } else if encoded <= 0.04045 {
+        encoded / 12.92
+    } else {
+        ((encoded + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Panasonic V-Log OETF (scene linear -> V-Log encoded), spec v1.0.
+#[inline]
+pub fn vlog_encode(linear: f64) -> f64 {
+    const CUT1: f64 = 0.01;
+    const B: f64 = 0.00873;
+    const C: f64 = 0.241514;
+    const D: f64 = 0.598206;
+    if linear < CUT1 {
+        5.6 * linear + 0.125
+    } else {
+        C * (linear + B).log10() + D
+    }
+}
+
+/// Panasonic V-Log EOTF (V-Log encoded -> scene linear), spec v1.0.
+#[inline]
+pub fn vlog_decode(encoded: f64) -> f64 {
+    const CUT2: f64 = 0.181;
+    const B: f64 = 0.00873;
+    const C: f64 = 0.241514;
+    const D: f64 = 0.598206;
+    if encoded < CUT2 {
+        (encoded - 0.125) / 5.6
+    } else {
+        10.0_f64.powf((encoded - D) / C) - B
+    }
 }
 
 /// Chromatic adaptation from source white to destination white using CAT02.
@@ -421,5 +555,45 @@ mod tests {
                 rgb2[i]
             );
         }
+    }
+
+    #[test]
+    fn test_adobe_rgb_cctf_and_matrix_roundtrip() {
+        for &x in &[0.0, 0.01, 0.18, 0.5, 1.0] {
+            let enc = adobe_rgb_encode(x);
+            let dec = adobe_rgb_decode(enc);
+            assert!((dec - x).abs() < 1e-12, "x={x} dec={dec}");
+        }
+        let rgb = [0.25, 0.55, 0.80];
+        let back = convert_rgb_linear(
+            convert_rgb_linear(rgb, &ADOBE_RGB_TO_XYZ_F64, &XYZ_TO_SRGB_F64),
+            &SRGB_TO_XYZ_F64,
+            &XYZ_TO_ADOBE_RGB_F64,
+        );
+        for c in 0..3 {
+            assert!((back[c] - rgb[c]).abs() < 1e-4, "c={c} got {}", back[c]);
+        }
+    }
+
+    #[test]
+    fn test_vlog_roundtrip_and_midgray_reference() {
+        // Panasonic V-Log spec: 18% reflectance (0.18) maps to ~0.423311
+        let mid = vlog_encode(0.18);
+        assert!((mid - 0.423311).abs() < 1e-4, "mid={mid}");
+        for &x in &[0.0, 0.005, 0.01, 0.18, 1.0, 10.0] {
+            let dec = vlog_decode(vlog_encode(x));
+            assert!((dec - x).abs() < 1e-6, "x={x} dec={dec}");
+        }
+        let vg = [0.4, 0.2, 0.7];
+        let back = convert_rgb_linear(
+            convert_rgb_linear(vg, &VGAMUT_TO_XYZ_F64, &XYZ_TO_REC2020_F64),
+            &REC2020_TO_XYZ_F64,
+            &XYZ_TO_VGAMUT_F64,
+        );
+        for c in 0..3 {
+            assert!((back[c] - vg[c]).abs() < 1e-5, "c={c}");
+        }
+        assert!(adobe_rgb_encode(-0.05).is_finite());
+        assert!(vlog_encode(-0.05).is_finite());
     }
 }
