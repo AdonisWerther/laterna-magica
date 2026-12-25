@@ -20,7 +20,9 @@ use spektrafilm_math::gaussian;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f64, to_f64};
 
+use crate::analog_defects;
 use crate::catalog::ProfileSummary;
+use crate::chromatic_aberration;
 use crate::io::{load_image, save_image};
 use crate::lut_bake;
 use crate::mode3;
@@ -30,6 +32,7 @@ use crate::recipe::{
 };
 use crate::scanner_fx;
 use crate::store::UserStore;
+use crate::vintage_bokeh::{self, DepthMapBuf};
 
 /// Global full-frame pixel geometry for resolution-independent, tile-seamless spatial effects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,11 +236,18 @@ impl StudioEngine {
         max_dim: Option<u32>,
         force_backend: Option<ExportBackend>,
     ) -> Result<RenderResult> {
-        self.render_image_with_origin(input_linear_rec2020, recipe, store, max_dim, force_backend, 0, 0)
+        self.render_image_with_context(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            None,
+            None,
+        )
     }
 
-    /// Tile-aware render variant passing global `(origin_x, origin_y)` coordinates so procedural
-    /// scanner light noise stays seamless across tile boundaries.
+    /// Backwards-compatible tile-origin wrapper delegating to `render_image_with_context`.
     #[allow(clippy::too_many_arguments)]
     pub fn render_image_with_origin(
         &self,
@@ -248,6 +258,36 @@ impl StudioEngine {
         force_backend: Option<ExportBackend>,
         origin_x: u32,
         origin_y: u32,
+    ) -> Result<RenderResult> {
+        let coord = FullFrameCoord {
+            full_width: input_linear_rec2020.width + origin_x,
+            full_height: input_linear_rec2020.height + origin_y,
+            origin_x,
+            origin_y,
+        };
+        self.render_image_with_context(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            Some(coord),
+            None,
+        )
+    }
+
+    /// Full-context render supporting global `FullFrameCoord` (for seamless tiled exports) and
+    /// an optional per-photo external `DepthMapBuf` for Vintage Bokeh & LoCA.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_image_with_context(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        coord: Option<FullFrameCoord>,
+        depth_map: Option<&DepthMapBuf>,
     ) -> Result<RenderResult> {
         recipe.validate()?;
         let start = Instant::now();
@@ -267,10 +307,54 @@ impl StudioEngine {
             Some(m) if m > 0 => resize_max_dim(input_linear_rec2020, m),
             _ => input_linear_rec2020.clone(),
         };
+        let eff_coord = coord.unwrap_or_else(|| FullFrameCoord::full(working.width, working.height));
 
+        // 1. Digital/AI pre-conditioning (softening + highlight headroom)
         let conditioned = apply_preconditioning(&working, &recipe.preconditioning);
 
-        let loaded_lut = match (&recipe.mode, &recipe.lut.lut_id) {
+        // Hoist physical camera auto-exposure BEFORE pre-film Light Leaks / Bokeh / CA so
+        // light leaks authentically overexpose the emulsion and full-frame matches tiled export.
+        let mut effective_recipe = recipe.clone();
+        let has_pre_film_fx = effective_recipe.vintage_bokeh.active
+            || effective_recipe.chromatic_aberration.active
+            || effective_recipe.analog_defects.light_leaks.active;
+        if effective_recipe.runtime.camera.auto_exposure && has_pre_film_fx {
+            let rgb_to_xyz =
+                spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
+            let ae_ev = spektrafilm_core::stages::filming::measure_autoexposure_ev(
+                &conditioned,
+                &rgb_to_xyz,
+                &effective_recipe.runtime.camera.auto_exposure_method,
+            );
+            effective_recipe.runtime.camera.exposure_compensation_ev += ae_ev;
+            effective_recipe.runtime.camera.auto_exposure = false;
+        }
+
+        // 2. Pre-film Vintage & Swirly Bokeh (linear BT.2020)
+        let after_bokeh = vintage_bokeh::apply_vintage_bokeh(
+            &conditioned,
+            &effective_recipe.vintage_bokeh,
+            depth_map,
+            eff_coord,
+        );
+
+        // 3. Pre-film Spectral Lateral + Longitudinal Chromatic Aberration (linear BT.2020)
+        let after_ca = chromatic_aberration::apply_chromatic_aberration(
+            &after_bokeh,
+            &effective_recipe.chromatic_aberration,
+            &effective_recipe.vintage_bokeh,
+            depth_map,
+            eff_coord,
+        );
+
+        // 4. Pre-film Spectral Camera Light Leaks (linear BT.2020 BEFORE film H&D shoulder & halation!)
+        let pre_film_ready = analog_defects::apply_light_leaks(
+            &after_ca,
+            &effective_recipe.analog_defects.light_leaks,
+            eff_coord,
+        );
+
+        let loaded_lut = match (&effective_recipe.mode, &effective_recipe.lut.lut_id) {
             (WorkflowMode::Spektrafilm, _) => None,
             (_, Some(lut_id)) => {
                 let path = store.resolve_lut(lut_id)?;
@@ -282,42 +366,72 @@ impl StudioEngine {
         let overlay_dir = store.spektrafilm_overlay_dir();
         let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
 
-        let mut result_img = match recipe.mode {
-            WorkflowMode::Spektrafilm => {
-                self.run_spektrafilm_core(&conditioned, recipe, overlay_opt, &*backend)?
-            }
+        // Resolve film positive/B&W traits for physically accurate post-film scratch polarity & color
+        let (film_is_positive, film_is_bw) = if effective_recipe.mode == WorkflowMode::LutPlusAnalogOptics {
+            (false, false)
+        } else if let Ok(f) = self.load_profile_with_overlay(&effective_recipe.film_profile, overlay_opt) {
+            (f.is_positive(), f.is_bw())
+        } else {
+            (false, false)
+        };
+
+        // 5. Core workflow branch
+        let mut result_img = match effective_recipe.mode {
+            WorkflowMode::Spektrafilm => self.run_spektrafilm_core(
+                &pre_film_ready,
+                &effective_recipe,
+                overlay_opt,
+                &*backend,
+            )?,
             WorkflowMode::SpektrafilmPlusLut => {
-                let mut img = conditioned;
+                let mut img = pre_film_ready;
                 if let Some(ref lut) = loaded_lut {
-                    if recipe.lut.placement == LutPlacement::PreFilm {
+                    if effective_recipe.lut.placement == LutPlacement::PreFilm {
                         img = apply_lut_to_linear_rec2020(
                             &img,
                             lut,
-                            recipe.lut.input_space,
-                            recipe.lut.strength,
+                            effective_recipe.lut.input_space,
+                            effective_recipe.lut.strength,
                         );
                     }
                 }
-                img = self.run_spektrafilm_core(&img, recipe, overlay_opt, &*backend)?;
+                img = self.run_spektrafilm_core(&img, &effective_recipe, overlay_opt, &*backend)?;
                 if let Some(ref lut) = loaded_lut {
-                    if recipe.lut.placement == LutPlacement::PostFilm {
+                    if effective_recipe.lut.placement == LutPlacement::PostFilm {
                         img = apply_lut_to_linear_rec2020(
                             &img,
                             lut,
-                            recipe.lut.input_space,
-                            recipe.lut.strength,
+                            effective_recipe.lut.input_space,
+                            effective_recipe.lut.strength,
                         );
                     }
                 }
                 img
             }
-            WorkflowMode::LutPlusAnalogOptics => {
-                mode3::render_lut_plus_analog_optics(&conditioned, recipe, loaded_lut.as_ref(), &*backend)
-            }
+            WorkflowMode::LutPlusAnalogOptics => mode3::render_lut_plus_analog_optics(
+                &pre_film_ready,
+                &effective_recipe,
+                loaded_lut.as_ref(),
+                &*backend,
+            ),
         };
 
-        // Post-scan photonic scanner light noise & shadow read noise (works across all 3 modes)
-        result_img = scanner_fx::apply_scanner_light_noise(&result_img, &recipe.scanner_fx, origin_x, origin_y);
+        // 6. Post-scan photonic scanner light noise & shadow read noise (across all 3 modes)
+        result_img = scanner_fx::apply_scanner_light_noise(
+            &result_img,
+            &effective_recipe.scanner_fx,
+            eff_coord.origin_x,
+            eff_coord.origin_y,
+        );
+
+        // 7. Post-film procedural emulsion scratches, dust specks & lint/hair fibers
+        result_img = analog_defects::apply_scratches_and_dust(
+            &result_img,
+            &effective_recipe.analog_defects.scratches,
+            film_is_positive,
+            film_is_bw,
+            eff_coord,
+        );
 
         Ok(RenderResult {
             linear_rec2020: result_img,
@@ -338,13 +452,45 @@ impl StudioEngine {
         force_backend: Option<ExportBackend>,
         overwrite: bool,
     ) -> Result<RenderSummary> {
+        self.render_file_to_file_with_depth(
+            input,
+            output,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            overwrite,
+            None,
+        )
+    }
+
+    /// Load an input file, render through `recipe` with an optional external `DepthMapBuf`, and save with ICC.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_file_to_file_with_depth(
+        &self,
+        input: &Path,
+        output: &Path,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        overwrite: bool,
+        depth_map: Option<&DepthMapBuf>,
+    ) -> Result<RenderSummary> {
         guard_non_destructive(input, output, overwrite)?;
         let fallback_space = recipe
             .input_color_space_override
             .unwrap_or(recipe.export.output_color_space);
         let loaded = load_image(input, fallback_space)?;
-        let rendered =
-            self.render_image(&loaded.linear_rec2020, recipe, store, max_dim, force_backend)?;
+        let rendered = self.render_image_with_context(
+            &loaded.linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            None,
+            depth_map,
+        )?;
 
         save_image(
             output,

@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{
-    ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace, inspect_image,
-    is_raw_extension,
+    DepthMapBuf, ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
+    inspect_image, is_raw_extension,
 };
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -150,6 +150,7 @@ fn tool_definitions() -> Value {
                     "input": { "type": "string" },
                     "output": { "type": "string" },
                     "max_dim": { "type": "integer", "default": 1024 },
+                    "depth_map": { "type": "string", "description": "Optional grayscale depth map image path for Vintage Bokeh external_map mode." },
                     "recipe": { "type": "object" },
                     "preset": { "type": "string" },
                     "overwrite": { "type": "boolean", "default": false }
@@ -165,6 +166,7 @@ fn tool_definitions() -> Value {
                 "properties": {
                     "input": { "type": "string" },
                     "output": { "type": "string" },
+                    "depth_map": { "type": "string", "description": "Optional grayscale depth map image path for Vintage Bokeh external_map mode." },
                     "recipe": { "type": "object" },
                     "preset": { "type": "string" },
                     "backend": { "type": "string", "enum": ["gpu_f32", "cpu_f64"] },
@@ -258,7 +260,15 @@ fn dispatch_tool(
                 .get("overwrite")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let summary = engine.render_file_to_file(
+            let depth_map = match args.get("depth_map").and_then(|v| v.as_str()) {
+                Some(dp) if !dp.trim().is_empty() => {
+                    let dp_path = PathBuf::from(dp);
+                    enforce_allowed_existing(&dp_path, allowed_dirs)?;
+                    Some(DepthMapBuf::from_image_file(&dp_path)?)
+                }
+                _ => None,
+            };
+            let summary = engine.render_file_to_file_with_depth(
                 &input,
                 &output,
                 &recipe,
@@ -266,6 +276,7 @@ fn dispatch_tool(
                 Some(max_dim.max(16)),
                 None,
                 overwrite,
+                depth_map.as_ref(),
             )?;
             Ok(serde_json::to_value(summary)?)
         }
@@ -287,8 +298,23 @@ fn dispatch_tool(
                 Some("cpu_f64") | Some("cpu") => Some(ExportBackend::CpuF64),
                 _ => None,
             };
-            let summary = engine.render_file_to_file(
-                &input, &output, &recipe, store, None, backend, overwrite,
+            let depth_map = match args.get("depth_map").and_then(|v| v.as_str()) {
+                Some(dp) if !dp.trim().is_empty() => {
+                    let dp_path = PathBuf::from(dp);
+                    enforce_allowed_existing(&dp_path, allowed_dirs)?;
+                    Some(DepthMapBuf::from_image_file(&dp_path)?)
+                }
+                _ => None,
+            };
+            let summary = engine.render_file_to_file_with_depth(
+                &input,
+                &output,
+                &recipe,
+                store,
+                None,
+                backend,
+                overwrite,
+                depth_map.as_ref(),
             )?;
             Ok(serde_json::to_value(summary)?)
         }

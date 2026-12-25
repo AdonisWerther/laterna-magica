@@ -4,19 +4,25 @@ use std::time::Instant;
 use anyhow::{Result, bail};
 use spektrafilm_math::image::ImageBuf;
 
-use crate::engine::{RenderResult, StudioEngine};
+use crate::chromatic_aberration;
+use crate::engine::{FullFrameCoord, RenderResult, StudioEngine, apply_preconditioning};
 use crate::recipe::{ExportBackend, StudioRecipe};
 use crate::store::UserStore;
+use crate::vintage_bokeh::{self, DepthMapBuf};
 
-/// Render an image at 100% full resolution using overlapping spatial tiles when the image exceeds
-/// `tile_size`. Preserves full original pixel dimensions while keeping peak GPU/CPU RAM bounded
-/// (essential for high-megapixel Android exports and large Windows panoramas).
-///
-/// Note on auto-exposure & film format scaling:
-/// - `film_format_mm` is scaled proportionally to each tile's long edge relative to the full image's
-///   long edge so physical `pixel_size_um` stays identical between full-frame and tiled rendering!
-/// - Auto-exposure is measured once on the full image before tiling and folded into
-///   `exposure_compensation_ev` with `auto_exposure = false` per tile, preventing tile brightness seams!
+/// Compute required spatial overlap padding around each tile so Vintage Bokeh and
+/// Chromatic Aberration produce zero seams between adjacent tiles.
+pub fn required_spatial_overlap(recipe: &StudioRecipe, full_long: f32) -> u32 {
+    let bokeh_pad = vintage_bokeh::max_bokeh_radius_px(&recipe.vintage_bokeh, full_long);
+    let ca_pad = chromatic_aberration::max_ca_padding_px(&recipe.chromatic_aberration, full_long);
+    if bokeh_pad == 0 && ca_pad == 0 {
+        0
+    } else {
+        bokeh_pad.saturating_add(ca_pad).saturating_add(8)
+    }
+}
+
+/// Backwards-compatible tiled renderer delegating to `render_image_tiled_with_depth` with `None` depth map.
 #[allow(clippy::too_many_arguments)]
 pub fn render_image_tiled(
     engine: &StudioEngine,
@@ -29,15 +35,57 @@ pub fn render_image_tiled(
     cancel: Option<&AtomicBool>,
     progress: Option<&dyn Fn(f32)>,
 ) -> Result<RenderResult> {
+    render_image_tiled_with_depth(
+        engine,
+        input_linear_rec2020,
+        recipe,
+        store,
+        tile_size,
+        overlap,
+        force_backend,
+        None,
+        cancel,
+        progress,
+    )
+}
+
+/// Render an image at 100% full resolution using overlapping spatial tiles when the image exceeds
+/// `tile_size`. Preserves full original pixel dimensions while keeping peak GPU/CPU RAM bounded.
+///
+/// Seam-prevention guarantees:
+/// - `film_format_mm` scales proportionally to each tile's long edge so physical `pixel_size_um` matches.
+/// - Auto-exposure is measured ONCE on the pre-conditioned full scene (matching `render_image_with_context`).
+/// - Dynamic `effective_overlap` accounts for Vintage Bokeh + CA spatial support, and tile origins snap
+///   down to 16-pixel multiples so mipmap pyramids stay phase-aligned with full-frame renders.
+#[allow(clippy::too_many_arguments)]
+pub fn render_image_tiled_with_depth(
+    engine: &StudioEngine,
+    input_linear_rec2020: &ImageBuf,
+    recipe: &StudioRecipe,
+    store: &UserStore,
+    tile_size: u32,
+    overlap: u32,
+    force_backend: Option<ExportBackend>,
+    depth_map: Option<&DepthMapBuf>,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&dyn Fn(f32)>,
+) -> Result<RenderResult> {
     let w = input_linear_rec2020.width;
     let h = input_linear_rec2020.height;
 
-    // Small enough to render in one shot without tiling overhead
     if tile_size == 0 || (w <= tile_size && h <= tile_size) {
         if let Some(cb) = progress {
             cb(0.05);
         }
-        let res = engine.render_image(input_linear_rec2020, recipe, store, None, force_backend)?;
+        let res = engine.render_image_with_context(
+            input_linear_rec2020,
+            recipe,
+            store,
+            None,
+            force_backend,
+            None,
+            depth_map,
+        )?;
         if let Some(cb) = progress {
             cb(1.0);
         }
@@ -47,11 +95,23 @@ pub fn render_image_tiled(
     let start = Instant::now();
     let mut tile_recipe = recipe.clone();
 
-    // Measure auto-exposure ONCE on the whole image so adjacent tiles share identical exposure!
+    // Measure auto-exposure ONCE on the pre-conditioned full scene (BEFORE pre-film Light Leaks!)
+    // so full-frame and tiled renders produce identical exposure and zero seams.
     if tile_recipe.runtime.camera.auto_exposure {
-        let rgb_to_xyz = spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
+        let ae_source = if tile_recipe.preconditioning.softening_sigma > 0.05
+            || tile_recipe.preconditioning.highlight_headroom > 0.001
+        {
+            std::borrow::Cow::Owned(apply_preconditioning(
+                input_linear_rec2020,
+                &tile_recipe.preconditioning,
+            ))
+        } else {
+            std::borrow::Cow::Borrowed(input_linear_rec2020)
+        };
+        let rgb_to_xyz =
+            spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
         let ae_ev = spektrafilm_core::stages::filming::measure_autoexposure_ev(
-            input_linear_rec2020,
+            &ae_source,
             &rgb_to_xyz,
             &tile_recipe.runtime.camera.auto_exposure_method,
         );
@@ -62,8 +122,12 @@ pub fn render_image_tiled(
     let full_long = w.max(h).max(1) as f32;
     let full_format_mm = tile_recipe.runtime.camera.film_format_mm;
 
-    let cols = w.div_ceil(tile_size);
-    let rows = h.div_ceil(tile_size);
+    let raw_req_overlap = overlap.max(required_spatial_overlap(&tile_recipe, full_long));
+    let effective_tile = tile_size.max((raw_req_overlap.saturating_mul(3)).min(2560));
+    let effective_overlap = raw_req_overlap.min(effective_tile / 2);
+
+    let cols = w.div_ceil(effective_tile);
+    let rows = h.div_ceil(effective_tile);
     let total_tiles = (cols * rows).max(1);
     let mut done_tiles = 0u32;
     let mut output = ImageBuf::new(w, h);
@@ -77,15 +141,16 @@ pub fn render_image_tiled(
                 }
             }
 
-            let dst_x0 = tx * tile_size;
-            let dst_y0 = ty * tile_size;
-            let dst_x1 = (dst_x0 + tile_size).min(w);
-            let dst_y1 = (dst_y0 + tile_size).min(h);
+            let dst_x0 = tx * effective_tile;
+            let dst_y0 = ty * effective_tile;
+            let dst_x1 = (dst_x0 + effective_tile).min(w);
+            let dst_y1 = (dst_y0 + effective_tile).min(h);
 
-            let src_x0 = dst_x0.saturating_sub(overlap);
-            let src_y0 = dst_y0.saturating_sub(overlap);
-            let src_x1 = (dst_x1 + overlap).min(w);
-            let src_y1 = (dst_y1 + overlap).min(h);
+            // Snap tile origin down to a 16-px multiple so bokeh mipmap levels 0..4 align bit-for-bit
+            let src_x0 = dst_x0.saturating_sub(effective_overlap) & !15;
+            let src_y0 = dst_y0.saturating_sub(effective_overlap) & !15;
+            let src_x1 = (dst_x1 + effective_overlap).min(w);
+            let src_y1 = (dst_y1 + effective_overlap).min(h);
 
             let tw = src_x1 - src_x0;
             let th = src_y1 - src_y0;
@@ -96,14 +161,21 @@ pub fn render_image_tiled(
             let tile_long = tw.max(th).max(1) as f32;
             tile_recipe.runtime.camera.film_format_mm = full_format_mm * (tile_long / full_long);
 
-            let tile_res = engine.render_image_with_origin(
+            let coord = FullFrameCoord {
+                full_width: w,
+                full_height: h,
+                origin_x: src_x0,
+                origin_y: src_y0,
+            };
+
+            let tile_res = engine.render_image_with_context(
                 &tile_in,
                 &tile_recipe,
                 store,
                 None,
                 force_backend,
-                src_x0,
-                src_y0,
+                Some(coord),
+                depth_map,
             )?;
             last_backend = tile_res.backend_used;
 
@@ -117,8 +189,9 @@ pub fn render_image_tiled(
                 let src_row_start = (((off_y as usize + row) * (tw as usize)) + off_x as usize) * 3;
                 let dst_row_start = (((dst_y0 as usize + row) * (w as usize)) + dst_x0 as usize) * 3;
                 let count = copy_w * 3;
-                output.data[dst_row_start..dst_row_start + count]
-                    .copy_from_slice(&tile_res.linear_rec2020.data[src_row_start..src_row_start + count]);
+                output.data[dst_row_start..dst_row_start + count].copy_from_slice(
+                    &tile_res.linear_rec2020.data[src_row_start..src_row_start + count],
+                );
             }
 
             done_tiles += 1;

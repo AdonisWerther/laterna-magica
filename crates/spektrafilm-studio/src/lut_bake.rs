@@ -73,6 +73,12 @@ pub fn bake_lumix_lut(
     color_only.runtime.scanner.lens_blur = 0.0;
     color_only.runtime.scanner.unsharp_mask = [0.0, 0.0];
     color_only.preconditioning.softening_sigma = 0.0;
+    color_only.scanner_fx.light_noise_amount = 0.0;
+    color_only.scanner_fx.shadow_noise_amount = 0.0;
+    color_only.vintage_bokeh.active = false;
+    color_only.chromatic_aberration.active = false;
+    color_only.analog_defects.light_leaks.active = false;
+    color_only.analog_defects.scratches.active = false;
 
     // 3. Evaluate through the exact StudioEngine pipeline on CPU for maximum precision
     let rendered = engine.render_image(

@@ -34,7 +34,7 @@ pub use recipe::{
     ScratchDustParams, StudioRecipe, VintageBokehParams, WorkingColorSpace, WorkflowMode,
 };
 pub use store::{LutEntry, PresetSummary, UserStore};
-pub use tiled::render_image_tiled;
+pub use tiled::{render_image_tiled, render_image_tiled_with_depth, required_spatial_overlap};
 pub use vintage_bokeh::{DepthEstimator, DepthMapBuf};
 pub use updater::{
     DEFAULT_UPSTREAM_REPOS, OverlayManifest, RemoteReleaseInfo, UpdateReport,

@@ -12,7 +12,8 @@ use spektrafilm_core::profile;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace, inspect_image,
+    DepthMapBuf, ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
+    inspect_image,
 };
 
 #[derive(Parser)]
@@ -112,6 +113,9 @@ enum Commands {
         /// Optional max long-edge dimension (preview mode; omit for 100% original resolution).
         #[arg(long)]
         max_dim: Option<u32>,
+        /// Optional external grayscale depth map image (PNG/JPG/TIFF) for Vintage Bokeh `external_map` mode.
+        #[arg(long)]
+        depth_map: Option<PathBuf>,
         /// Allow overwriting existing output file.
         #[arg(long)]
         overwrite: bool,
@@ -348,6 +352,7 @@ fn main() -> Result<()> {
             format,
             backend,
             max_dim,
+            depth_map,
             overwrite,
             data_dir,
             user_dir,
@@ -378,7 +383,11 @@ fn main() -> Result<()> {
                 Some(other) => bail!("unknown backend '{other}' (expected gpu or cpu-f64)"),
                 None => None,
             };
-            let summary = engine.render_file_to_file(
+            let loaded_depth = match depth_map.as_deref() {
+                Some(dp) => Some(DepthMapBuf::from_image_file(dp)?),
+                None => None,
+            };
+            let summary = engine.render_file_to_file_with_depth(
                 &input,
                 &output,
                 &rec,
@@ -386,6 +395,7 @@ fn main() -> Result<()> {
                 max_dim,
                 force_backend,
                 overwrite,
+                loaded_depth.as_ref(),
             )?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&summary)?);
