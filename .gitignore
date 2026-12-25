@@ -14,3 +14,9 @@ AGENTS.md
 /*.tif
 /*.tiff
 /*.jpg
+
+# Local SDD ledger, build distributions, portable user library
+.superpowers/
+dist/
+user/
+
