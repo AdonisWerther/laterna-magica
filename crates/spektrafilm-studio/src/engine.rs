@@ -31,6 +31,30 @@ use crate::recipe::{
 use crate::scanner_fx;
 use crate::store::UserStore;
 
+/// Global full-frame pixel geometry for resolution-independent, tile-seamless spatial effects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullFrameCoord {
+    pub full_width: u32,
+    pub full_height: u32,
+    pub origin_x: u32,
+    pub origin_y: u32,
+}
+
+impl FullFrameCoord {
+    pub fn full(width: u32, height: u32) -> Self {
+        Self {
+            full_width: width.max(1),
+            full_height: height.max(1),
+            origin_x: 0,
+            origin_y: 0,
+        }
+    }
+
+    pub fn full_long(self) -> f32 {
+        self.full_width.max(self.full_height).max(1) as f32
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RenderResult {
     pub linear_rec2020: ImageBuf,

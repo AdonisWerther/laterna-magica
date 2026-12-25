@@ -14,19 +14,21 @@ pub mod tiled;
 pub mod updater;
 
 pub use catalog::{
-    FilmFormatPreset, ProfileSummary, ScannerPreset, StarterLook, film_format_presets,
-    prettify_profile_id, scanner_presets, starter_looks,
+    BokehPreset, CaPreset, FilmFormatPreset, LightLeakPreset, ProfileSummary, ScannerPreset,
+    ScratchPreset, StarterLook, bokeh_presets, ca_presets, film_format_presets, light_leak_presets,
+    prettify_profile_id, scanner_presets, scratch_presets, starter_looks,
 };
-pub use engine::{RenderResult, RenderSummary, StudioEngine};
+pub use engine::{FullFrameCoord, RenderResult, RenderSummary, StudioEngine};
 pub use inspect::{ImageInspection, inspect_image};
 pub use io::{
     LoadedImage, SourceMetadata, encode_linear_rec2020_to_space, is_raw_extension, load_image,
     save_image,
 };
 pub use recipe::{
-    ExportBackend, ExportFormat, ExportParams, GrainStyleParams, LutPlacement, LutStageParams,
-    PreConditioningParams, RECIPE_SCHEMA_VERSION, ScannerFxParams, StudioRecipe, WorkingColorSpace,
-    WorkflowMode,
+    AnalogDefectsParams, BokehStyle, ChromaticAberrationParams, DefectPolarity, DepthSource,
+    ExportBackend, ExportFormat, ExportParams, GrainStyleParams, LightLeakEdge, LightLeakParams,
+    LutPlacement, LutStageParams, PreConditioningParams, RECIPE_SCHEMA_VERSION, ScannerFxParams,
+    ScratchDustParams, StudioRecipe, VintageBokehParams, WorkingColorSpace, WorkflowMode,
 };
 pub use store::{LutEntry, PresetSummary, UserStore};
 pub use tiled::render_image_tiled;

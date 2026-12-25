@@ -137,6 +137,247 @@ impl Default for ScannerFxParams {
     }
 }
 
+/// Vintage / swirly bokeh optical profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BokehStyle {
+    #[default]
+    HeliosSwirl,
+    Petzval,
+    SoapBubble,
+    Anamorphic,
+    SoftVintage,
+}
+
+/// Depth source driving bokeh circle-of-confusion (Variant A now, extensible for Variant B AI depth).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DepthSource {
+    #[default]
+    RadialZone,
+    ExternalMap,
+    AutoAi,
+}
+
+/// Physical Swirly & Vintage Bokeh configuration (linear pre-film optical stage).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VintageBokehParams {
+    pub active: bool,
+    pub style: BokehStyle,
+    pub depth_source: DepthSource,
+    /// Normalized focus center X in `[0.0, 1.0]`.
+    pub focus_x: f32,
+    /// Normalized focus center Y in `[0.0, 1.0]`.
+    pub focus_y: f32,
+    /// Target depth plane when `depth_source == ExternalMap` (`0.0..=1.0`).
+    pub focus_depth: f32,
+    /// Invert depth map values (`1.0 - z`) for disparity maps (Depth Anything / MiDaS / smartphone portrait maps).
+    pub invert_depth: bool,
+    /// Sharp in-focus core radius (`0.0..=0.85`).
+    pub focus_radius: f32,
+    /// Transition falloff width (`0.05..=0.9`).
+    pub falloff: f32,
+    /// Elliptical focus zone aspect ratio (`0.3..=3.0`; `1.0` = circular).
+    pub zone_aspect: f32,
+    /// Focus zone rotation in degrees (`-90.0..=90.0`).
+    pub zone_angle_deg: f32,
+    /// Maximum blur disk radius as a fraction of the image's long edge (`0.0..=0.04`).
+    pub blur_strength: f32,
+    /// Optical cat's-eye vignetting & tangential swirl intensity (`0.0..=1.0`).
+    pub swirl_amount: f32,
+    /// Spherical aberration profile (`-0.5` creamy center-heavy, `0.0` flat disk, `+1.0` Trioplan soap-bubble ring).
+    pub ring_strength: f32,
+    /// Specular highlight bokeh bloom boost (`0.0..=2.0`).
+    pub highlight_boost: f32,
+    /// Anamorphic vertical aperture squeeze (`1.0..=2.2`).
+    pub anamorphic_squeeze: f32,
+    /// Subtle optical corner darkening coupled to cat's-eye vignetting (`0.0..=0.6`).
+    pub optical_vignette: f32,
+}
+
+impl Default for VintageBokehParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            style: BokehStyle::HeliosSwirl,
+            depth_source: DepthSource::RadialZone,
+            focus_x: 0.5,
+            focus_y: 0.5,
+            focus_depth: 0.35,
+            invert_depth: false,
+            focus_radius: 0.24,
+            falloff: 0.32,
+            zone_aspect: 1.0,
+            zone_angle_deg: 0.0,
+            blur_strength: 0.016,
+            swirl_amount: 0.78,
+            ring_strength: 0.15,
+            highlight_boost: 0.65,
+            anamorphic_squeeze: 1.0,
+            optical_vignette: 0.12,
+        }
+    }
+}
+
+/// Multi-wavelength spectral lateral CA & localized longitudinal purple/green fringing (linear pre-film).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChromaticAberrationParams {
+    pub active: bool,
+    pub preset_id: String,
+    /// Radial lateral CA magnitude (`0.0..=1.0`; 1.0 = ~0.65% of long edge at corners).
+    pub lateral_strength: f32,
+    /// Red/Cyan dispersion channel multiplier (`-1.0..=1.0`).
+    pub red_cyan: f32,
+    /// Blue/Yellow dispersion channel multiplier (`-1.0..=1.0`).
+    pub blue_yellow: f32,
+    /// Radial falloff exponent (`1.0..=3.0`).
+    pub radial_power: f32,
+    /// Longitudinal (axial) purple/green fringing strength (`0.0..=1.0`).
+    pub axial_strength: f32,
+    /// Specular luminance threshold for axial fringing (`0.15..=0.95`).
+    pub axial_threshold: f32,
+    /// Balance between purple/magenta (`-1.0`) and green/cyan (`+1.0`) axial fringes.
+    pub axial_purple_green: f32,
+    /// Optical center X for vintage decentering (`0.3..=0.7`).
+    pub center_x: f32,
+    /// Optical center Y for vintage decentering (`0.3..=0.7`).
+    pub center_y: f32,
+}
+
+impl Default for ChromaticAberrationParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            preset_id: "neutral".to_string(),
+            lateral_strength: 0.35,
+            red_cyan: 0.85,
+            blue_yellow: -0.95,
+            radial_power: 2.0,
+            axial_strength: 0.25,
+            axial_threshold: 0.45,
+            axial_purple_green: -0.25,
+            center_x: 0.5,
+            center_y: 0.5,
+        }
+    }
+}
+
+/// Camera body / back-door geometry of a spectral light leak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LightLeakEdge {
+    #[default]
+    Right,
+    Left,
+    Top,
+    Bottom,
+    CornerTopLeft,
+    CornerBottomRight,
+    VerticalHingeBand,
+    SprocketEdge,
+}
+
+/// Pre-film additive spectral camera light leak parameters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightLeakParams {
+    pub active: bool,
+    pub preset_id: String,
+    pub edge: LightLeakEdge,
+    /// Additive linear exposure boost (`0.0..=2.0`).
+    pub intensity: f32,
+    /// Along-edge anchor position (`0.0..=1.0`).
+    pub position: f32,
+    /// Penetration depth/width as fraction of frame (`0.05..=0.85`).
+    pub width: f32,
+    /// Spectral color temperature (`-1.0` crimson rear-door red .. `0.0` fiery amber .. `+1.0` warm gold).
+    pub warmth: f32,
+    /// Secondary stray-light orange/magenta skirt (`0.0..=1.0`).
+    pub flare_spread: f32,
+    /// Multi-octave FBM organic cloud irregularity (`0.0..=1.0`).
+    pub organic_roughness: f32,
+    /// Deterministic seed.
+    pub seed: u64,
+}
+
+impl Default for LightLeakParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            preset_id: "off".to_string(),
+            edge: LightLeakEdge::Right,
+            intensity: 0.55,
+            position: 0.5,
+            width: 0.28,
+            warmth: -0.15,
+            flare_spread: 0.25,
+            organic_roughness: 0.55,
+            seed: 4207,
+        }
+    }
+}
+
+/// Brightness polarity for procedural film scratches and scanner dust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DefectPolarity {
+    #[default]
+    Auto,
+    Bright,
+    Dark,
+    Mixed,
+}
+
+/// Post-film / scan procedural emulsion scratches, dust specks, and lint/hair fibers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScratchDustParams {
+    pub active: bool,
+    pub preset_id: String,
+    pub polarity: DefectPolarity,
+    /// Vertical & micro-scratch density (`0.0..=1.0`).
+    pub scratch_density: f32,
+    /// Scratch visibility/opacity (`0.0..=1.0`).
+    pub scratch_intensity: f32,
+    /// Resolution-independent thickness multiplier (`0.25..=2.5`).
+    pub scratch_width: f32,
+    /// Fraction of multi-layer color emulsion scratches (cyan/red/yellow top-layer gouges on color film, `0.0..=1.0`).
+    pub emulsion_color_scratches: f32,
+    /// Dust speck density (`0.0..=1.0`).
+    pub dust_density: f32,
+    /// Curved hair / lint fiber density (`0.0..=1.0`).
+    pub hair_fibers: f32,
+    /// Deterministic seed.
+    pub seed: u64,
+}
+
+impl Default for ScratchDustParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            preset_id: "off".to_string(),
+            polarity: DefectPolarity::Auto,
+            scratch_density: 0.30,
+            scratch_intensity: 0.55,
+            scratch_width: 1.0,
+            emulsion_color_scratches: 0.45,
+            dust_density: 0.35,
+            hair_fibers: 0.20,
+            seed: 9183,
+        }
+    }
+}
+
+/// Combined analog physical defects (pre-film light leaks + post-film scratches & dust).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AnalogDefectsParams {
+    pub light_leaks: LightLeakParams,
+    pub scratches: ScratchDustParams,
+}
+
 /// Imported Lumix `.cube` / `.vlt` LUT stage configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -220,6 +461,9 @@ pub struct StudioRecipe {
     pub force_print_positive: bool,
     pub runtime: RuntimeParams,
     pub preconditioning: PreConditioningParams,
+    pub vintage_bokeh: VintageBokehParams,
+    pub chromatic_aberration: ChromaticAberrationParams,
+    pub analog_defects: AnalogDefectsParams,
     pub grain_style: GrainStyleParams,
     pub scanner_fx: ScannerFxParams,
     pub lut: LutStageParams,
@@ -239,6 +483,9 @@ impl Default for StudioRecipe {
             force_print_positive: false,
             runtime: RuntimeParams::default(),
             preconditioning: PreConditioningParams::default(),
+            vintage_bokeh: VintageBokehParams::default(),
+            chromatic_aberration: ChromaticAberrationParams::default(),
+            analog_defects: AnalogDefectsParams::default(),
             grain_style: GrainStyleParams::default(),
             scanner_fx: ScannerFxParams::default(),
             lut: LutStageParams::default(),

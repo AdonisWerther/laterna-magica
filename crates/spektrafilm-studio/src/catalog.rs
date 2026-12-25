@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use spektrafilm_core::profile::Profile;
 
-use crate::recipe::{ScannerFxParams, StudioRecipe, WorkflowMode};
+use crate::recipe::{
+    BokehStyle, ChromaticAberrationParams, DefectPolarity, LightLeakEdge, LightLeakParams,
+    ScannerFxParams, ScratchDustParams, StudioRecipe, VintageBokehParams, WorkflowMode,
+};
 
 /// Rich metadata for a film or print profile, safe to serialize across GUI, CLI, MCP, and Android FFI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -384,6 +387,442 @@ impl ScannerPreset {
     }
 }
 
+/// Curated vintage lens bokeh presets (Helios 44-2, Petzval 85, Trioplan, Anamorphic, Fast 50mm f/1.1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BokehPreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub params: VintageBokehParams,
+}
+
+pub fn bokeh_presets() -> Vec<BokehPreset> {
+    vec![
+        BokehPreset {
+            id: "helios_44_2".into(),
+            label: "Helios 44-2 (58mm Swirl)".into(),
+            description: "Klassischer Biotar/Helios-Katzenaugen-Swirl mit scharfem Kern und deutlicher Rand-Vignettierung.".into(),
+            params: VintageBokehParams {
+                active: true,
+                style: BokehStyle::HeliosSwirl,
+                focus_radius: 0.22,
+                falloff: 0.34,
+                blur_strength: 0.018,
+                swirl_amount: 0.85,
+                ring_strength: 0.22,
+                highlight_boost: 0.80,
+                anamorphic_squeeze: 1.0,
+                optical_vignette: 0.16,
+                ..VintageBokehParams::default()
+            },
+        },
+        BokehPreset {
+            id: "petzval_85".into(),
+            label: "Petzval 85mm f/2.2".into(),
+            description: "Starke Bildfeldwölbung mit kleinem süßem Zentrum und dramatischem Swirl bis in die Ecken.".into(),
+            params: VintageBokehParams {
+                active: true,
+                style: BokehStyle::Petzval,
+                focus_radius: 0.16,
+                falloff: 0.28,
+                blur_strength: 0.022,
+                swirl_amount: 0.96,
+                ring_strength: 0.30,
+                highlight_boost: 0.95,
+                anamorphic_squeeze: 1.0,
+                optical_vignette: 0.22,
+                ..VintageBokehParams::default()
+            },
+        },
+        BokehPreset {
+            id: "trioplan_100".into(),
+            label: "Trioplan 100mm (Seifenblasen)".into(),
+            description: "Meyer-Optik Seifenblasen-Bokeh mit scharf umrandeten, hellen Lichtringen.".into(),
+            params: VintageBokehParams {
+                active: true,
+                style: BokehStyle::SoapBubble,
+                focus_radius: 0.24,
+                falloff: 0.30,
+                blur_strength: 0.017,
+                swirl_amount: 0.35,
+                ring_strength: 0.92,
+                highlight_boost: 1.25,
+                anamorphic_squeeze: 1.0,
+                optical_vignette: 0.08,
+                ..VintageBokehParams::default()
+            },
+        },
+        BokehPreset {
+            id: "anamorphic_2x".into(),
+            label: "Anamorph 2× Oval".into(),
+            description: "Kino-Anamorphot mit vertikal ovalen Bokeh-Scheiben und sanftem Randabfall.".into(),
+            params: VintageBokehParams {
+                active: true,
+                style: BokehStyle::Anamorphic,
+                focus_radius: 0.25,
+                falloff: 0.34,
+                blur_strength: 0.016,
+                swirl_amount: 0.42,
+                ring_strength: 0.12,
+                highlight_boost: 0.85,
+                anamorphic_squeeze: 1.85,
+                optical_vignette: 0.14,
+                ..VintageBokehParams::default()
+            },
+        },
+        BokehPreset {
+            id: "fast_50_f11".into(),
+            label: "Fast 50mm f/1.1 Vintage".into(),
+            description: "Cremige sphärische Aberration mit weichem Glühen und moderatem Katzenaugen-Bokeh.".into(),
+            params: VintageBokehParams {
+                active: true,
+                style: BokehStyle::SoftVintage,
+                focus_radius: 0.26,
+                falloff: 0.36,
+                blur_strength: 0.015,
+                swirl_amount: 0.52,
+                ring_strength: -0.35,
+                highlight_boost: 0.55,
+                anamorphic_squeeze: 1.0,
+                optical_vignette: 0.18,
+                ..VintageBokehParams::default()
+            },
+        },
+    ]
+}
+
+impl BokehPreset {
+    pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        // Preserve user's chosen focus point, depth source, and depth plane when switching lens styles
+        let prev_fx = recipe.vintage_bokeh.focus_x;
+        let prev_fy = recipe.vintage_bokeh.focus_y;
+        let prev_src = recipe.vintage_bokeh.depth_source;
+        let prev_depth = recipe.vintage_bokeh.focus_depth;
+        let prev_inv = recipe.vintage_bokeh.invert_depth;
+        recipe.vintage_bokeh = self.params.clone();
+        recipe.vintage_bokeh.focus_x = prev_fx;
+        recipe.vintage_bokeh.focus_y = prev_fy;
+        recipe.vintage_bokeh.depth_source = prev_src;
+        recipe.vintage_bokeh.focus_depth = prev_depth;
+        recipe.vintage_bokeh.invert_depth = prev_inv;
+    }
+}
+
+/// Curated realistic Chromatic Aberration presets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CaPreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub params: ChromaticAberrationParams,
+}
+
+pub fn ca_presets() -> Vec<CaPreset> {
+    vec![
+        CaPreset {
+            id: "neutral".into(),
+            label: "Aus".into(),
+            description: "Keine zusätzliche chromatische Aberration.".into(),
+            params: ChromaticAberrationParams {
+                active: false,
+                preset_id: "neutral".into(),
+                ..ChromaticAberrationParams::default()
+            },
+        },
+        CaPreset {
+            id: "subtle_vintage".into(),
+            label: "Dezent (Vintage)".into(),
+            description: "Feine spektrale Randdispersion wie bei vergüteten 70er-Jahre Festbrennweiten.".into(),
+            params: ChromaticAberrationParams {
+                active: true,
+                preset_id: "subtle_vintage".into(),
+                lateral_strength: 0.24,
+                red_cyan: 0.80,
+                blue_yellow: -0.90,
+                radial_power: 2.2,
+                axial_strength: 0.18,
+                axial_threshold: 0.52,
+                axial_purple_green: -0.20,
+                center_x: 0.5,
+                center_y: 0.5,
+            },
+        },
+        CaPreset {
+            id: "helios_m42".into(),
+            label: "Helios / M42 Klassik".into(),
+            description: "Charakteristische M42-Randdispersion mit spürbarem Rot/Cyan- und Blau/Gelb-Saum.".into(),
+            params: ChromaticAberrationParams {
+                active: true,
+                preset_id: "helios_m42".into(),
+                lateral_strength: 0.45,
+                red_cyan: 0.90,
+                blue_yellow: -1.0,
+                radial_power: 2.0,
+                axial_strength: 0.34,
+                axial_threshold: 0.45,
+                axial_purple_green: -0.30,
+                center_x: 0.5,
+                center_y: 0.5,
+            },
+        },
+        CaPreset {
+            id: "fast50_loca".into(),
+            label: "Fast 50mm f/1.1 (Purple Fringe)".into(),
+            description: "Ausgeprägte longitudinale Aberration (LoCA) an harten Spitzlichtern & Kontrastkanten.".into(),
+            params: ChromaticAberrationParams {
+                active: true,
+                preset_id: "fast50_loca".into(),
+                lateral_strength: 0.28,
+                red_cyan: 0.70,
+                blue_yellow: -0.85,
+                radial_power: 2.1,
+                axial_strength: 0.72,
+                axial_threshold: 0.38,
+                axial_purple_green: -0.55,
+                center_x: 0.5,
+                center_y: 0.5,
+            },
+        },
+        CaPreset {
+            id: "lomo_heavy".into(),
+            label: "Lomo / Kompaktkamera".into(),
+            description: "Kräftige, leicht dezentrierte Lomo-Dispersion bis tief ins Bildfeld.".into(),
+            params: ChromaticAberrationParams {
+                active: true,
+                preset_id: "lomo_heavy".into(),
+                lateral_strength: 0.78,
+                red_cyan: 1.0,
+                blue_yellow: -1.0,
+                radial_power: 1.65,
+                axial_strength: 0.48,
+                axial_threshold: 0.42,
+                axial_purple_green: -0.15,
+                center_x: 0.47,
+                center_y: 0.52,
+            },
+        },
+    ]
+}
+
+impl CaPreset {
+    pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        recipe.chromatic_aberration = self.params.clone();
+    }
+}
+
+/// Curated camera light-leak presets (pre-film additive spectral stray light).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LightLeakPreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub params: LightLeakParams,
+}
+
+pub fn light_leak_presets() -> Vec<LightLeakPreset> {
+    vec![
+        LightLeakPreset {
+            id: "off".into(),
+            label: "Aus".into(),
+            description: "Keine Kamera-Lichtlecks.".into(),
+            params: LightLeakParams {
+                active: false,
+                preset_id: "off".into(),
+                ..LightLeakParams::default()
+            },
+        },
+        LightLeakPreset {
+            id: "backdoor_right".into(),
+            label: "Rückwand Rechts".into(),
+            description: "Klassischer orangeroter Lichteinfall durch poröse Schaumdichtung am rechten Rand.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "backdoor_right".into(),
+                edge: LightLeakEdge::Right,
+                intensity: 0.72,
+                position: 0.48,
+                width: 0.28,
+                warmth: -0.25,
+                flare_spread: 0.30,
+                organic_roughness: 0.58,
+                seed: 4207,
+            },
+        },
+        LightLeakPreset {
+            id: "hinge_left".into(),
+            label: "Scharnier-Balken".into(),
+            description: "Vertikaler feuriger Lichtstreifen vom Rückwand-Scharnier (klassischer 35mm-Look).".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "hinge_left".into(),
+                edge: LightLeakEdge::VerticalHingeBand,
+                intensity: 0.85,
+                position: 0.16,
+                width: 0.18,
+                warmth: -0.45,
+                flare_spread: 0.38,
+                organic_roughness: 0.45,
+                seed: 7319,
+            },
+        },
+        LightLeakPreset {
+            id: "sprocket_burn".into(),
+            label: "Perforation Oben/Unten".into(),
+            description: "Rhythmischer Lichteinfall durch die Filmperforation am oberen und unteren Rand.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "sprocket_burn".into(),
+                edge: LightLeakEdge::SprocketEdge,
+                intensity: 0.65,
+                position: 0.5,
+                width: 0.22,
+                warmth: 0.15,
+                flare_spread: 0.25,
+                organic_roughness: 0.50,
+                seed: 2089,
+            },
+        },
+        LightLeakPreset {
+            id: "warm_corner".into(),
+            label: "Goldene Ecke".into(),
+            description: "Weicher bernstein-goldener Lichtschleier aus der oberen linken Ecke.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "warm_corner".into(),
+                edge: LightLeakEdge::CornerTopLeft,
+                intensity: 0.62,
+                position: 0.35,
+                width: 0.42,
+                warmth: 0.45,
+                flare_spread: 0.45,
+                organic_roughness: 0.65,
+                seed: 5511,
+            },
+        },
+        LightLeakPreset {
+            id: "cinema_cloud".into(),
+            label: "Kino-Wolke (Subtil)".into(),
+            description: "Sanfter, organischer Rot-Amber-Streulichtschleier am unteren Bildrand.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "cinema_cloud".into(),
+                edge: LightLeakEdge::Bottom,
+                intensity: 0.48,
+                position: 0.62,
+                width: 0.34,
+                warmth: -0.60,
+                flare_spread: 0.55,
+                organic_roughness: 0.80,
+                seed: 8821,
+            },
+        },
+    ]
+}
+
+impl LightLeakPreset {
+    pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        recipe.analog_defects.light_leaks = self.params.clone();
+    }
+}
+
+/// Curated procedural film scratches, dust & hair presets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScratchPreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub params: ScratchDustParams,
+}
+
+pub fn scratch_presets() -> Vec<ScratchPreset> {
+    vec![
+        ScratchPreset {
+            id: "off".into(),
+            label: "Aus".into(),
+            description: "Sauberer Film ohne Kratzer oder Staub.".into(),
+            params: ScratchDustParams {
+                active: false,
+                preset_id: "off".into(),
+                ..ScratchDustParams::default()
+            },
+        },
+        ScratchPreset {
+            id: "light_archive".into(),
+            label: "Leicht Archiviert".into(),
+            description: "Sehr dezenter Archiv-Staub und einzelne feine Härchen.".into(),
+            params: ScratchDustParams {
+                active: true,
+                preset_id: "light_archive".into(),
+                polarity: DefectPolarity::Auto,
+                scratch_density: 0.10,
+                scratch_intensity: 0.35,
+                scratch_width: 0.80,
+                emulsion_color_scratches: 0.30,
+                dust_density: 0.28,
+                hair_fibers: 0.18,
+                seed: 9183,
+            },
+        },
+        ScratchPreset {
+            id: "pocket_35mm".into(),
+            label: "Taschen-Negativ 35mm".into(),
+            description: "Authentische Filmpatronen-Längskratzer inkl. farbiger Emulsionsritzer und Staub.".into(),
+            params: ScratchDustParams {
+                active: true,
+                preset_id: "pocket_35mm".into(),
+                polarity: DefectPolarity::Auto,
+                scratch_density: 0.36,
+                scratch_intensity: 0.58,
+                scratch_width: 1.0,
+                emulsion_color_scratches: 0.55,
+                dust_density: 0.42,
+                hair_fibers: 0.25,
+                seed: 31415,
+            },
+        },
+        ScratchPreset {
+            id: "projector_8mm".into(),
+            label: "8mm Projektor".into(),
+            description: "Deutliche vertikale Filmtransport-Kratzer, Staubkörner und Fussel wie aus dem Projektor.".into(),
+            params: ScratchDustParams {
+                active: true,
+                preset_id: "projector_8mm".into(),
+                polarity: DefectPolarity::Mixed,
+                scratch_density: 0.65,
+                scratch_intensity: 0.72,
+                scratch_width: 1.35,
+                emulsion_color_scratches: 0.50,
+                dust_density: 0.62,
+                hair_fibers: 0.48,
+                seed: 80085,
+            },
+        },
+        ScratchPreset {
+            id: "heavy_worn".into(),
+            label: "Stark Vernutzt".into(),
+            description: "Kräftige Kratzer, Emulsionsschäden und dichter Fundstück-Staub.".into(),
+            params: ScratchDustParams {
+                active: true,
+                preset_id: "heavy_worn".into(),
+                polarity: DefectPolarity::Mixed,
+                scratch_density: 0.88,
+                scratch_intensity: 0.82,
+                scratch_width: 1.55,
+                emulsion_color_scratches: 0.65,
+                dust_density: 0.80,
+                hair_fibers: 0.65,
+                seed: 64209,
+            },
+        },
+    ]
+}
+
+impl ScratchPreset {
+    pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        recipe.analog_defects.scratches = self.params.clone();
+    }
+}
+
 /// Built-in curated starter looks demonstrating different film gauges, slide films, cinema stocks, and AI-art workflows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StarterLook {
@@ -472,6 +911,47 @@ pub fn starter_looks() -> Vec<StarterLook> {
         flex.apply_to_recipe(&mut mf_ektar);
     }
 
+    let mut helios_portra = StudioRecipe::default();
+    helios_portra.name = "Helios 44-2 Swirl — Portra 400".into();
+    helios_portra.film_profile = "kodak_portra_400".into();
+    helios_portra.runtime.camera.film_format_mm = 36.0;
+    if let Some(p) = bokeh_presets().into_iter().find(|p| p.id == "helios_44_2") {
+        p.apply_to_recipe(&mut helios_portra);
+    }
+    if let Some(p) = ca_presets().into_iter().find(|p| p.id == "helios_m42") {
+        p.apply_to_recipe(&mut helios_portra);
+    }
+
+    let mut trioplan_provia = StudioRecipe::default();
+    trioplan_provia.name = "Trioplan Seifenblasen — Provia Dia".into();
+    trioplan_provia.film_profile = "fujifilm_provia_100f".into();
+    trioplan_provia.scan_film = true;
+    trioplan_provia.runtime.camera.film_format_mm = 36.0;
+    if let Some(p) = bokeh_presets().into_iter().find(|p| p.id == "trioplan_100") {
+        p.apply_to_recipe(&mut trioplan_provia);
+    }
+    if let Some(p) = ca_presets().into_iter().find(|p| p.id == "subtle_vintage") {
+        p.apply_to_recipe(&mut trioplan_provia);
+    }
+
+    let mut proj_8mm = StudioRecipe::default();
+    proj_8mm.name = "8mm Projektor — Leak & Kratzer".into();
+    proj_8mm.film_profile = "kodak_vision3_500t".into();
+    proj_8mm.print_profile = Some("kodak_2383".into());
+    proj_8mm.runtime.camera.film_format_mm = 4.8;
+    if let Some(telecine) = scanner_presets().into_iter().find(|p| p.id == "telecine") {
+        telecine.apply_to_recipe(&mut proj_8mm);
+    }
+    if let Some(p) = light_leak_presets().into_iter().find(|p| p.id == "hinge_left") {
+        p.apply_to_recipe(&mut proj_8mm);
+    }
+    if let Some(p) = scratch_presets().into_iter().find(|p| p.id == "projector_8mm") {
+        p.apply_to_recipe(&mut proj_8mm);
+    }
+    if let Some(p) = ca_presets().into_iter().find(|p| p.id == "lomo_heavy") {
+        p.apply_to_recipe(&mut proj_8mm);
+    }
+
     vec![
         StarterLook {
             id: "portra_warm".into(),
@@ -520,6 +1000,24 @@ pub fn starter_looks() -> Vec<StarterLook> {
             label: "6×7 Ektar Flextight".into(),
             subtitle: "Mittelformat 6×7 · Ultra-fein".into(),
             recipe: mf_ektar,
+        },
+        StarterLook {
+            id: "helios_portra".into(),
+            label: "Helios 44-2 Swirl".into(),
+            subtitle: "35mm · Portra 400 · Swirly Bokeh + M42 CA".into(),
+            recipe: helios_portra,
+        },
+        StarterLook {
+            id: "trioplan_provia".into(),
+            label: "Trioplan Seifenblasen".into(),
+            subtitle: "35mm · Provia Dia · Bubble Bokeh".into(),
+            recipe: trioplan_provia,
+        },
+        StarterLook {
+            id: "projector_8mm_defects".into(),
+            label: "8mm Projektor FX".into(),
+            subtitle: "8mm · Vision3 · Light Leak + Kratzer".into(),
+            recipe: proj_8mm,
         },
     ]
 }
