@@ -20,9 +20,9 @@ pub fn render_lut_plus_analog_optics(
 ) -> ImageBuf {
     let mut img = input_linear_rec2020.clone();
 
-    // Physical pixel pitch derived from film format (default 35mm = 36mm wide sensor/frame)
+    // Physical pixel pitch derived from film format (supports 8mm = 4.8mm up to 8x10" = 240mm)
     let long_px = img.width.max(img.height).max(1) as f32;
-    let film_mm = recipe.runtime.camera.film_format_mm.max(8.0);
+    let film_mm = recipe.runtime.camera.film_format_mm.max(4.0);
     let pixel_size_um = (film_mm * 1000.0) / long_px;
 
     // Optional exposure EV shift in linear scene light
@@ -82,7 +82,42 @@ pub fn render_lut_plus_analog_optics(
     // Post-LUT color-preserving physical Spektrafilm grain
     let gr = &recipe.runtime.film_render.grain;
     if gr.active && gr.agx_particle_area_um2 > 0.0 {
-        img = apply_color_preserving_spektrafilm_grain(&img, pixel_size_um, gr, backend);
+        img = apply_color_preserving_spektrafilm_grain(
+            &img,
+            pixel_size_um,
+            gr,
+            recipe.grain_style.color_saturation,
+            backend,
+        );
+    }
+
+    // Optional scanner optics in Mode 3: lens blur always honored (defaults to 0.0);
+    // viewing glare and USM apply when a non-neutral scanner profile is active so
+    // default Mode 3 stays 100% faithful to the user's Lumix LUT.
+    if recipe.scanner_fx.preset_id != "neutral" {
+        let glare = &recipe.runtime.film_render.glare;
+        if glare.active && glare.percent > 0.0 {
+            let glare_amount = spektrafilm_model::glare::compute_random_glare_amount(
+                img.width,
+                img.height,
+                glare.percent,
+                glare.roughness,
+                glare.blur,
+                42,
+            );
+            spektrafilm_model::glare::add_glare_with_amount(
+                &mut img,
+                &glare_amount,
+                [from_f64(1.0), from_f64(1.0), from_f64(1.0)],
+            );
+        }
+        let [usm_sigma, usm_amount] = recipe.runtime.scanner.unsharp_mask;
+        if usm_sigma > 0.0 && usm_amount > 0.0 {
+            img = diffusion::apply_unsharp_mask(&img, usm_sigma, usm_amount, backend);
+        }
+    }
+    if recipe.runtime.scanner.lens_blur > 0.0 {
+        img = backend.gaussian_blur(&img, recipe.runtime.scanner.lens_blur);
     }
 
     img
@@ -94,10 +129,13 @@ fn apply_color_preserving_spektrafilm_grain(
     linear_img: &ImageBuf,
     pixel_size_um: f32,
     gr: &spektrafilm_core::params::GrainParams,
+    color_saturation: f32,
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     const D_MAX: f64 = 3.0;
     const FLOOR: f64 = 1e-3;
+    let color_sat = color_saturation.clamp(0.0, 1.5) as f64;
+    let effective_mono = gr.monochrome || color_sat <= 0.01;
 
     // 1. Map linear RGB -> neutral optical density D = -log10(clamp(x, 1e-3, 1.0)) in [0, 3]
     let mut density = ImageBuf::new(linear_img.width, linear_img.height);
@@ -121,7 +159,7 @@ fn apply_color_preserving_spektrafilm_grain(
         gr.uniformity,
         gr.blur,
         gr.n_sub_layers.max(1),
-        gr.monochrome,
+        effective_mono,
         backend,
     );
 
@@ -140,8 +178,14 @@ fn apply_color_preserving_spektrafilm_grain(
         .zip(density.par_pixels())
         .zip(grained_density.par_pixels())
         .for_each(|((px, orig_d), gr_d)| {
+            let raw_deltas = [
+                (to_f64(gr_d[0]) - to_f64(orig_d[0])) - mean_delta[0],
+                (to_f64(gr_d[1]) - to_f64(orig_d[1])) - mean_delta[1],
+                (to_f64(gr_d[2]) - to_f64(orig_d[2])) - mean_delta[2],
+            ];
+            let luma_delta = (raw_deltas[0] + raw_deltas[1] + raw_deltas[2]) / 3.0;
             for c in 0..3 {
-                let delta_d = (to_f64(gr_d[c]) - to_f64(orig_d[c])) - mean_delta[c];
+                let delta_d = luma_delta + (raw_deltas[c] - luma_delta) * color_sat;
                 let scale = 10.0_f64.powf(-delta_d);
                 px[c] = from_f64((to_f64(px[c]) * scale).clamp(0.0, 2.0));
             }

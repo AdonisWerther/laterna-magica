@@ -63,6 +63,14 @@ impl UserStore {
         self.root.join("presets")
     }
 
+    pub fn spektrafilm_overlay_dir(&self) -> PathBuf {
+        self.root.join("spektrafilm_data")
+    }
+
+    pub fn ui_theme_path(&self) -> PathBuf {
+        self.root.join("ui_theme.json")
+    }
+
     fn ensure_dirs(&self) -> Result<()> {
         std::fs::create_dir_all(self.luts_dir())?;
         std::fs::create_dir_all(self.presets_dir())?;

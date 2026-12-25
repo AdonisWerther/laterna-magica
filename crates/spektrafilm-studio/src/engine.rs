@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -19,6 +20,7 @@ use spektrafilm_math::gaussian;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f64, to_f64};
 
+use crate::catalog::ProfileSummary;
 use crate::io::{load_image, save_image};
 use crate::lut_bake;
 use crate::mode3;
@@ -26,6 +28,7 @@ use crate::recipe::{
     ExportBackend, LutPlacement, PreConditioningParams, StudioRecipe, WorkingColorSpace,
     WorkflowMode,
 };
+use crate::scanner_fx;
 use crate::store::UserStore;
 
 #[derive(Debug, Clone)]
@@ -98,18 +101,66 @@ impl StudioEngine {
 
     /// List all bundled film profiles (negative, positive, B&W) sorted alphabetically.
     pub fn list_film_profiles(&self) -> Result<Vec<String>> {
-        self.list_profiles_by_kind(true)
+        Ok(self
+            .list_film_profile_summaries(None)?
+            .into_iter()
+            .map(|s| s.id)
+            .collect())
     }
 
     /// List all bundled print paper profiles sorted alphabetically.
     pub fn list_print_profiles(&self) -> Result<Vec<String>> {
-        self.list_profiles_by_kind(false)
+        Ok(self
+            .list_print_profile_summaries(None)?
+            .into_iter()
+            .map(|s| s.id)
+            .collect())
     }
 
-    fn list_profiles_by_kind(&self, want_film: bool) -> Result<Vec<String>> {
-        let dir = self.data_dir.join("profiles");
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(&dir)? {
+    /// Rich film profile catalog merging bundled `data/profiles/` with optional user overlay updates.
+    pub fn list_film_profile_summaries(&self, overlay_dir: Option<&Path>) -> Result<Vec<ProfileSummary>> {
+        self.list_profile_summaries_by_kind(true, overlay_dir)
+    }
+
+    /// Rich print paper & cinema print film catalog merging bundled + overlay profiles.
+    pub fn list_print_profile_summaries(&self, overlay_dir: Option<&Path>) -> Result<Vec<ProfileSummary>> {
+        self.list_profile_summaries_by_kind(false, overlay_dir)
+    }
+
+    fn list_profile_summaries_by_kind(
+        &self,
+        want_film: bool,
+        overlay_dir: Option<&Path>,
+    ) -> Result<Vec<ProfileSummary>> {
+        let mut by_id: BTreeMap<String, ProfileSummary> = BTreeMap::new();
+
+        // 1. Bundled profiles first
+        let bundled = self.data_dir.join("profiles");
+        Self::scan_profiles_dir(&bundled, want_film, false, &mut by_id)?;
+
+        // 2. Overlay profiles override or extend bundled catalog
+        if let Some(ov) = overlay_dir {
+            let ov_profiles = ov.join("profiles");
+            if ov_profiles.is_dir() {
+                Self::scan_profiles_dir(&ov_profiles, want_film, true, &mut by_id)?;
+            }
+        }
+
+        let mut list: Vec<ProfileSummary> = by_id.into_values().collect();
+        list.sort_by(|a, b| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()));
+        Ok(list)
+    }
+
+    fn scan_profiles_dir(
+        dir: &Path,
+        want_film: bool,
+        is_user_override: bool,
+        out: &mut BTreeMap<String, ProfileSummary>,
+    ) -> Result<()> {
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -122,12 +173,30 @@ impl StudioEngine {
                 || prof.info.stage.eq_ignore_ascii_case("printing");
             if (want_film && !is_paper) || (!want_film && is_paper) {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    names.push(stem.to_string());
+                    let summary = ProfileSummary::from_profile(stem.to_string(), &prof, is_user_override);
+                    out.insert(stem.to_string(), summary);
                 }
             }
         }
-        names.sort();
-        Ok(names)
+        Ok(())
+    }
+
+    /// Load a profile by stem name, preferring `overlay_dir/profiles/<name>.json` if present.
+    pub fn load_profile_with_overlay(
+        &self,
+        name: &str,
+        overlay_dir: Option<&Path>,
+    ) -> Result<profile::Profile> {
+        if let Some(ov) = overlay_dir {
+            let candidate = ov.join("profiles").join(format!("{name}.json"));
+            if candidate.is_file() {
+                return profile::load_profile(&candidate).map_err(|e| {
+                    anyhow::anyhow!("failed to load overlay profile '{}': {e}", candidate.display())
+                });
+            }
+        }
+        profile::load_profile_by_name(&self.data_dir, name)
+            .map_err(|e| anyhow::anyhow!("failed to load profile '{name}': {e}"))
     }
 
     /// Render an in-memory linear `ITU-R BT.2020` image through the active workflow mode.
@@ -139,6 +208,22 @@ impl StudioEngine {
         store: &UserStore,
         max_dim: Option<u32>,
         force_backend: Option<ExportBackend>,
+    ) -> Result<RenderResult> {
+        self.render_image_with_origin(input_linear_rec2020, recipe, store, max_dim, force_backend, 0, 0)
+    }
+
+    /// Tile-aware render variant passing global `(origin_x, origin_y)` coordinates so procedural
+    /// scanner light noise stays seamless across tile boundaries.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_image_with_origin(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        origin_x: u32,
+        origin_y: u32,
     ) -> Result<RenderResult> {
         recipe.validate()?;
         let start = Instant::now();
@@ -170,8 +255,13 @@ impl StudioEngine {
             (_, None) => None,
         };
 
-        let result_img = match recipe.mode {
-            WorkflowMode::Spektrafilm => self.run_spektrafilm_core(&conditioned, recipe, &*backend)?,
+        let overlay_dir = store.spektrafilm_overlay_dir();
+        let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
+
+        let mut result_img = match recipe.mode {
+            WorkflowMode::Spektrafilm => {
+                self.run_spektrafilm_core(&conditioned, recipe, overlay_opt, &*backend)?
+            }
             WorkflowMode::SpektrafilmPlusLut => {
                 let mut img = conditioned;
                 if let Some(ref lut) = loaded_lut {
@@ -184,7 +274,7 @@ impl StudioEngine {
                         );
                     }
                 }
-                img = self.run_spektrafilm_core(&img, recipe, &*backend)?;
+                img = self.run_spektrafilm_core(&img, recipe, overlay_opt, &*backend)?;
                 if let Some(ref lut) = loaded_lut {
                     if recipe.lut.placement == LutPlacement::PostFilm {
                         img = apply_lut_to_linear_rec2020(
@@ -201,6 +291,9 @@ impl StudioEngine {
                 mode3::render_lut_plus_analog_optics(&conditioned, recipe, loaded_lut.as_ref(), &*backend)
             }
         };
+
+        // Post-scan photonic scanner light noise & shadow read noise (works across all 3 modes)
+        result_img = scanner_fx::apply_scanner_light_noise(&result_img, &recipe.scanner_fx, origin_x, origin_y);
 
         Ok(RenderResult {
             linear_rec2020: result_img,
@@ -266,23 +359,42 @@ impl StudioEngine {
         &self,
         input_linear_rec2020: &ImageBuf,
         recipe: &StudioRecipe,
+        overlay_dir: Option<&Path>,
         backend: &dyn ComputeBackend,
     ) -> Result<ImageBuf> {
-        let film = profile::load_profile_by_name(&self.data_dir, &recipe.film_profile)
+        let film = self
+            .load_profile_with_overlay(&recipe.film_profile, overlay_dir)
             .with_context(|| format!("failed to load film profile '{}'", recipe.film_profile))?;
 
-        let print_name = if recipe.scan_film {
+        // CRITICAL FIX: Positive (slide / reversal) films such as Fujifilm Provia 100F,
+        // Velvia 100, Kodak Ektachrome 100, Kodachrome 64, and Tri-X Reversal 7266 are positive
+        // transparencies. Printing them onto a negative paper like `kodak_portra_endura` inverts
+        // all colors! Always route positive films through direct slide scanning unless the user
+        // explicitly enables `force_print_positive` (cross-process experiment).
+        let effective_scan_film = if film.is_positive() && !recipe.force_print_positive {
+            true
+        } else {
+            recipe.scan_film
+        };
+
+        let print_name = if effective_scan_film {
             recipe.film_profile.clone()
         } else if let Some(ref p) = recipe.print_profile {
             p.clone()
         } else if let Some(ref target) = film.info.target_print {
             target.clone()
+        } else if film.is_bw() {
+            "kodak_2302".to_string()
         } else {
             "kodak_portra_endura".to_string()
         };
 
-        let print = profile::load_profile_by_name(&self.data_dir, &print_name)
-            .with_context(|| format!("failed to load print profile '{print_name}'"))?;
+        let print = if effective_scan_film {
+            film.clone()
+        } else {
+            self.load_profile_with_overlay(&print_name, overlay_dir)
+                .with_context(|| format!("failed to load print profile '{print_name}'"))?
+        };
 
         let mut params = recipe.runtime.clone();
         params.io.input_color_space = "ITU-R BT.2020".to_string();
@@ -292,19 +404,80 @@ impl StudioEngine {
         // Upstream cam16ucs output gamut compression only supports sRGB output;
         // explicitly disable it in wide-gamut BT.2020 interchange to avoid error spam.
         params.io.output_gamut_compress.algorithm = "off".to_string();
-        params.io.scan_film = recipe.scan_film;
+        params.io.scan_film = effective_scan_film;
         params.io.crop = false;
         params.io.upscale_factor = 1.0;
         params.settings.preview_mode = false;
 
-        let pipeline = Pipeline::new_with_spectral(film.clone(), print.clone(), params.clone(), &self.data_dir)
-            .unwrap_or_else(|e| {
-                tracing::warn!("falling back to non-spectral pipeline: {e}");
-                Pipeline::new(film, print, params)
-            });
+        // Honor film format mm down to 8mm (4.8mm)
+        params.camera.film_format_mm = params.camera.film_format_mm.clamp(4.0, 300.0);
 
-        Ok(pipeline.process(input_linear_rec2020.clone(), backend))
+        // Support updated spectral LUTs / neutral_filters from overlay when complete
+        let effective_data_dir = overlay_dir
+            .filter(|ov| ov.join("luts").is_dir() && ov.join("filters").is_dir())
+            .unwrap_or(&self.data_dir);
+
+        let color_sat = recipe.grain_style.color_saturation.clamp(0.0, 1.5);
+        let run_once = |mut p: spektrafilm_core::params::RuntimeParams, mono_override: bool| -> ImageBuf {
+            if mono_override {
+                p.film_render.grain.monochrome = true;
+            }
+            let pipeline =
+                Pipeline::new_with_spectral(film.clone(), print.clone(), p.clone(), effective_data_dir)
+                    .unwrap_or_else(|e| {
+                        tracing::warn!("falling back to non-spectral pipeline: {e}");
+                        Pipeline::new(film.clone(), print.clone(), p.clone())
+                    });
+            // Note: Pipeline::new_with_spectral resets grain.monochrome = film.is_bw(),
+            // so re-apply monochrome override on the constructed pipeline when requested!
+            let mut pipeline = pipeline;
+            if mono_override {
+                pipeline.params.film_render.grain.monochrome = true;
+            }
+            pipeline.process(input_linear_rec2020.clone(), backend)
+        };
+
+        if !params.film_render.grain.active || film.is_bw() || (color_sat - 1.0).abs() < 0.01 {
+            Ok(run_once(params, false))
+        } else if color_sat <= 0.01 {
+            Ok(run_once(params, true))
+        } else {
+            // Fast 1-pass high-frequency chroma grain attenuation:
+            // Compare with a slight chroma-smoothed reference to dial color grain saturation
+            // without running the whole spectral pipeline twice!
+            let mut out = run_once(params, false);
+            apply_grain_chroma_saturation(&mut out, color_sat);
+            Ok(out)
+        }
     }
+}
+
+/// Adjust high-frequency chroma micro-fluctuation (color grain) relative to luminance grain
+/// while preserving macro image colors. `sat = 0.0` removes micro chroma grain, `1.0` is identity,
+/// `>1.0` boosts dye-cloud color grain slightly.
+fn apply_grain_chroma_saturation(img: &mut ImageBuf, sat: f32) {
+    let w = img.width as usize;
+    let h = img.height as usize;
+    if w < 3 || h < 3 {
+        return;
+    }
+    let smooth = gaussian::gaussian_blur(img, 1.4);
+    let sat_f = sat as f64;
+    img.data
+        .par_chunks_exact_mut(3)
+        .zip(smooth.data.par_chunks_exact(3))
+        .for_each(|(px, sm)| {
+            let dr = to_f64(px[0]) - to_f64(sm[0]);
+            let dg = to_f64(px[1]) - to_f64(sm[1]);
+            let db = to_f64(px[2]) - to_f64(sm[2]);
+            let dl = 0.2627 * dr + 0.6780 * dg + 0.0593 * db;
+            let nr = to_f64(sm[0]) + dl + (dr - dl) * sat_f;
+            let ng = to_f64(sm[1]) + dl + (dg - dl) * sat_f;
+            let nb = to_f64(sm[2]) + dl + (db - dl) * sat_f;
+            px[0] = from_f64(nr.clamp(0.0, 2.0));
+            px[1] = from_f64(ng.clamp(0.0, 2.0));
+            px[2] = from_f64(nb.clamp(0.0, 2.0));
+        });
 }
 
 pub fn guard_non_destructive(input: &Path, output: &Path, overwrite: bool) -> Result<()> {

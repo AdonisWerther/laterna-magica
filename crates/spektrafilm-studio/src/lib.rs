@@ -1,13 +1,22 @@
-//! Shared Spektrafilm Studio engine: recipes, portable user store, ICC-aware I/O, and 3-mode rendering.
+//! Shared Spektrafilm Studio engine: recipes, portable user store, ICC-aware I/O,
+//! profile catalog/updater, scanner FX, tiled full-res export, and 3-mode rendering.
 
+pub mod catalog;
 pub mod engine;
 pub mod inspect;
 pub mod io;
 pub mod lut_bake;
 pub mod mode3;
 pub mod recipe;
+pub mod scanner_fx;
 pub mod store;
+pub mod tiled;
+pub mod updater;
 
+pub use catalog::{
+    FilmFormatPreset, ProfileSummary, ScannerPreset, StarterLook, film_format_presets,
+    prettify_profile_id, scanner_presets, starter_looks,
+};
 pub use engine::{RenderResult, RenderSummary, StudioEngine};
 pub use inspect::{ImageInspection, inspect_image};
 pub use io::{
@@ -15,7 +24,15 @@ pub use io::{
     save_image,
 };
 pub use recipe::{
-    ExportBackend, ExportFormat, ExportParams, LutPlacement, LutStageParams, PreConditioningParams,
-    RECIPE_SCHEMA_VERSION, StudioRecipe, WorkingColorSpace, WorkflowMode,
+    ExportBackend, ExportFormat, ExportParams, GrainStyleParams, LutPlacement, LutStageParams,
+    PreConditioningParams, RECIPE_SCHEMA_VERSION, ScannerFxParams, StudioRecipe, WorkingColorSpace,
+    WorkflowMode,
 };
 pub use store::{LutEntry, PresetSummary, UserStore};
+pub use tiled::render_image_tiled;
+pub use updater::{
+    DEFAULT_UPSTREAM_REPOS, OverlayManifest, RemoteReleaseInfo, UpdateReport,
+    check_github_latest_release, download_and_install_release, import_profile_json,
+    import_spektrafilm_archive, import_spektrafilm_directory, read_overlay_manifest,
+    reset_overlay, rollback_overlay,
+};

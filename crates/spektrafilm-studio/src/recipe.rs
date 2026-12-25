@@ -93,6 +93,50 @@ impl Default for PreConditioningParams {
     }
 }
 
+/// Additional grain styling (color vs monochrome grain balance inspired by lab scanners).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GrainStyleParams {
+    /// Chrominance ratio of film grain: `0.0` = monochrome luminance grain, `1.0` = authentic full-color emulsion dye clouds.
+    pub color_saturation: f32,
+}
+
+impl Default for GrainStyleParams {
+    fn default() -> Self {
+        Self {
+            color_saturation: 1.0,
+        }
+    }
+}
+
+/// Physical scanner photonic light noise & shadow read noise simulation (post-scan stage).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScannerFxParams {
+    /// Logical preset identifier (`"neutral"`, `"noritsu"`, `"frontier"`, `"flextight"`, `"flatbed"`, `"telecine"`, `"custom"`).
+    pub preset_id: String,
+    /// Photonic shot noise during scanning (`0.0..=1.0`, scales with sqrt(luminance)).
+    pub light_noise_amount: f32,
+    /// Scanner CCD/PMT dark/read noise visible in dense shadows (`0.0..=1.0`).
+    pub shadow_noise_amount: f32,
+    /// Color vs luminance share of scanner sensor noise (`0.0` = luma only, `1.0` = independent RGB).
+    pub chroma_noise_ratio: f32,
+    /// Deterministic RNG seed so preview and tiled full-res export match.
+    pub seed: u64,
+}
+
+impl Default for ScannerFxParams {
+    fn default() -> Self {
+        Self {
+            preset_id: "neutral".to_string(),
+            light_noise_amount: 0.0,
+            shadow_noise_amount: 0.0,
+            chroma_noise_ratio: 0.3,
+            seed: 1337,
+        }
+    }
+}
+
 /// Imported Lumix `.cube` / `.vlt` LUT stage configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -169,9 +213,15 @@ pub struct StudioRecipe {
     /// Optional print paper profile (`None` uses film's paired `target_print`).
     pub print_profile: Option<String>,
     /// Scan film negative directly instead of printing onto paper.
+    /// Note: Positive (slide/reversal) films like Provia 100F & Velvia 100 automatically scan directly
+    /// unless `force_print_positive` is explicitly enabled, preventing color inversion.
     pub scan_film: bool,
+    /// Expert cross-process override: allow printing positive slide film onto negative print paper.
+    pub force_print_positive: bool,
     pub runtime: RuntimeParams,
     pub preconditioning: PreConditioningParams,
+    pub grain_style: GrainStyleParams,
+    pub scanner_fx: ScannerFxParams,
     pub lut: LutStageParams,
     pub export: ExportParams,
 }
@@ -186,8 +236,11 @@ impl Default for StudioRecipe {
             film_profile: default_film_profile(),
             print_profile: None,
             scan_film: false,
+            force_print_positive: false,
             runtime: RuntimeParams::default(),
             preconditioning: PreConditioningParams::default(),
+            grain_style: GrainStyleParams::default(),
+            scanner_fx: ScannerFxParams::default(),
             lut: LutStageParams::default(),
             export: ExportParams::default(),
         }
