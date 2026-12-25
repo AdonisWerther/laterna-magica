@@ -45,6 +45,7 @@ import de.spektrafilm.studio.ui.StudioViewModel
 import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.ZoomableCompareCanvas
 import de.spektrafilm.studio.ui.tabs.DarkroomTab
+import de.spektrafilm.studio.ui.tabs.DefectsTab
 import de.spektrafilm.studio.ui.tabs.FilmTab
 import de.spektrafilm.studio.ui.tabs.GrainTab
 import de.spektrafilm.studio.ui.tabs.LutTab
@@ -93,6 +94,10 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
     val spektraUpdatePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.importSpektrafilmUpdateUri(uri) }
+
+    val depthMapPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri -> if (uri != null) vm.loadDepthMapUri(uri) }
 
     val ed = if (state.recipeJson.length > 2) RecipeEditor(state.recipeJson) else null
     val activeFilmId = ed?.getString("film_profile", default = "kodak_portra_400") ?: "kodak_portra_400"
@@ -213,6 +218,14 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
         }
 
         // 2. Top Half: Interactive Zoomable / Press-and-Hold Compare Preview Canvas
+        val bokehActive = ed?.getBool("vintage_bokeh", "active", default = false) ?: false
+        val focusX = ed?.getFloat("vintage_bokeh", "focus_x", default = 0.5f) ?: 0.5f
+        val focusY = ed?.getFloat("vintage_bokeh", "focus_y", default = 0.5f) ?: 0.5f
+        val focusRadius = ed?.getFloat("vintage_bokeh", "focus_radius", default = 0.24f) ?: 0.24f
+        val zoneAspect = ed?.getFloat("vintage_bokeh", "zone_aspect", default = 1.0f) ?: 1.0f
+        val zoneAngleDeg = ed?.getFloat("vintage_bokeh", "zone_angle_deg", default = 0f) ?: 0f
+        val isExternalDepth = ed?.getString("vintage_bokeh", "depth_source", default = "radial_zone") == "external_map"
+
         ZoomableCompareCanvas(
             processed = state.previewBitmap ?: state.originalBitmap,
             original = state.originalBitmap,
@@ -223,6 +236,16 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
             },
+            bokehActive = bokehActive,
+            focusPickMode = state.focusPickMode,
+            showFocusOverlay = state.showFocusOverlay,
+            focusX = focusX,
+            focusY = focusY,
+            focusRadius = focusRadius,
+            zoneAspect = zoneAspect,
+            zoneAngleDeg = zoneAngleDeg,
+            isExternalDepth = isExternalDepth,
+            onPickFocusPoint = { u, v -> vm.pickFocusPoint(u, v) },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(0.45f)
@@ -274,10 +297,19 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 ) {
                     when (state.activeTab) {
                         AndroidStudioTab.Film -> FilmTab(state, vm)
-                        AndroidStudioTab.Optics -> OpticsTab(state, vm)
+                        AndroidStudioTab.Optics -> OpticsTab(
+                            state = state,
+                            vm = vm,
+                            onPickDepthMapClick = {
+                                depthMapPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                        )
                         AndroidStudioTab.Grain -> GrainTab(state, vm)
                         AndroidStudioTab.Darkroom -> DarkroomTab(state, vm)
                         AndroidStudioTab.Scanner -> ScannerTab(state, vm)
+                        AndroidStudioTab.Defects -> DefectsTab(state, vm)
                         AndroidStudioTab.Lut -> LutTab(
                             state = state,
                             vm = vm,

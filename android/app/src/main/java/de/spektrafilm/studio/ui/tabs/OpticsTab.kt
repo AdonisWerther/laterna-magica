@@ -4,11 +4,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import de.spektrafilm.studio.data.RecipeEditor
 import de.spektrafilm.studio.ui.StudioUiState
 import de.spektrafilm.studio.ui.StudioViewModel
@@ -16,6 +19,7 @@ import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
 import de.spektrafilm.studio.ui.components.StudioToggleRow
+import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 
 private val DIFFUSION_FAMILIES = listOf(
     "black_pro_mist" to "Black Pro Mist",
@@ -26,8 +30,13 @@ private val DIFFUSION_FAMILIES = listOf(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun OpticsTab(state: StudioUiState, vm: StudioViewModel) {
+fun OpticsTab(
+    state: StudioUiState,
+    vm: StudioViewModel,
+    onPickDepthMapClick: () -> Unit
+) {
     val ed = RecipeEditor(state.recipeJson)
+    val palette = LocalDarkroomPalette.current
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (ed.getString("mode", default = "spektrafilm") == "lut_plus_analog_optics") {
@@ -188,6 +197,303 @@ fun OpticsTab(state: StudioUiState, vm: StudioViewModel) {
                     vm.editRecipe { it.setFloat(v, "preconditioning", "highlight_headroom") }
                 }
             )
+        }
+
+        // 4. Vintage & Swirly Bokeh
+        StudioCard(
+            title = "Vintage & Swirly Bokeh",
+            subtitle = "Helios 44-2 Katzenaugen-Swirl, Petzval, Trioplan Seifenblasen & Anamorph."
+        ) {
+            val bkActive = ed.getBool("vintage_bokeh", "active", default = false)
+            val curStyle = ed.getString("vintage_bokeh", "style", default = "helios_swirl")
+            val depthSrc = ed.getString("vintage_bokeh", "depth_source", default = "radial_zone")
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (preset in state.catalog.bokehPresets) {
+                    val pStyle = preset.paramsJson.optString("style", "")
+                    PillChip(
+                        label = preset.label,
+                        selected = bkActive && curStyle == pStyle,
+                        onClick = { vm.applyBokehPreset(preset) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+
+            StudioToggleRow(
+                label = "Vintage Bokeh aktiv",
+                checked = bkActive,
+                onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "vintage_bokeh", "active") } }
+            )
+
+            if (bkActive) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillChip(
+                        label = if (state.focusPickMode) "Tippe im Bild…" else "Fokuspunkt tippen",
+                        selected = state.focusPickMode,
+                        onClick = { vm.toggleFocusPickMode() }
+                    )
+                    PillChip(
+                        label = if (state.showFocusOverlay) "Fokus-Ring an" else "Fokus-Ring aus",
+                        selected = state.showFocusOverlay,
+                        onClick = { vm.setShowFocusOverlay(!state.showFocusOverlay) }
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+
+                StudioSlider(
+                    label = "Bokeh-Stärke (Radius)",
+                    value = ed.getFloat("vintage_bokeh", "blur_strength", default = 0.016f),
+                    valueRange = 0f..0.04f,
+                    defaultValue = 0.016f,
+                    decimals = 3,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "blur_strength") } }
+                )
+                StudioSlider(
+                    label = "Swirl / Katzenauge",
+                    value = ed.getFloat("vintage_bokeh", "swirl_amount", default = 0.78f),
+                    valueRange = 0f..1f,
+                    defaultValue = 0.78f,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "swirl_amount") } }
+                )
+                StudioSlider(
+                    label = "Ring / Seifenblase",
+                    value = ed.getFloat("vintage_bokeh", "ring_strength", default = 0.15f),
+                    valueRange = -0.5f..1f,
+                    defaultValue = 0.15f,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "ring_strength") } }
+                )
+                StudioSlider(
+                    label = "Highlight-Glanz",
+                    value = ed.getFloat("vintage_bokeh", "highlight_boost", default = 0.65f),
+                    valueRange = 0f..2f,
+                    defaultValue = 0.65f,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "highlight_boost") } }
+                )
+                StudioSlider(
+                    label = "Scharfer Kern (Radius)",
+                    value = ed.getFloat("vintage_bokeh", "focus_radius", default = 0.24f),
+                    valueRange = 0f..0.85f,
+                    defaultValue = 0.24f,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "focus_radius") } }
+                )
+                StudioSlider(
+                    label = "Übergang (Falloff)",
+                    value = ed.getFloat("vintage_bokeh", "falloff", default = 0.32f),
+                    valueRange = 0.05f..0.90f,
+                    defaultValue = 0.32f,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "falloff") } }
+                )
+
+                if (depthSrc == "external_map") {
+                    StudioSlider(
+                        label = "Fokus-Tiefe (Depth Map)",
+                        value = ed.getFloat("vintage_bokeh", "focus_depth", default = 0.35f),
+                        valueRange = 0f..1f,
+                        defaultValue = 0.35f,
+                        onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "focus_depth") } }
+                    )
+                    StudioToggleRow(
+                        label = "Tiefenkarte invertieren (Portrait/Disparity)",
+                        checked = ed.getBool("vintage_bokeh", "invert_depth", default = false),
+                        onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "vintage_bokeh", "invert_depth") } }
+                    )
+                } else {
+                    StudioSlider(
+                        label = "Fokuspunkt X",
+                        value = ed.getFloat("vintage_bokeh", "focus_x", default = 0.5f),
+                        valueRange = 0f..1f,
+                        defaultValue = 0.5f,
+                        onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "focus_x") } }
+                    )
+                    StudioSlider(
+                        label = "Fokuspunkt Y",
+                        value = ed.getFloat("vintage_bokeh", "focus_y", default = 0.5f),
+                        valueRange = 0f..1f,
+                        defaultValue = 0.5f,
+                        onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "focus_y") } }
+                    )
+                }
+
+                StudioSlider(
+                    label = "Zonen-Form (Aspect)",
+                    value = ed.getFloat("vintage_bokeh", "zone_aspect", default = 1.0f),
+                    valueRange = 0.3f..3.0f,
+                    defaultValue = 1.0f,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "zone_aspect") } }
+                )
+                StudioSlider(
+                    label = "Zonen-Neigung",
+                    value = ed.getFloat("vintage_bokeh", "zone_angle_deg", default = 0f),
+                    valueRange = -90f..90f,
+                    defaultValue = 0f,
+                    unit = "°",
+                    decimals = 0,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "zone_angle_deg") } }
+                )
+                StudioSlider(
+                    label = "Anamorph-Stretch",
+                    value = ed.getFloat("vintage_bokeh", "anamorphic_squeeze", default = 1.0f),
+                    valueRange = 1.0f..2.2f,
+                    defaultValue = 1.0f,
+                    unit = "×",
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "anamorphic_squeeze") } }
+                )
+                StudioSlider(
+                    label = "Optische Vignette",
+                    value = ed.getFloat("vintage_bokeh", "optical_vignette", default = 0.12f),
+                    valueRange = 0f..0.6f,
+                    defaultValue = 0.12f,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "optical_vignette") } }
+                )
+
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PillChip(
+                        label = "Tiefenkarte laden…",
+                        selected = false,
+                        onClick = onPickDepthMapClick
+                    )
+                    if (state.depthMapName != null) {
+                        PillChip(
+                            label = "Entfernen",
+                            selected = false,
+                            onClick = { vm.clearDepthMap() }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = state.depthMapName?.let { "Aktive Tiefenkarte: $it" }
+                        ?: "Optional: Graustufen-Tiefenkarte (.png/.jpg). Schnittstelle für spätere KI-Tiefenkarte vorbereitet.",
+                    color = if (state.depthMapName != null) palette.accent else palette.textMuted,
+                    fontSize = 11.sp
+                )
+            }
+        }
+
+        // 5. Realistic Chromatic Aberration (7-Tap Spectral Lateral + Longitudinal LoCA)
+        StudioCard(
+            title = "Chromatic Aberration (Spektral & LoCA)",
+            subtitle = "7-Tap spektrale Lateral-Dispersion & kantenabhängige Purple/Green-Fringes."
+        ) {
+            val caActive = ed.getBool("chromatic_aberration", "active", default = false)
+            val caPresetId = ed.getString("chromatic_aberration", "preset_id", default = "neutral")
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (preset in state.catalog.caPresets) {
+                    val pAct = preset.paramsJson.optBoolean("active", false)
+                    PillChip(
+                        label = preset.label,
+                        selected = caPresetId == preset.id && caActive == pAct,
+                        onClick = { vm.applyCaPreset(preset) }
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+
+            StudioToggleRow(
+                label = "Chromatic Aberration aktiv",
+                checked = caActive,
+                onCheckedChange = { b ->
+                    vm.editRecipe {
+                        it.setBool(b, "chromatic_aberration", "active")
+                        if (b && caPresetId == "neutral") it.setString("custom", "chromatic_aberration", "preset_id")
+                    }
+                }
+            )
+            if (caActive) {
+                StudioSlider(
+                    label = "Laterale Stärke (Spektral)",
+                    value = ed.getFloat("chromatic_aberration", "lateral_strength", default = 0.35f),
+                    valueRange = 0f..1f,
+                    defaultValue = 0.35f,
+                    onValueChange = { v ->
+                        vm.editRecipe {
+                            it.setFloat(v, "chromatic_aberration", "lateral_strength")
+                            it.setString("custom", "chromatic_aberration", "preset_id")
+                        }
+                    }
+                )
+                StudioSlider(
+                    label = "Rot / Cyan Versatz",
+                    value = ed.getFloat("chromatic_aberration", "red_cyan", default = 0.85f),
+                    valueRange = -1f..1f,
+                    defaultValue = 0.85f,
+                    onValueChange = { v ->
+                        vm.editRecipe {
+                            it.setFloat(v, "chromatic_aberration", "red_cyan")
+                            it.setString("custom", "chromatic_aberration", "preset_id")
+                        }
+                    }
+                )
+                StudioSlider(
+                    label = "Blau / Gelb Versatz",
+                    value = ed.getFloat("chromatic_aberration", "blue_yellow", default = -0.95f),
+                    valueRange = -1f..1f,
+                    defaultValue = -0.95f,
+                    onValueChange = { v ->
+                        vm.editRecipe {
+                            it.setFloat(v, "chromatic_aberration", "blue_yellow")
+                            it.setString("custom", "chromatic_aberration", "preset_id")
+                        }
+                    }
+                )
+                StudioSlider(
+                    label = "Randabfall (Exponent)",
+                    value = ed.getFloat("chromatic_aberration", "radial_power", default = 2.0f),
+                    valueRange = 1f..3f,
+                    defaultValue = 2.0f,
+                    onValueChange = { v ->
+                        vm.editRecipe {
+                            it.setFloat(v, "chromatic_aberration", "radial_power")
+                            it.setString("custom", "chromatic_aberration", "preset_id")
+                        }
+                    }
+                )
+                StudioSlider(
+                    label = "Longitudinale Fringes (LoCA)",
+                    value = ed.getFloat("chromatic_aberration", "axial_strength", default = 0.25f),
+                    valueRange = 0f..1f,
+                    defaultValue = 0.25f,
+                    onValueChange = { v ->
+                        vm.editRecipe {
+                            it.setFloat(v, "chromatic_aberration", "axial_strength")
+                            it.setString("custom", "chromatic_aberration", "preset_id")
+                        }
+                    }
+                )
+                StudioSlider(
+                    label = "Kanten-Schwellwert",
+                    value = ed.getFloat("chromatic_aberration", "axial_threshold", default = 0.45f),
+                    valueRange = 0.15f..0.95f,
+                    defaultValue = 0.45f,
+                    onValueChange = { v ->
+                        vm.editRecipe {
+                            it.setFloat(v, "chromatic_aberration", "axial_threshold")
+                            it.setString("custom", "chromatic_aberration", "preset_id")
+                        }
+                    }
+                )
+                StudioSlider(
+                    label = "Purple ↔ Grün Balance",
+                    value = ed.getFloat("chromatic_aberration", "axial_purple_green", default = -0.25f),
+                    valueRange = -1f..1f,
+                    defaultValue = -0.25f,
+                    onValueChange = { v ->
+                        vm.editRecipe {
+                            it.setFloat(v, "chromatic_aberration", "axial_purple_green")
+                            it.setString("custom", "chromatic_aberration", "preset_id")
+                        }
+                    }
+                )
+            }
         }
     }
 }

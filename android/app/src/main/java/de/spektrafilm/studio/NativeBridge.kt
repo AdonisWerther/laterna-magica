@@ -51,6 +51,10 @@ object NativeBridge {
     external fun nativeRollbackSpektrafilmOverlay(): String
     external fun nativeResetSpektrafilmOverlay(): String
 
+    external fun nativeLoadDepthMap(path: String): String
+    external fun nativeClearDepthMap(): String
+    external fun nativeSampleDepthMap(u: Float, v: Float): Float
+
     data class DecodedPreview(
         val bitmap: Bitmap,
         val elapsedMs: Int

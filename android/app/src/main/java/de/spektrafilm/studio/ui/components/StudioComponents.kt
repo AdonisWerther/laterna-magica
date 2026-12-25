@@ -2,6 +2,7 @@ package de.spektrafilm.studio.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,12 +44,20 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 @Composable
 fun StudioCard(
@@ -251,37 +260,70 @@ fun ZoomableCompareCanvas(
     isRendering: Boolean,
     hudText: String,
     onPickImageClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bokehActive: Boolean = false,
+    focusPickMode: Boolean = false,
+    showFocusOverlay: Boolean = true,
+    focusX: Float = 0.5f,
+    focusY: Float = 0.5f,
+    focusRadius: Float = 0.24f,
+    zoneAspect: Float = 1.0f,
+    zoneAngleDeg: Float = 0f,
+    isExternalDepth: Boolean = false,
+    onPickFocusPoint: (Float, Float) -> Unit = { _, _ -> }
 ) {
     val palette = LocalDarkroomPalette.current
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var holdingOriginal by remember { mutableStateOf(false) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .background(palette.canvas)
             .clipToBounds()
-            .pointerInput(processed) {
+            .onSizeChanged { boxSize = it }
+            .pointerInput(processed, focusPickMode) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    val newScale = (scale * zoom).coerceIn(1f, 6f)
-                    scale = newScale
-                    offset = if (newScale <= 1.01f) {
-                        Offset.Zero
-                    } else {
-                        offset + pan
+                    if (!focusPickMode) {
+                        val newScale = (scale * zoom).coerceIn(1f, 6f)
+                        scale = newScale
+                        offset = if (newScale <= 1.01f) {
+                            Offset.Zero
+                        } else {
+                            offset + pan
+                        }
                     }
                 }
             }
-            .pointerInput(processed) {
+            .pointerInput(processed, focusPickMode, scale, offset, boxSize) {
                 detectTapGestures(
+                    onTap = { tapPos ->
+                        if (focusPickMode && processed != null && boxSize.width > 0 && boxSize.height > 0) {
+                            val padPx = 10.dp.toPx()
+                            val availW = (boxSize.width - padPx * 2f).coerceAtLeast(1f)
+                            val availH = (boxSize.height - padPx * 2f).coerceAtLeast(1f)
+                            val fit = min(availW / processed.width, availH / processed.height)
+                            val dispW = processed.width * fit * scale
+                            val dispH = processed.height * fit * scale
+                            val cx = boxSize.width * 0.5f + offset.x
+                            val cy = boxSize.height * 0.5f + offset.y
+                            val left = cx - dispW * 0.5f
+                            val top = cy - dispH * 0.5f
+                            val u = ((tapPos.x - left) / dispW.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            val v = ((tapPos.y - top) / dispH.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            onPickFocusPoint(u, v)
+                        }
+                    },
                     onDoubleTap = {
-                        scale = 1f
-                        offset = Offset.Zero
+                        if (!focusPickMode) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        }
                     },
                     onPress = {
-                        if (original != null) {
+                        if (!focusPickMode && original != null) {
                             holdingOriginal = true
                             tryAwaitRelease()
                             holdingOriginal = false
@@ -309,6 +351,66 @@ fun ZoomableCompareCanvas(
                     )
             )
 
+            // Subtle amber focus crosshair & dashed zone ellipse overlay when Vintage Bokeh is active
+            if (bokehActive && showFocusOverlay && !holdingOriginal) {
+                val accentColor = palette.accent
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp)
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y
+                        )
+                ) {
+                    val fit = min(size.width / activeBmp.width, size.height / activeBmp.height)
+                    val dispW = activeBmp.width * fit
+                    val dispH = activeBmp.height * fit
+                    val left = (size.width - dispW) * 0.5f
+                    val top = (size.height - dispH) * 0.5f
+                    val fx = left + dispW * focusX.coerceIn(0f, 1f)
+                    val fy = top + dispH * focusY.coerceIn(0f, 1f)
+
+                    val crossColor = accentColor.copy(alpha = 0.85f)
+                    val ringColor = accentColor.copy(alpha = 0.55f)
+                    val arm = 10.dp.toPx()
+                    drawLine(crossColor, Offset(fx - arm, fy), Offset(fx + arm, fy), strokeWidth = 1.6.dp.toPx())
+                    drawLine(crossColor, Offset(fx, fy - arm), Offset(fx, fy + arm), strokeWidth = 1.6.dp.toPx())
+                    drawCircle(
+                        color = crossColor,
+                        radius = 4.dp.toPx(),
+                        center = Offset(fx, fy),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4.dp.toPx())
+                    )
+
+                    if (!isExternalDepth) {
+                        val aspect = dispW / dispH.coerceAtLeast(1f)
+                        val norm = hypot(0.5 * aspect, 0.5).toFloat()
+                        val rNorm = focusRadius.coerceIn(0.02f, 0.85f) * norm
+                        val za = zoneAspect.coerceIn(0.3f, 3.0f)
+                        val rxPx = (rNorm * za / aspect.coerceAtLeast(0.1f)) * dispW
+                        val ryPx = (rNorm * sqrt(za)) * dispH
+                        val ang = Math.toRadians(zoneAngleDeg.coerceIn(-90f, 90f).toDouble())
+                        val ca = cos(ang).toFloat()
+                        val sa = sin(ang).toFloat()
+
+                        val segs = 48
+                        for (i in 0 until segs step 2) {
+                            val t0 = (i.toFloat() / segs) * (2f * PI.toFloat())
+                            val t1 = ((i + 1).toFloat() / segs) * (2f * PI.toFloat())
+                            fun pt(t: Float): Offset {
+                                val lx = cos(t) * rxPx
+                                val ly = sin(t) * ryPx
+                                return Offset(fx + lx * ca - ly * sa, fy + lx * sa + ly * ca)
+                            }
+                            drawLine(ringColor, pt(t0), pt(t1), strokeWidth = 1.2.dp.toPx())
+                        }
+                    }
+                }
+            }
+
             // Floating HUD pill bottom-left
             Box(
                 modifier = Modifier
@@ -319,13 +421,14 @@ fun ZoomableCompareCanvas(
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 val txt = when {
+                    focusPickMode -> "TIPPE INS BILD FÜR FOKUSPUNKT"
                     holdingOriginal -> "ORIGINAL (gedrückt halten)"
                     isRendering -> "● Rendert Vorschau…  ·  $hudText"
                     else -> hudText
                 }
                 Text(
                     text = txt,
-                    color = if (holdingOriginal || isRendering) palette.accent else palette.textPrimary,
+                    color = if (focusPickMode || holdingOriginal || isRendering) palette.accent else palette.textPrimary,
                     fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace
                 )

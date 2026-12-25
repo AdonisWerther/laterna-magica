@@ -54,6 +54,13 @@ data class ScannerPresetDto(
     val rawJson: JSONObject
 )
 
+data class RawPresetDto(
+    val id: String,
+    val label: String,
+    val description: String,
+    val paramsJson: JSONObject
+)
+
 data class StarterLookDto(
     val id: String,
     val label: String,
@@ -79,6 +86,10 @@ data class StudioCatalog(
     val prints: List<ProfileSummaryDto> = emptyList(),
     val formats: List<FilmFormatDto> = emptyList(),
     val scannerPresets: List<ScannerPresetDto> = emptyList(),
+    val bokehPresets: List<RawPresetDto> = emptyList(),
+    val caPresets: List<RawPresetDto> = emptyList(),
+    val lightLeakPresets: List<RawPresetDto> = emptyList(),
+    val scratchPresets: List<RawPresetDto> = emptyList(),
     val starterLooks: List<StarterLookDto> = emptyList(),
     val presets: List<PresetSummaryDto> = emptyList(),
     val luts: List<LutEntryDto> = emptyList(),
@@ -96,6 +107,10 @@ object CatalogParser {
         val prints = parseProfiles(d.optJSONArray("prints"))
         val formats = parseFormats(d.optJSONArray("formats"))
         val scanners = parseScannerPresets(d.optJSONArray("scanner_presets"))
+        val bokehs = parseRawPresets(d.optJSONArray("bokeh_presets"))
+        val cas = parseRawPresets(d.optJSONArray("ca_presets"))
+        val leaks = parseRawPresets(d.optJSONArray("light_leak_presets"))
+        val scratches = parseRawPresets(d.optJSONArray("scratch_presets"))
         val starters = parseStarterLooks(d.optJSONArray("starter_looks"))
         val presets = parsePresets(d.optJSONArray("presets"))
         val luts = parseLuts(d.optJSONArray("luts"))
@@ -108,6 +123,10 @@ object CatalogParser {
             prints = prints,
             formats = formats,
             scannerPresets = scanners,
+            bokehPresets = bokehs,
+            caPresets = cas,
+            lightLeakPresets = leaks,
+            scratchPresets = scratches,
             starterLooks = starters,
             presets = presets,
             luts = luts,
@@ -163,6 +182,19 @@ object CatalogParser {
                 label = o.getString("label"),
                 description = o.optString("description", ""),
                 rawJson = o
+            )
+        }
+    }
+
+    private fun parseRawPresets(arr: JSONArray?): List<RawPresetDto> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            RawPresetDto(
+                id = o.getString("id"),
+                label = o.getString("label"),
+                description = o.optString("description", ""),
+                paramsJson = o.optJSONObject("params") ?: JSONObject()
             )
         }
     }
@@ -256,6 +288,17 @@ class RecipeEditor(jsonString: String) {
 
     fun setInt(value: Int, vararg path: String) {
         obj(*path.dropLast(1).toTypedArray()).put(path.last(), value)
+    }
+
+    fun getLong(vararg path: String, default: Long = 0L): Long =
+        obj(*path.dropLast(1).toTypedArray()).optLong(path.last(), default)
+
+    fun setLong(value: Long, vararg path: String) {
+        obj(*path.dropLast(1).toTypedArray()).put(path.last(), value)
+    }
+
+    fun setObject(value: JSONObject, vararg path: String) {
+        obj(*path.dropLast(1).toTypedArray()).put(path.last(), JSONObject(value.toString()))
     }
 
     fun getArrayFloat(index: Int, vararg path: String, default: Float = 0f): Float {

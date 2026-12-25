@@ -9,6 +9,7 @@ import de.spektrafilm.studio.NativeBridge
 import de.spektrafilm.studio.data.AssetSync
 import de.spektrafilm.studio.data.CatalogParser
 import de.spektrafilm.studio.data.MediaExporter
+import de.spektrafilm.studio.data.RawPresetDto
 import de.spektrafilm.studio.data.RecipeEditor
 import de.spektrafilm.studio.data.ScannerPresetDto
 import de.spektrafilm.studio.data.StarterLookDto
@@ -33,6 +34,7 @@ enum class AndroidStudioTab(val label: String) {
     Grain("Korn"),
     Darkroom("Labor"),
     Scanner("Scan"),
+    Defects("Defekte"),
     Lut("LUT"),
     Setup("Setup")
 }
@@ -45,6 +47,9 @@ data class StudioUiState(
     val activeTab: AndroidStudioTab = AndroidStudioTab.Film,
     val filmCategoryFilter: String = "Alle",
     val palette: DarkroomPalette = StudioPalettes.DarkroomWarm,
+    val focusPickMode: Boolean = false,
+    val showFocusOverlay: Boolean = true,
+    val depthMapName: String? = null,
     val imageName: String? = null,
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
@@ -107,6 +112,106 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
+    }
+
+    fun toggleFocusPickMode() {
+        _state.update { it.copy(focusPickMode = !it.focusPickMode) }
+    }
+
+    fun setShowFocusOverlay(show: Boolean) {
+        _state.update { it.copy(showFocusOverlay = show) }
+    }
+
+    fun pickFocusPoint(u: Float, v: Float) {
+        val nu = u.coerceIn(0f, 1f)
+        val nv = v.coerceIn(0f, 1f)
+        val ed = RecipeEditor(_state.value.recipeJson)
+        val isExternal = ed.getString("vintage_bokeh", "depth_source", default = "radial_zone") == "external_map"
+        val invert = ed.getBool("vintage_bokeh", "invert_depth", default = false)
+        val sampled = if (isExternal) NativeBridge.nativeSampleDepthMap(nu, nv) else -1f
+
+        editRecipe { r ->
+            r.setFloat(nu, "vintage_bokeh", "focus_x")
+            r.setFloat(nv, "vintage_bokeh", "focus_y")
+            if (isExternal && sampled >= 0f) {
+                r.setFloat(if (invert) 1f - sampled else sampled, "vintage_bokeh", "focus_depth")
+            }
+        }
+        _state.update { it.copy(focusPickMode = false, statusMessage = "Fokuspunkt gesetzt (%.2f, %.2f)".format(nu, nv)) }
+    }
+
+    fun applyBokehPreset(preset: RawPresetDto) {
+        editRecipe { ed ->
+            val prevFx = ed.getFloat("vintage_bokeh", "focus_x", default = 0.5f)
+            val prevFy = ed.getFloat("vintage_bokeh", "focus_y", default = 0.5f)
+            val prevSrc = ed.getString("vintage_bokeh", "depth_source", default = "radial_zone")
+            val prevDepth = ed.getFloat("vintage_bokeh", "focus_depth", default = 0.35f)
+            val prevInv = ed.getBool("vintage_bokeh", "invert_depth", default = false)
+            ed.setObject(preset.paramsJson, "vintage_bokeh")
+            ed.setFloat(prevFx, "vintage_bokeh", "focus_x")
+            ed.setFloat(prevFy, "vintage_bokeh", "focus_y")
+            ed.setString(prevSrc, "vintage_bokeh", "depth_source")
+            ed.setFloat(prevDepth, "vintage_bokeh", "focus_depth")
+            ed.setBool(prevInv, "vintage_bokeh", "invert_depth")
+        }
+    }
+
+    fun applyCaPreset(preset: RawPresetDto) {
+        editRecipe { ed -> ed.setObject(preset.paramsJson, "chromatic_aberration") }
+    }
+
+    fun applyLightLeakPreset(preset: RawPresetDto) {
+        editRecipe { ed -> ed.setObject(preset.paramsJson, "analog_defects", "light_leaks") }
+    }
+
+    fun applyScratchPreset(preset: RawPresetDto) {
+        editRecipe { ed -> ed.setObject(preset.paramsJson, "analog_defects", "scratches") }
+    }
+
+    fun randomizeLightLeakSeed() {
+        editRecipe { ed ->
+            val cur = ed.getLong("analog_defects", "light_leaks", "seed", default = 4207L)
+            val next = (cur * 6364136223846793005L + 1442695040888963407L) and 0x7FFF_FFFF_FFFF_FFFFL
+            ed.setLong(next, "analog_defects", "light_leaks", "seed")
+        }
+    }
+
+    fun randomizeScratchSeed() {
+        editRecipe { ed ->
+            val cur = ed.getLong("analog_defects", "scratches", "seed", default = 9183L)
+            val next = (cur * 6364136223846793005L + 1442695040888963407L) and 0x7FFF_FFFF_FFFF_FFFFL
+            ed.setLong(next, "analog_defects", "scratches", "seed")
+        }
+    }
+
+    fun loadDepthMapUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val ctx = getApplication<Application>()
+                val cached = MediaExporter.copyUriToCache(ctx, uri, "depth_in", "depth.png")
+                val resp = JSONObject(NativeBridge.nativeLoadDepthMap(cached.absolutePath))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Tiefenkarte fehlgeschlagen"))
+                cached.name
+            }.onSuccess { name ->
+                _state.update { it.copy(depthMapName = name, statusMessage = "Tiefenkarte geladen: $name") }
+                editRecipe { ed ->
+                    ed.setBool(true, "vintage_bokeh", "active")
+                    ed.setString("external_map", "vintage_bokeh", "depth_source")
+                }
+            }.onFailure { err ->
+                _state.update { it.copy(errorMessage = "Tiefenkarte konnte nicht geladen werden: ${err.message}") }
+            }
+        }
+    }
+
+    fun clearDepthMap() {
+        viewModelScope.launch(Dispatchers.IO) {
+            NativeBridge.nativeClearDepthMap()
+            _state.update { it.copy(depthMapName = null, statusMessage = "Tiefenkarte entfernt") }
+            editRecipe { ed ->
+                ed.setString("radial_zone", "vintage_bokeh", "depth_source")
+            }
+        }
     }
 
     fun editRecipe(mutator: (RecipeEditor) -> Unit) {
@@ -217,10 +322,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         imageWidth = dims.first,
                         imageHeight = dims.second,
                         originalBitmap = origBmp,
+                        depthMapName = null,
+                        focusPickMode = false,
                         statusMessage = "Geladen: $name (${dims.first}×${dims.second} px)"
                     )
                 }
-                schedulePreviewRender(immediate = true)
+                val edCur = RecipeEditor(_state.value.recipeJson)
+                if (edCur.getString("vintage_bokeh", "depth_source", default = "radial_zone") == "external_map") {
+                    editRecipe { it.setString("radial_zone", "vintage_bokeh", "depth_source") }
+                } else {
+                    schedulePreviewRender(immediate = true)
+                }
             }.onFailure { err ->
                 _state.update {
                     it.copy(

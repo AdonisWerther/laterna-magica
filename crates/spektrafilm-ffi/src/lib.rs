@@ -10,22 +10,24 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jbyteArray, jint, jstring};
+use jni::sys::{jbyteArray, jfloat, jint, jstring};
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    ExportBackend, LoadedImage, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
-    encode_linear_rec2020_to_space, film_format_presets, import_profile_json,
-    import_spektrafilm_archive, load_image, read_overlay_manifest, render_image_tiled,
-    reset_overlay, rollback_overlay, save_image, scanner_presets, starter_looks,
+    DepthMapBuf, ExportBackend, LoadedImage, StudioEngine, StudioRecipe, UserStore,
+    WorkingColorSpace, bokeh_presets, ca_presets, encode_linear_rec2020_to_space,
+    film_format_presets, import_profile_json, import_spektrafilm_archive, light_leak_presets,
+    load_image, read_overlay_manifest, render_image_tiled_with_depth, reset_overlay,
+    rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
 };
 
 struct BridgeSession {
     engine: Arc<StudioEngine>,
     store: UserStore,
     loaded: Option<Arc<LoadedImage>>,
+    depth_map: Option<Arc<DepthMapBuf>>,
     preview_source: Option<ImageBuf>,
     preview_source_max_dim: u32,
 }
@@ -65,6 +67,10 @@ fn build_catalog_payload(engine: &StudioEngine, store: &UserStore) -> Result<ser
         "prints": prints,
         "formats": film_format_presets(),
         "scanner_presets": scanner_presets(),
+        "bokeh_presets": bokeh_presets(),
+        "ca_presets": ca_presets(),
+        "light_leak_presets": light_leak_presets(),
+        "scratch_presets": scratch_presets(),
         "starter_looks": starter_looks(),
         "presets": presets,
         "luts": luts,
@@ -82,6 +88,7 @@ pub fn init_session(data_dir: &Path, user_dir: &Path) -> Result<serde_json::Valu
         engine,
         store,
         loaded: None,
+        depth_map: None,
         preview_source: None,
         preview_source_max_dim: 0,
     });
@@ -116,9 +123,42 @@ pub fn load_image_into_session(
     let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
     let sess = guard.as_mut().ok_or_else(|| anyhow!("Spektrafilm engine not initialized"))?;
     sess.loaded = Some(Arc::new(loaded));
+    sess.depth_map = None; // Always clear stale per-photo depth map when opening a new image
     sess.preview_source = Some(preview_src);
     sess.preview_source_max_dim = max_preview_dim;
     Ok(meta)
+}
+
+pub fn load_depth_map_into_session(path: &Path) -> Result<serde_json::Value> {
+    let dm = DepthMapBuf::from_image_file(path)?;
+    let meta = serde_json::json!({
+        "width": dm.width,
+        "height": dm.height,
+    });
+    let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+    let sess = guard.as_mut().ok_or_else(|| anyhow!("Spektrafilm engine not initialized"))?;
+    sess.depth_map = Some(Arc::new(dm));
+    Ok(meta)
+}
+
+pub fn clear_depth_map_in_session() -> Result<serde_json::Value> {
+    let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+    let sess = guard.as_mut().ok_or_else(|| anyhow!("Spektrafilm engine not initialized"))?;
+    sess.depth_map = None;
+    Ok(serde_json::json!({ "cleared": true }))
+}
+
+pub fn sample_depth_map_in_session(u: f32, v: f32) -> f32 {
+    let Ok(guard) = SESSION.lock() else {
+        return -1.0;
+    };
+    let Some(sess) = guard.as_ref() else {
+        return -1.0;
+    };
+    match sess.depth_map.as_ref() {
+        Some(dm) => dm.sample_bilinear(u, v),
+        None => -1.0,
+    }
 }
 
 /// Encode `[width_u32_le, height_u32_le, elapsed_ms_u32_le, RGBA8888...]` for fast zero-file Android Bitmap upload.
@@ -149,7 +189,7 @@ pub fn get_original_preview_packet() -> Result<Vec<u8>> {
 
 pub fn render_preview_packet(recipe_json: &str, max_preview_dim: u32) -> Result<Vec<u8>> {
     let recipe = StudioRecipe::from_json_str(recipe_json)?;
-    let (engine, store, preview_img) = {
+    let (engine, store, preview_img, depth_map) = {
         let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
         let sess = guard.as_mut().ok_or_else(|| anyhow!("not initialized"))?;
         if sess.preview_source.is_none() || (max_preview_dim > 0 && sess.preview_source_max_dim != max_preview_dim) {
@@ -169,29 +209,32 @@ pub fn render_preview_packet(recipe_json: &str, max_preview_dim: u32) -> Result<
             sess.engine.clone(),
             sess.store.clone(),
             sess.preview_source.clone().unwrap(),
+            sess.depth_map.clone(),
         )
     };
 
-    let res = engine.render_image(
+    let res = engine.render_image_with_context(
         &preview_img,
         &recipe,
         &store,
         None,
         Some(ExportBackend::GpuF32),
+        None,
+        depth_map.as_deref(),
     )?;
     Ok(pack_rgba_packet(&res.linear_rec2020, res.elapsed_ms as u32))
 }
 
 pub fn export_full_res(recipe_json: &str, output_path: &Path, tile_size: u32) -> Result<serde_json::Value> {
     let recipe = StudioRecipe::from_json_str(recipe_json)?;
-    let (engine, store, loaded) = {
+    let (engine, store, loaded, depth_map) = {
         let guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
         let sess = guard.as_ref().ok_or_else(|| anyhow!("not initialized"))?;
         let loaded = sess
             .loaded
             .clone()
             .ok_or_else(|| anyhow!("no image loaded"))?;
-        (sess.engine.clone(), sess.store.clone(), loaded)
+        (sess.engine.clone(), sess.store.clone(), loaded, sess.depth_map.clone())
     };
 
     EXPORT_CANCEL.store(false, Ordering::Relaxed);
@@ -205,7 +248,7 @@ pub fn export_full_res(recipe_json: &str, output_path: &Path, tile_size: u32) ->
     // Tiled full-resolution render keeps Android peak GPU/CPU memory safe while guaranteeing
     // 100% original pixel dimensions!
     let effective_tile = if tile_size == 0 { 1536 } else { tile_size };
-    let rendered = render_image_tiled(
+    let rendered = render_image_tiled_with_depth(
         &engine,
         &loaded.linear_rec2020,
         &recipe,
@@ -213,6 +256,7 @@ pub fn export_full_res(recipe_json: &str, output_path: &Path, tile_size: u32) ->
         effective_tile,
         64,
         None,
+        depth_map.as_deref(),
         Some(&EXPORT_CANCEL),
         Some(&on_progress),
     )?;
@@ -616,12 +660,55 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeResetSpektr
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeLoadDepthMap(
+    mut env: JNIEnv,
+    _cls: JClass,
+    path: JString,
+) -> jstring {
+    let res = (|| -> Result<String> {
+        let p = PathBuf::from(jstr(&mut env, path)?);
+        let meta = load_depth_map_into_session(&p)?;
+        Ok(ok_json(&meta))
+    })();
+    match res {
+        Ok(s) => to_jstring(&mut env, &s),
+        Err(e) => to_jstring(&mut env, &err_json(e)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeClearDepthMap(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let s = match clear_depth_map_in_session() {
+        Ok(v) => ok_json(&v),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&mut env, &s)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeSampleDepthMap(
+    _env: JNIEnv,
+    _cls: JClass,
+    u: jfloat,
+    v: jfloat,
+) -> jfloat {
+    sample_depth_map_in_session(u, v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 
     #[test]
     fn test_ffi_session_init_preview_and_full_res_export() {
+        let _guard = TEST_LOCK.lock().unwrap();
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -667,6 +754,77 @@ mod tests {
         assert_eq!(exp["width"], 48);
         assert_eq!(exp["height"], 32);
         assert!(out_jpg.is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ffi_v03_depth_map_and_analog_defects_full_res_export() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let data_dir = repo_root.join("data");
+        let tmp = std::env::temp_dir().join(format!("sf_ffi_v03_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let src_png = tmp.join("photo.png");
+        let mut rgb = image::RgbImage::new(64, 48);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            *px = image::Rgb([(x * 3) as u8, (y * 4) as u8, 120]);
+        }
+        rgb.save(&src_png).unwrap();
+
+        // Synthetic grayscale depth map: left dark (0.2), right bright (0.9)
+        let depth_png = tmp.join("depth.png");
+        let mut depth_img = image::GrayImage::new(32, 24);
+        for (x, _y, px) in depth_img.enumerate_pixels_mut() {
+            *px = image::Luma([if x < 16 { 51u8 } else { 230u8 }]);
+        }
+        depth_img.save(&depth_png).unwrap();
+
+        let cat = init_session(&data_dir, &tmp.join("user")).expect("init");
+        assert_eq!(cat["bokeh_presets"].as_array().unwrap().len(), 5);
+        assert_eq!(cat["ca_presets"].as_array().unwrap().len(), 5);
+        assert_eq!(cat["light_leak_presets"].as_array().unwrap().len(), 6);
+        assert_eq!(cat["scratch_presets"].as_array().unwrap().len(), 5);
+
+        load_image_into_session(&src_png, 48, WorkingColorSpace::AdobeRgb).expect("load photo");
+        let dm_meta = load_depth_map_into_session(&depth_png).expect("load depth map");
+        assert_eq!(dm_meta["width"], 32);
+
+        let left_z = sample_depth_map_in_session(0.2, 0.5);
+        let right_z = sample_depth_map_in_session(0.8, 0.5);
+        assert!(left_z >= 0.15 && left_z <= 0.25, "left_z={left_z}");
+        assert!(right_z >= 0.85 && right_z <= 0.95, "right_z={right_z}");
+
+        let mut recipe = StudioRecipe::default();
+        recipe.runtime.film_render.grain.active = false;
+        recipe.runtime.film_render.halation.active = false;
+        recipe.vintage_bokeh.active = true;
+        recipe.vintage_bokeh.depth_source = spektrafilm_studio::DepthSource::ExternalMap;
+        recipe.vintage_bokeh.focus_depth = left_z;
+        recipe.chromatic_aberration.active = true;
+        recipe.analog_defects.light_leaks.active = true;
+        recipe.analog_defects.scratches.active = true;
+        let rjson = recipe.to_json_pretty().unwrap();
+
+        let packet = render_preview_packet(&rjson, 48).expect("v03 preview");
+        assert!(packet.len() > 12);
+
+        let out_jpg = tmp.join("v03_full.jpg");
+        let exp = export_full_res(&rjson, &out_jpg, 32).expect("v03 tiled full export");
+        assert_eq!(exp["width"], 64);
+        assert_eq!(exp["height"], 48);
+        assert!(out_jpg.is_file());
+
+        // Loading a new photo MUST clear the stale depth map automatically
+        load_image_into_session(&src_png, 48, WorkingColorSpace::AdobeRgb).expect("reload photo");
+        assert!(sample_depth_map_in_session(0.5, 0.5) < 0.0);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
