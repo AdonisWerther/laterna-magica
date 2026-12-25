@@ -69,6 +69,7 @@ pub struct StudioAppState {
     pub compare_mode: CompareMode,
     pub split_ratio: f32,
     pub zoom: f32,
+    pub last_fit_scale: f32,
     pub pan: [f32; 2],
     pub show_export_dialog: bool,
     pub show_batch_dialog: bool,
@@ -108,6 +109,7 @@ impl StudioAppState {
             compare_mode: CompareMode::Off,
             split_ratio: 0.5,
             zoom: 1.0,
+            last_fit_scale: 1.0,
             pan: [0.0, 0.0],
             show_export_dialog: false,
             show_batch_dialog: false,
@@ -187,6 +189,12 @@ impl StudioAppState {
 
     pub fn reset_view(&mut self) {
         self.zoom = 1.0;
+        self.pan = [0.0, 0.0];
+    }
+
+    /// Set zoom factor to true 1:1 actual pixels based on the canvas's most recent `fit_scale`.
+    pub fn zoom_to_actual_pixels(&mut self) {
+        self.zoom = (1.0 / self.last_fit_scale.max(0.05)).clamp(0.2, 8.0);
         self.pan = [0.0, 0.0];
     }
 }

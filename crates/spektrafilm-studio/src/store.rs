@@ -158,15 +158,23 @@ impl UserStore {
         Ok(entries)
     }
 
+    /// Returns true if `id` is a safe single-segment identifier without path separators or `..`.
+    pub fn is_plain_id(id: &str) -> bool {
+        let trimmed = id.trim();
+        !trimmed.is_empty()
+            && !trimmed.contains('/')
+            && !trimmed.contains('\\')
+            && !trimmed.contains("..")
+            && !trimmed.contains(':')
+    }
+
     /// Resolve a `lut_id` (logical ID, filename, or direct file path) to an existing LUT file path.
     pub fn resolve_lut(&self, lut_id: &str) -> Result<PathBuf> {
         let trimmed = lut_id.trim();
         if trimmed.is_empty() {
             bail!("empty lut_id");
         }
-        // Reject path traversal when resolving logical IDs
-        let is_plain_id = !trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains("..");
-        if is_plain_id {
+        if Self::is_plain_id(trimmed) {
             let dir = self.luts_dir();
             for candidate in [
                 dir.join(trimmed),
@@ -203,6 +211,9 @@ impl UserStore {
 
     pub fn load_preset(&self, id: &str) -> Result<StudioRecipe> {
         let clean = id.trim().trim_end_matches(".sfrecipe.json");
+        if !Self::is_plain_id(clean) {
+            bail!("invalid preset id '{id}': path separators and '..' are not allowed");
+        }
         let path = self.presets_dir().join(format!("{clean}.sfrecipe.json"));
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("preset '{id}' not found at {}", path.display()))?;
@@ -211,6 +222,9 @@ impl UserStore {
 
     pub fn delete_preset(&self, id: &str) -> Result<()> {
         let clean = id.trim().trim_end_matches(".sfrecipe.json");
+        if !Self::is_plain_id(clean) {
+            bail!("invalid preset id '{id}': path separators and '..' are not allowed");
+        }
         let path = self.presets_dir().join(format!("{clean}.sfrecipe.json"));
         if path.is_file() {
             std::fs::remove_file(&path)?;

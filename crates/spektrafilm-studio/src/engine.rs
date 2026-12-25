@@ -11,10 +11,9 @@ use spektrafilm_gpu::ComputeBackend;
 use spektrafilm_gpu::cpu_backend::CpuBackend;
 use spektrafilm_lut::{Lut3D, LutColorSpace};
 use spektrafilm_math::colorspace::{
-    ADOBE_RGB_TO_XYZ_F64, REC2020_TO_XYZ_F64, SRGB_TO_XYZ_F64, VGAMUT_TO_XYZ_F64,
-    XYZ_TO_ADOBE_RGB_F64, XYZ_TO_REC2020_F64, XYZ_TO_SRGB_F64, XYZ_TO_VGAMUT_F64, adobe_rgb_decode,
-    adobe_rgb_encode, convert_rgb_linear, srgb_decode_f64, srgb_encode_f64, vlog_decode,
-    vlog_encode,
+    ADOBE_RGB_TO_XYZ_F64, REC2020_TO_XYZ_F64, SRGB_TO_XYZ_F64, XYZ_TO_ADOBE_RGB_F64,
+    XYZ_TO_REC2020_F64, XYZ_TO_SRGB_F64, XYZ_TO_VGAMUT_F64, adobe_rgb_decode, adobe_rgb_encode,
+    convert_rgb_linear, srgb_decode_f64, srgb_encode_f64, vlog_encode,
 };
 use spektrafilm_math::gaussian;
 use spektrafilm_math::image::ImageBuf;
@@ -145,7 +144,15 @@ impl StudioEngine {
         let start = Instant::now();
         let backend_choice = force_backend.unwrap_or(recipe.export.backend);
         let backend = self.select_backend(backend_choice);
-        let backend_name = backend.name().to_string();
+        let backend_name = if backend.name().contains("cpu") {
+            if cfg!(feature = "precision-f64") {
+                "cpu-f64".to_string()
+            } else {
+                "cpu-f32".to_string()
+            }
+        } else {
+            backend.name().to_string()
+        };
 
         let working = match max_dim {
             Some(m) if m > 0 => resize_max_dim(input_linear_rec2020, m),
@@ -282,6 +289,9 @@ impl StudioEngine {
         params.io.input_cctf_decoding = false;
         params.io.output_color_space = "ITU-R BT.2020".to_string();
         params.io.output_cctf_encoding = false;
+        // Upstream cam16ucs output gamut compression only supports sRGB output;
+        // explicitly disable it in wide-gamut BT.2020 interchange to avoid error spam.
+        params.io.output_gamut_compress.algorithm = "off".to_string();
         params.io.scan_film = recipe.scan_film;
         params.io.crop = false;
         params.io.upscale_factor = 1.0;
@@ -340,60 +350,92 @@ pub fn apply_preconditioning(img: &ImageBuf, pre: &PreConditioningParams) -> Ima
     work
 }
 
-/// Convert linear `ITU-R BT.2020` -> LUT encoded color space -> apply tetrahedral LUT -> back to linear `ITU-R BT.2020`.
+/// Convert linear `ITU-R BT.2020` -> LUT encoded input space -> apply tetrahedral LUT -> decode output back to linear `ITU-R BT.2020`.
+///
+/// For `LutColorSpace::VLog` (Panasonic V-Log `.cube` / `.vlt`), LUTs are camera-log-to-display-RGB look transforms:
+/// input is encoded via V-Gamut + V-Log OETF, and output is decoded from display sRGB/Rec.709 into linear Rec.2020.
+/// Strength blending is always performed in linear `ITU-R BT.2020` so partial strengths work cleanly across log/display LUTs.
 pub fn apply_lut_to_linear_rec2020(
     img: &ImageBuf,
     lut: &Lut3D,
     space: LutColorSpace,
     strength: f32,
 ) -> ImageBuf {
-    let s = strength.clamp(0.0, 1.0);
+    let s = strength.clamp(0.0, 1.0) as f64;
     if s <= 0.0 {
         return img.clone();
     }
 
-    let (xyz_to_lut, lut_to_xyz, enc_fn, dec_fn): (
-        &[[f64; 3]; 3],
+    let (xyz_to_in, in_enc_fn, out_to_xyz, out_dec_fn): (
         &[[f64; 3]; 3],
         fn(f64) -> f64,
+        &[[f64; 3]; 3],
         fn(f64) -> f64,
     ) = match space {
-        LutColorSpace::Srgb => (&XYZ_TO_SRGB_F64, &SRGB_TO_XYZ_F64, srgb_encode_f64, srgb_decode_f64),
+        LutColorSpace::Srgb => (
+            &XYZ_TO_SRGB_F64,
+            srgb_encode_f64,
+            &SRGB_TO_XYZ_F64,
+            srgb_decode_f64,
+        ),
         LutColorSpace::AdobeRgb => (
             &XYZ_TO_ADOBE_RGB_F64,
-            &ADOBE_RGB_TO_XYZ_F64,
             adobe_rgb_encode,
+            &ADOBE_RGB_TO_XYZ_F64,
             adobe_rgb_decode,
         ),
-        LutColorSpace::VLog => (&XYZ_TO_VGAMUT_F64, &VGAMUT_TO_XYZ_F64, vlog_encode, vlog_decode),
+        LutColorSpace::VLog => (
+            &XYZ_TO_VGAMUT_F64,
+            vlog_encode,
+            &SRGB_TO_XYZ_F64,
+            srgb_decode_f64,
+        ),
     };
 
     let mut out = img.clone();
     out.par_pixels_mut().for_each(|px| {
         let lin_2020 = [to_f64(px[0]), to_f64(px[1]), to_f64(px[2])];
-        let lin_lut = convert_rgb_linear(lin_2020, &REC2020_TO_XYZ_F64, xyz_to_lut);
+        let lin_in = convert_rgb_linear(lin_2020, &REC2020_TO_XYZ_F64, xyz_to_in);
         let enc = [
-            enc_fn(lin_lut[0]) as f32,
-            enc_fn(lin_lut[1]) as f32,
-            enc_fn(lin_lut[2]) as f32,
+            in_enc_fn(lin_in[0]) as f32,
+            in_enc_fn(lin_in[1]) as f32,
+            in_enc_fn(lin_in[2]) as f32,
         ];
         let mapped_enc = lut.sample_tetrahedral(enc);
-        let blended_enc = [
-            enc[0] * (1.0 - s) + mapped_enc[0] * s,
-            enc[1] * (1.0 - s) + mapped_enc[1] * s,
-            enc[2] * (1.0 - s) + mapped_enc[2] * s,
+        let mapped_lin_out = [
+            out_dec_fn(mapped_enc[0] as f64),
+            out_dec_fn(mapped_enc[1] as f64),
+            out_dec_fn(mapped_enc[2] as f64),
         ];
-        let mapped_lin = [
-            dec_fn(blended_enc[0] as f64),
-            dec_fn(blended_enc[1] as f64),
-            dec_fn(blended_enc[2] as f64),
-        ];
-        let back_2020 = convert_rgb_linear(mapped_lin, lut_to_xyz, &XYZ_TO_REC2020_F64);
-        px[0] = from_f64(back_2020[0].max(0.0));
-        px[1] = from_f64(back_2020[1].max(0.0));
-        px[2] = from_f64(back_2020[2].max(0.0));
+        let mapped_2020 = convert_rgb_linear(mapped_lin_out, out_to_xyz, &XYZ_TO_REC2020_F64);
+        for c in 0..3 {
+            let blended = lin_2020[c] * (1.0 - s) + mapped_2020[c].max(0.0) * s;
+            px[c] = from_f64(blended.max(0.0));
+        }
     });
     out
+}
+
+/// Infer `ExportFormat` from an output file extension if recognized (keeps `Png16` when `.png` and fallback is `Png16`).
+pub fn infer_export_format(path: &Path, fallback: crate::recipe::ExportFormat) -> crate::recipe::ExportFormat {
+    use crate::recipe::ExportFormat;
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => ExportFormat::Jpeg,
+        Some("png") => {
+            if fallback == ExportFormat::Png16 {
+                ExportFormat::Png16
+            } else {
+                ExportFormat::Png8
+            }
+        }
+        Some("tif" | "tiff") => ExportFormat::Tiff16,
+        _ => fallback,
+    }
 }
 
 /// Bilinear downscale keeping aspect ratio so `max(w, h) <= max_dim`. Never upscales.

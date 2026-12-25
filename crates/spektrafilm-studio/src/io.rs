@@ -8,8 +8,9 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ColorType, DynamicImage, ExtendedColorType, ImageEncoder};
 use img_parts::ImageICC;
-use img_parts::jpeg::Jpeg;
+use img_parts::jpeg::{Jpeg, JpegSegment, markers};
 use img_parts::png::Png;
+use rawler::Orientation as RawOrientation;
 use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ use spektrafilm_math::colorspace::{
 };
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f64, to_f64};
+use tiff::decoder::Decoder as TiffDecoder;
 use tiff::encoder::TiffEncoder;
 use tiff::encoder::colortype::RGB16;
 use tiff::tags::Tag as TiffTag;
@@ -34,6 +36,8 @@ pub struct SourceMetadata {
     pub detected_icc: Option<WorkingColorSpace>,
     pub camera_make: Option<String>,
     pub camera_model: Option<String>,
+    #[serde(skip)]
+    pub raw_exif_app1: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +90,7 @@ pub fn load_image(path: &Path, fallback_space: WorkingColorSpace) -> Result<Load
         .unwrap_or_else(|| "unknown".to_string());
 
     let detected_icc = detect_icc_from_bytes(&raw_bytes, &ext);
+    let raw_exif_app1 = extract_jpeg_exif_app1(&raw_bytes, &ext);
     let (orientation, camera_make, camera_model) = parse_exif_info(&raw_bytes);
 
     let dyn_img = image::load_from_memory(&raw_bytes)
@@ -103,6 +108,7 @@ pub fn load_image(path: &Path, fallback_space: WorkingColorSpace) -> Result<Load
             detected_icc,
             camera_make,
             camera_model,
+            raw_exif_app1,
         },
         linear_rec2020,
         is_raw: false,
@@ -112,6 +118,7 @@ pub fn load_image(path: &Path, fallback_space: WorkingColorSpace) -> Result<Load
 fn load_raw_image(path: &Path) -> Result<LoadedImage> {
     let raw = rawler::decode_file(path)
         .map_err(|e| anyhow!("RAW decode failed for {}: {e:?}", path.display()))?;
+    let raw_orient = raw.orientation;
     let camera_make = if raw.clean_make.is_empty() {
         None
     } else {
@@ -147,6 +154,10 @@ fn load_raw_image(path: &Path) -> Result<LoadedImage> {
             dst[2] = from_f64(out[2].max(0.0));
         });
 
+    let rec2020 = apply_raw_orientation(rec2020, raw_orient);
+    let out_w = rec2020.width;
+    let out_h = rec2020.height;
+
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -155,16 +166,88 @@ fn load_raw_image(path: &Path) -> Result<LoadedImage> {
 
     Ok(LoadedImage {
         metadata: SourceMetadata {
-            original_width: w,
-            original_height: h,
+            original_width: out_w,
+            original_height: out_h,
             format: ext,
             detected_icc: None,
             camera_make,
             camera_model,
+            raw_exif_app1: None,
         },
         linear_rec2020: rec2020,
         is_raw: true,
     })
+}
+
+/// Apply camera EXIF orientation from `rawler::Orientation` onto a decoded `ImageBuf`.
+pub fn apply_raw_orientation(img: ImageBuf, orient: RawOrientation) -> ImageBuf {
+    let (w, h) = (img.width, img.height);
+    match orient {
+        RawOrientation::Normal | RawOrientation::Unknown => img,
+        RawOrientation::HorizontalFlip => {
+            let mut out = ImageBuf::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    out.set(w - 1 - x, y, img.get(x, y));
+                }
+            }
+            out
+        }
+        RawOrientation::Rotate180 => {
+            let mut out = ImageBuf::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    out.set(w - 1 - x, h - 1 - y, img.get(x, y));
+                }
+            }
+            out
+        }
+        RawOrientation::VerticalFlip => {
+            let mut out = ImageBuf::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    out.set(x, h - 1 - y, img.get(x, y));
+                }
+            }
+            out
+        }
+        RawOrientation::Transpose => {
+            let mut out = ImageBuf::new(h, w);
+            for y in 0..h {
+                for x in 0..w {
+                    out.set(y, x, img.get(x, y));
+                }
+            }
+            out
+        }
+        RawOrientation::Rotate90 => {
+            let mut out = ImageBuf::new(h, w);
+            for y in 0..h {
+                for x in 0..w {
+                    out.set(h - 1 - y, x, img.get(x, y));
+                }
+            }
+            out
+        }
+        RawOrientation::Transverse => {
+            let mut out = ImageBuf::new(h, w);
+            for y in 0..h {
+                for x in 0..w {
+                    out.set(h - 1 - y, w - 1 - x, img.get(x, y));
+                }
+            }
+            out
+        }
+        RawOrientation::Rotate270 => {
+            let mut out = ImageBuf::new(h, w);
+            for y in 0..h {
+                for x in 0..w {
+                    out.set(y, w - 1 - x, img.get(x, y));
+                }
+            }
+            out
+        }
+    }
 }
 
 fn intermediate_to_linear_rgb(intermediate: Intermediate) -> (u32, u32, Vec<f32>) {
@@ -202,29 +285,110 @@ fn detect_icc_from_bytes(bytes: &[u8], ext: &str) -> Option<WorkingColorSpace> {
         "png" => Png::from_bytes(bytes.to_vec().into())
             .ok()
             .and_then(|p| p.icc_profile().map(|b| b.to_vec())),
+        "tif" | "tiff" => extract_tiff_icc(bytes),
         _ => None,
     };
     let icc = icc_bytes?;
     classify_icc_profile(&icc)
 }
 
-fn classify_icc_profile(icc: &[u8]) -> Option<WorkingColorSpace> {
-    // Search ASCII/UTF-16BE profile description and header bytes for known identifiers
-    // (covers official Adobe RGB, Elle Stone ClayRGB, and saucecontrol AdobeCompat-v4 `A98C`/`ADBE`).
+fn extract_tiff_icc(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut dec = TiffDecoder::new(Cursor::new(bytes)).ok()?;
+    let val = dec.get_tag(TiffTag::Unknown(34675)).ok()?;
+    match val {
+        tiff::decoder::ifd::Value::List(list) => {
+            let mut out = Vec::with_capacity(list.len());
+            for item in list {
+                if let tiff::decoder::ifd::Value::Byte(b) = item {
+                    out.push(b);
+                }
+            }
+            if out.is_empty() { None } else { Some(out) }
+        }
+        tiff::decoder::ifd::Value::Byte(b) => Some(vec![b]),
+        _ => None,
+    }
+}
+
+fn extract_jpeg_exif_app1(bytes: &[u8], ext: &str) -> Option<Vec<u8>> {
+    if ext != "jpg" && ext != "jpeg" {
+        return None;
+    }
+    let jpeg = Jpeg::from_bytes(bytes.to_vec().into()).ok()?;
+    for seg in jpeg.segments() {
+        if seg.marker() == markers::APP1 && seg.contents().starts_with(b"Exif\0\0") {
+            return Some(seg.contents().to_vec());
+        }
+    }
+    None
+}
+
+/// Patch EXIF Orientation tag (0x0112) to 1 (upright) in-place so rotated portrait JPEGs
+/// keep camera/date EXIF metadata without double-rotating in viewers.
+fn sanitize_exif_orientation_to_1(app1: &[u8]) -> Vec<u8> {
+    let mut out = app1.to_vec();
+    if out.len() < 14 || !out.starts_with(b"Exif\0\0") {
+        return out;
+    }
+    let tiff = &mut out[6..];
+    let little = match &tiff[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        _ => return out,
+    };
+    let read_u16 = |b: &[u8]| -> u16 {
+        if little {
+            u16::from_le_bytes([b[0], b[1]])
+        } else {
+            u16::from_be_bytes([b[0], b[1]])
+        }
+    };
+    let read_u32 = |b: &[u8]| -> u32 {
+        if little {
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        } else {
+            u32::from_be_bytes([b[0], b[1], b[2], b[3]])
+        }
+    };
+    let ifd0_off = read_u32(&tiff[4..8]) as usize;
+    if ifd0_off + 2 > tiff.len() {
+        return out;
+    }
+    let count = read_u16(&tiff[ifd0_off..ifd0_off + 2]) as usize;
+    for i in 0..count {
+        let entry_off = ifd0_off + 2 + i * 12;
+        if entry_off + 12 > tiff.len() {
+            break;
+        }
+        let tag = read_u16(&tiff[entry_off..entry_off + 2]);
+        let typ = read_u16(&tiff[entry_off + 2..entry_off + 4]);
+        let cnt = read_u32(&tiff[entry_off + 4..entry_off + 8]);
+        if tag == 0x0112 && typ == 3 && cnt == 1 {
+            let val_bytes = if little { 1u16.to_le_bytes() } else { 1u16.to_be_bytes() };
+            tiff[entry_off + 8..entry_off + 10].copy_from_slice(&val_bytes);
+            break;
+        }
+    }
+    out
+}
+
+/// Classify an ICC profile buffer as `sRGB` or `Adobe RGB (1998)`.
+/// Checks explicit sRGB identifiers first so Adobe-authored sRGB profiles (CMM = `ADBE`) are never misclassified.
+pub fn classify_icc_profile(icc: &[u8]) -> Option<WorkingColorSpace> {
     let ascii: String = icc
         .iter()
         .filter(|&&b| (0x20..=0x7e).contains(&b))
         .map(|&b| (b as char).to_ascii_lowercase())
         .collect();
-    if ascii.contains("adobe")
+    if ascii.contains("srgb") || ascii.contains("iec61966") {
+        Some(WorkingColorSpace::Srgb)
+    } else if ascii.contains("adobe rgb")
+        || ascii.contains("adobergb")
         || ascii.contains("clayrgb")
         || ascii.contains("a98c")
         || ascii.contains("a98 ")
-        || icc.get(4..8) == Some(b"ADBE")
     {
         Some(WorkingColorSpace::AdobeRgb)
-    } else if ascii.contains("srgb") || ascii.contains("iec61966") {
-        Some(WorkingColorSpace::Srgb)
     } else {
         None
     }
@@ -324,7 +488,7 @@ pub fn save_image(
     linear_rec2020: &ImageBuf,
     export: &ExportParams,
     data_dir: &Path,
-    _source_meta: Option<&SourceMetadata>,
+    source_meta: Option<&SourceMetadata>,
 ) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -351,6 +515,13 @@ pub fn save_image(
                 .context("JPEG encode failed")?;
             let mut jpeg = Jpeg::from_bytes(jpg_buf.into())
                 .map_err(|e| anyhow!("failed to parse encoded JPEG for ICC embedding: {e}"))?;
+            if let Some(exif_app1) = source_meta.and_then(|m| m.raw_exif_app1.as_deref()) {
+                let sanitized = sanitize_exif_orientation_to_1(exif_app1);
+                jpeg.segments_mut().insert(
+                    1,
+                    JpegSegment::new_with_contents(markers::APP1, sanitized.into()),
+                );
+            }
             jpeg.set_icc_profile(Some(icc_bytes.into()));
             let mut final_bytes = Vec::new();
             jpeg.encoder()
@@ -372,14 +543,15 @@ pub fn save_image(
             write_png_with_icc(path, png_buf, icc_bytes)?;
         }
         ExportFormat::Png16 => {
-            let rgb16_be = to_u16_be_rgb(&encoded);
+            // `image::codecs::png::PngEncoder` expects native-endian u16 bytes and handles big-endian PNG wire conversion internally.
+            let rgb16_ne = to_u16_ne_rgb(&encoded);
             let mut png_buf = Vec::new();
             let enc = PngEncoder::new_with_quality(
                 &mut png_buf,
                 CompressionType::Fast,
                 FilterType::Adaptive,
             );
-            enc.write_image(&rgb16_be, w, h, ColorType::Rgb16.into())
+            enc.write_image(&rgb16_ne, w, h, ColorType::Rgb16.into())
                 .context("PNG16 encode failed")?;
             write_png_with_icc(path, png_buf, icc_bytes)?;
         }
@@ -436,12 +608,12 @@ fn to_u16_rgb(encoded: &[[f64; 3]]) -> Vec<u16> {
     out
 }
 
-fn to_u16_be_rgb(encoded: &[[f64; 3]]) -> Vec<u8> {
+fn to_u16_ne_rgb(encoded: &[[f64; 3]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(encoded.len() * 6);
     for px in encoded {
         for c in 0..3 {
             let v = (px[c] * 65535.0).round().clamp(0.0, 65535.0) as u16;
-            out.extend_from_slice(&v.to_be_bytes());
+            out.extend_from_slice(&v.to_ne_bytes());
         }
     }
     out

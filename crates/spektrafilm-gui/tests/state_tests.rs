@@ -48,5 +48,10 @@ fn test_state_defaults_color_space_switch_and_preset_roundtrip() {
     state.load_preset_by_id(&id).expect("load preset");
     assert!((state.recipe.preconditioning.softening_sigma - 0.7).abs() < 1e-6);
 
+    // Regression (I6): 100% actual-pixel zoom must differ from Fit when fit_scale < 1.0
+    state.last_fit_scale = 0.5;
+    state.zoom_to_actual_pixels();
+    assert!((state.zoom - 2.0).abs() < 1e-5, "expected 2.0x zoom for 0.5 fit_scale, got {}", state.zoom);
+
     let _ = std::fs::remove_dir_all(&base);
 }

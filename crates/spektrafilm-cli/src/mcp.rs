@@ -152,7 +152,7 @@ fn tool_definitions() -> Value {
                     "max_dim": { "type": "integer", "default": 1024 },
                     "recipe": { "type": "object" },
                     "preset": { "type": "string" },
-                    "overwrite": { "type": "boolean", "default": true }
+                    "overwrite": { "type": "boolean", "default": false }
                 },
                 "required": ["input", "output"]
             }
@@ -209,7 +209,8 @@ fn tool_definitions() -> Value {
                     "preset": { "type": "string" },
                     "input_space": { "type": "string", "enum": ["vlog", "srgb", "adobe_rgb"], "default": "vlog" },
                     "size": { "type": "integer", "default": 33 },
-                    "output": { "type": "string" }
+                    "output": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": false }
                 },
                 "required": ["output"]
             }
@@ -245,7 +246,10 @@ fn dispatch_tool(
             let output = req_path(args, "output")?;
             enforce_allowed_existing(&input, allowed_dirs)?;
             enforce_allowed_output(&output, allowed_dirs)?;
-            let recipe = resolve_recipe_arg(args, store)?;
+            let mut recipe = resolve_recipe_arg(args, store)?;
+            validate_recipe_lut_access(&recipe, allowed_dirs)?;
+            recipe.export.format =
+                spektrafilm_studio::engine::infer_export_format(&output, recipe.export.format);
             let max_dim = args
                 .get("max_dim")
                 .and_then(|v| v.as_u64())
@@ -253,13 +257,7 @@ fn dispatch_tool(
             let overwrite = args
                 .get("overwrite")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            // Still guard against overwriting the original input file when input == output
-            if let (Ok(cin), Ok(cout)) = (input.canonicalize(), output.canonicalize()) {
-                if cin == cout && !args.get("overwrite").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    bail!("refusing to overwrite input image with preview");
-                }
-            }
+                .unwrap_or(false);
             let summary = engine.render_file_to_file(
                 &input,
                 &output,
@@ -276,7 +274,10 @@ fn dispatch_tool(
             let output = req_path(args, "output")?;
             enforce_allowed_existing(&input, allowed_dirs)?;
             enforce_allowed_output(&output, allowed_dirs)?;
-            let recipe = resolve_recipe_arg(args, store)?;
+            let mut recipe = resolve_recipe_arg(args, store)?;
+            validate_recipe_lut_access(&recipe, allowed_dirs)?;
+            recipe.export.format =
+                spektrafilm_studio::engine::infer_export_format(&output, recipe.export.format);
             let overwrite = args
                 .get("overwrite")
                 .and_then(|v| v.as_bool())
@@ -297,6 +298,7 @@ fn dispatch_tool(
             enforce_allowed_existing(&input_dir, allowed_dirs)?;
             enforce_allowed_output(&output_dir, allowed_dirs)?;
             let recipe = resolve_recipe_arg(args, store)?;
+            validate_recipe_lut_access(&recipe, allowed_dirs)?;
             let overwrite = args
                 .get("overwrite")
                 .and_then(|v| v.as_bool())
@@ -309,13 +311,25 @@ fn dispatch_tool(
                 .get("recipe")
                 .ok_or_else(|| anyhow::anyhow!("missing required 'recipe' object"))?;
             let recipe = StudioRecipe::from_json_str(&val.to_string())?;
+            validate_recipe_lut_access(&recipe, allowed_dirs)?;
             let path = store.save_preset(&recipe)?;
             Ok(json!({ "saved_path": path.display().to_string(), "name": recipe.name }))
         }
         "export_lumix_lut" => {
             let output = req_path(args, "output")?;
             enforce_allowed_output(&output, allowed_dirs)?;
+            let overwrite = args
+                .get("overwrite")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if output.exists() && !overwrite {
+                bail!(
+                    "refusing to overwrite existing LUT '{}' (pass overwrite=true to allow)",
+                    output.display()
+                );
+            }
             let recipe = resolve_recipe_arg(args, store)?;
+            validate_recipe_lut_access(&recipe, allowed_dirs)?;
             let size = args.get("size").and_then(|v| v.as_u64()).unwrap_or(33) as usize;
             let space = match args
                 .get("input_space")
@@ -426,6 +440,18 @@ fn enforce_allowed_existing(path: &Path, allowed_dirs: &[PathBuf]) -> Result<()>
     }
 }
 
+fn validate_recipe_lut_access(recipe: &StudioRecipe, allowed_dirs: &[PathBuf]) -> Result<()> {
+    if allowed_dirs.is_empty() {
+        return Ok(());
+    }
+    if let Some(lut_id) = &recipe.lut.lut_id {
+        if !UserStore::is_plain_id(lut_id) {
+            enforce_allowed_existing(Path::new(lut_id), allowed_dirs)?;
+        }
+    }
+    Ok(())
+}
+
 fn enforce_allowed_output(path: &Path, allowed_dirs: &[PathBuf]) -> Result<()> {
     if allowed_dirs.is_empty() {
         return Ok(());
@@ -440,20 +466,29 @@ fn enforce_allowed_output(path: &Path, allowed_dirs: &[PathBuf]) -> Result<()> {
     if path.exists() {
         return enforce_allowed_existing(path, allowed_dirs);
     }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let canon_parent = parent.canonicalize().with_context(|| {
-        format!(
-            "output parent directory '{}' must exist under an allowed directory",
-            parent.display()
-        )
-    })?;
-    if allowed_dirs
-        .iter()
-        .any(|dir| canon_parent.starts_with(dir))
-    {
+    // Walk up to nearest existing ancestor directory and verify it is inside allowed_dirs
+    let mut cur = path.parent();
+    while let Some(p) = cur {
+        if p.as_os_str().is_empty() {
+            break;
+        }
+        if p.exists() {
+            let canon = p.canonicalize().with_context(|| {
+                format!("cannot resolve output ancestor '{}'", p.display())
+            })?;
+            if allowed_dirs.iter().any(|dir| canon.starts_with(dir)) {
+                return Ok(());
+            } else {
+                bail!(
+                    "access denied: '{}' is outside allowed directories",
+                    path.display()
+                );
+            }
+        }
+        cur = p.parent();
+    }
+    let cwd = std::env::current_dir()?.canonicalize()?;
+    if allowed_dirs.iter().any(|dir| cwd.starts_with(dir)) {
         Ok(())
     } else {
         bail!(

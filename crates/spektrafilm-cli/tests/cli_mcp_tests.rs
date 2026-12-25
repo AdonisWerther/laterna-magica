@@ -191,5 +191,63 @@ fn test_mcp_stdio_tools_and_security_guards() {
     assert_ne!(resps[5]["result"]["isError"], true, "preview failed: {}", resps[5]);
     assert!(preview.exists());
 
+    // Regression tests (C3, I2, I3): preset traversal, lut_id sandbox bypass, PNG extension inference, overwrite guard
+    let secret_lut = base.join("outside_secret.cube");
+    std::fs::write(&secret_lut, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
+    let out_png = allowed.join("rendered.png");
+    let existing_lut = allowed.join("existing.cube");
+    std::fs::write(&existing_lut, "KEEP_ME").unwrap();
+
+    let mut child2 = Command::new(bin_path())
+        .args([
+            "mcp",
+            "--data-dir",
+            data_dir().to_str().unwrap(),
+            "--user-dir",
+            base.join("user").to_str().unwrap(),
+            "--allowed-dir",
+            allowed.to_str().unwrap(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp 2");
+    {
+        let stdin = child2.stdin.as_mut().unwrap();
+        let reqs = [
+            // C3a: preset path traversal
+            serde_json::json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"render_preview","arguments":{"input": inside.to_str().unwrap(), "output": allowed.join("p1.jpg").to_str().unwrap(), "preset": "../../outside"}}}),
+            // C3b: recipe.lut.lut_id outside --allowed-dir
+            serde_json::json!({"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"render_preview","arguments":{"input": inside.to_str().unwrap(), "output": allowed.join("p2.jpg").to_str().unwrap(), "recipe": {"schema_version":1,"mode":"lut_plus_analog_optics","lut":{"lut_id": secret_lut.to_str().unwrap()}}}}}),
+            // I3a: render_preview default overwrite=false must NOT overwrite existing file
+            serde_json::json!({"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"render_preview","arguments":{"input": inside.to_str().unwrap(), "output": preview.to_str().unwrap()}}}),
+            // I3b: export_lumix_lut default overwrite=false must NOT overwrite existing file
+            serde_json::json!({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"export_lumix_lut","arguments":{"output": existing_lut.to_str().unwrap(), "size": 5}}}),
+            // I2: output ending in .png writes valid PNG signature bytes
+            serde_json::json!({"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"render_full","arguments":{"input": inside.to_str().unwrap(), "output": out_png.to_str().unwrap(), "recipe": {"schema_version":1,"mode":"lut_plus_analog_optics","runtime":{"film_render":{"grain":{"active":false},"halation":{"active":false}}},"export":{"backend":"cpu_f64"}}}}}),
+        ];
+        for r in reqs {
+            writeln!(stdin, "{}", r).unwrap();
+        }
+    }
+    let out2 = child2.wait_with_output().expect("wait mcp 2");
+    assert!(out2.status.success());
+    let resps2: Vec<Value> = String::from_utf8(out2.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(resps2.len(), 5);
+    assert_eq!(resps2[0]["result"]["isError"], true, "preset traversal must fail");
+    assert_eq!(resps2[1]["result"]["isError"], true, "lut_id outside allowed-dir must fail");
+    assert_eq!(resps2[2]["result"]["isError"], true, "render_preview must not silently overwrite");
+    assert_eq!(resps2[3]["result"]["isError"], true, "export_lumix_lut must not silently overwrite");
+    assert_eq!(std::fs::read_to_string(&existing_lut).unwrap(), "KEEP_ME");
+    assert_ne!(resps2[4]["result"]["isError"], true, "png render failed: {}", resps2[4]);
+    let png_magic = std::fs::read(&out_png).unwrap();
+    assert_eq!(&png_magic[0..8], b"\x89PNG\r\n\x1a\n", "output .png must contain real PNG bytes");
+
     let _ = std::fs::remove_dir_all(&base);
 }

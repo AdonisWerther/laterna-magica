@@ -191,5 +191,41 @@ fn test_bake_lumix_lut_s9_valid_cube() {
         .iter()
         .all(|px| px.iter().all(|&v| v.is_finite() && (0.0..=1.0).contains(&v))));
 
+    // Regression (C2): Re-importing the baked V-Log -> display sRGB LUT and applying it
+    // via Mode 3 must NOT blow out pixels to ~46x white via vlog_decode!
+    let entry = store.import_lut(&out_cube).expect("import baked vlog lut");
+    let mut m3 = StudioRecipe::default();
+    m3.mode = WorkflowMode::LutPlusAnalogOptics;
+    m3.lut.lut_id = Some(entry.id);
+    m3.lut.input_space = LutColorSpace::VLog;
+    m3.lut.strength = 1.0;
+    m3.runtime.film_render.grain.active = false;
+    m3.runtime.film_render.halation.active = false;
+    let src = synthetic_patches(16, 16);
+    let out = engine
+        .render_image(&src, &m3, &store, None, Some(ExportBackend::CpuF64))
+        .expect("render vlog lut");
+    let max_v = out
+        .linear_rec2020
+        .data
+        .iter()
+        .map(|&v| to_f64(v))
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_v <= 1.05,
+        "V-Log LUT output blew out above display range: max_v={max_v}"
+    );
+    let mean_v = out
+        .linear_rec2020
+        .data
+        .iter()
+        .map(|&v| to_f64(v))
+        .sum::<f64>()
+        / out.linear_rec2020.data.len() as f64;
+    assert!(
+        (0.05..0.85).contains(&mean_v),
+        "V-Log LUT output mean out of realistic range: mean_v={mean_v}"
+    );
+
     let _ = std::fs::remove_dir_all(&base);
 }

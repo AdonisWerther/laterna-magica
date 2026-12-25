@@ -269,6 +269,15 @@ pub fn show_right_panel(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction 
             .show(ui, |ui| {
                 let mut changed = false;
 
+                if state.recipe.mode == WorkflowMode::LutPlusAnalogOptics {
+                    changed |= ui
+                        .add(
+                            Slider::new(&mut state.recipe.runtime.camera.exposure_compensation_ev, -3.0..=3.0)
+                                .text("Belichtung (EV)"),
+                        )
+                        .changed();
+                }
+
                 changed |= ui
                     .checkbox(&mut state.recipe.runtime.film_render.grain.active, "Physikalisches Filmkorn")
                     .changed();

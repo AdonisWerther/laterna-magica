@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -48,6 +50,7 @@ struct SpektrafilmStudioApp {
     render_gen: u64,
     last_dirty_at: Option<Instant>,
     busy_export: bool,
+    cancel_export: Arc<AtomicBool>,
 }
 
 impl SpektrafilmStudioApp {
@@ -76,6 +79,7 @@ impl SpektrafilmStudioApp {
             render_gen: 0,
             last_dirty_at: None,
             busy_export: false,
+            cancel_export: Arc::new(AtomicBool::new(false)),
         };
 
         if let Some(path) = initial_file {
@@ -196,14 +200,35 @@ impl SpektrafilmStudioApp {
         let Some(loaded) = self.loaded_image.clone() else {
             return;
         };
+        let input_path = self.state.current_image_path.clone();
         let engine = self.engine.clone();
         let recipe = self.state.recipe.clone();
         let store = self.state.store.clone();
         let tx = self.tx.clone();
+        let cancel = self.cancel_export.clone();
+        cancel.store(false, Ordering::Relaxed);
         self.busy_export = true;
         self.state.status_message = format!("Exportiere 100% Originalauflösung nach {}…", out_path.display());
 
         std::thread::spawn(move || {
+            // Delegate true f64 reference export to sibling `spektrafilm-f64.exe` when present
+            if recipe.export.backend == ExportBackend::CpuF64 {
+                if let (Some(src_path), Some(f64_bin)) = (input_path.as_deref(), locate_f64_cli()) {
+                    match run_f64_subprocess(&f64_bin, src_path, &out_path, &recipe, engine.data_dir(), store.root(), &cancel) {
+                        Ok(msg) => {
+                            let _ = tx.send(WorkerMsg::JobFinished(msg));
+                            ctx.request_repaint();
+                            return;
+                        }
+                        Err(e) => {
+                            let _ = tx.send(WorkerMsg::Error(format!("f64 Referenz-Export fehlgeschlagen: {e:#}")));
+                            ctx.request_repaint();
+                            return;
+                        }
+                    }
+                }
+            }
+
             let res = engine
                 .render_image(&loaded.linear_rec2020, &recipe, &store, None, None)
                 .and_then(|rendered| {
@@ -247,16 +272,21 @@ impl SpektrafilmStudioApp {
         let recipe = self.state.recipe.clone();
         let store = self.state.store.clone();
         let tx = self.tx.clone();
+        let cancel = self.cancel_export.clone();
+        cancel.store(false, Ordering::Relaxed);
         self.busy_export = true;
         self.state.status_message = "Stapelverarbeitung läuft…".to_string();
 
         std::thread::spawn(move || {
-            let res = run_batch(&engine, &store, &in_dir, &out_dir, &recipe);
+            let res = run_batch(&engine, &store, &in_dir, &out_dir, &recipe, &cancel);
             match res {
-                Ok(n) => {
-                    let _ = tx.send(WorkerMsg::JobFinished(format!(
-                        "Batch fertig: {n} Bild(er) in 100% Originalauflösung exportiert."
-                    )));
+                Ok((done, total, cancelled)) => {
+                    let msg = if cancelled {
+                        format!("Batch abgebrochen ({done}/{total} Bilder exportiert).")
+                    } else {
+                        format!("Batch fertig: {done} Bild(er) in 100% Originalauflösung exportiert.")
+                    };
+                    let _ = tx.send(WorkerMsg::JobFinished(msg));
                 }
                 Err(e) => {
                     let _ = tx.send(WorkerMsg::Error(format!("Batch-Fehler: {e:#}")));
@@ -421,8 +451,7 @@ impl eframe::App for SpektrafilmStudioApp {
                     self.state.reset_view();
                 }
                 if ui.button("100%").clicked() {
-                    self.state.zoom = 1.0;
-                    self.state.pan = [0.0, 0.0];
+                    self.state.zoom_to_actual_pixels();
                 }
                 ui.separator();
 
@@ -458,6 +487,10 @@ impl eframe::App for SpektrafilmStudioApp {
                     ui.label(RichText::new(format!("Fehler: {err}")).color(egui::Color32::from_rgb(240, 100, 100)));
                 } else {
                     ui.label(RichText::new(&self.state.status_message).small());
+                }
+                if self.busy_export && ui.small_button("Abbrechen").clicked() {
+                    self.cancel_export.store(true, Ordering::Relaxed);
+                    self.state.status_message = "Abbruch angefordert…".to_string();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -600,13 +633,89 @@ fn imagebuf_to_egui_color_image(linear_rec2020: &ImageBuf) -> ColorImage {
     )
 }
 
+fn locate_f64_cli() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "spektrafilm-f64.exe"
+    } else {
+        "spektrafilm-f64"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(exe_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    None
+}
+
+fn run_f64_subprocess(
+    f64_bin: &Path,
+    input: &Path,
+    output: &Path,
+    recipe: &StudioRecipe,
+    data_dir: &Path,
+    user_dir: &Path,
+    cancel: &AtomicBool,
+) -> anyhow::Result<String> {
+    let tmp_recipe = std::env::temp_dir().join(format!(
+        "sf_f64_recipe_{}.sfrecipe.json",
+        std::process::id()
+    ));
+    std::fs::write(&tmp_recipe, recipe.to_json_pretty()?)?;
+
+    let mut child = Command::new(f64_bin)
+        .args([
+            "render",
+            "--input",
+            input.to_str().unwrap_or_default(),
+            "--output",
+            output.to_str().unwrap_or_default(),
+            "--recipe",
+            tmp_recipe.to_str().unwrap_or_default(),
+            "--backend",
+            "cpu-f64",
+            "--data-dir",
+            data_dir.to_str().unwrap_or_default(),
+            "--user-dir",
+            user_dir.to_str().unwrap_or_default(),
+            "--overwrite",
+            "--json",
+        ])
+        .spawn()?;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&tmp_recipe);
+            anyhow::bail!("Export vom Nutzer abgebrochen");
+        }
+        if let Some(status) = child.try_wait()? {
+            let _ = std::fs::remove_file(&tmp_recipe);
+            if status.success() {
+                return Ok(format!(
+                    "f64 Referenz-Export abgeschlossen ({}): {}",
+                    recipe.export.output_color_space.display_name(),
+                    output.display()
+                ));
+            } else {
+                anyhow::bail!("spektrafilm-f64 beendet mit Status {status}");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
 fn run_batch(
     engine: &StudioEngine,
     store: &UserStore,
     in_dir: &Path,
     out_dir: &Path,
     recipe: &StudioRecipe,
-) -> anyhow::Result<usize> {
+    cancel: &AtomicBool,
+) -> anyhow::Result<(usize, usize, bool)> {
     std::fs::create_dir_all(out_dir)?;
     let mut files: Vec<PathBuf> = std::fs::read_dir(in_dir)?
         .filter_map(|e| e.ok().map(|x| x.path()))
@@ -623,13 +732,19 @@ fn run_batch(
         })
         .collect();
     files.sort();
+    let total = files.len();
+    let mut done = 0usize;
     let ext = recipe.export.format.extension();
     for file in &files {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok((done, total, true));
+        }
         let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("photo");
         let out_path = out_dir.join(format!("{stem}_analog.{ext}"));
         engine.render_file_to_file(file, &out_path, recipe, store, None, None, true)?;
+        done += 1;
     }
-    Ok(files.len())
+    Ok((done, total, false))
 }
 
 fn locate_data_dir() -> PathBuf {

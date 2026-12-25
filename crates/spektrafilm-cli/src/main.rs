@@ -103,6 +103,9 @@ enum Commands {
         /// Override output color space (adobe-rgb or srgb).
         #[arg(long)]
         color_space: Option<String>,
+        /// Override output format (jpeg, png8, png16, tiff16); defaults to inferring from --output extension.
+        #[arg(long)]
+        format: Option<String>,
         /// Override compute backend (gpu or cpu-f64).
         #[arg(long)]
         backend: Option<String>,
@@ -342,6 +345,7 @@ fn main() -> Result<()> {
             recipe,
             preset,
             color_space,
+            format,
             backend,
             max_dim,
             overwrite,
@@ -355,6 +359,18 @@ fn main() -> Result<()> {
             let mut rec = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
             if let Some(cs) = color_space {
                 rec.export.output_color_space = parse_working_space(&cs)?;
+            }
+            if let Some(fmt_s) = format {
+                rec.export.format = match fmt_s.to_ascii_lowercase().as_str() {
+                    "jpg" | "jpeg" => spektrafilm_studio::ExportFormat::Jpeg,
+                    "png" | "png8" => spektrafilm_studio::ExportFormat::Png8,
+                    "png16" => spektrafilm_studio::ExportFormat::Png16,
+                    "tif" | "tiff" | "tiff16" => spektrafilm_studio::ExportFormat::Tiff16,
+                    other => bail!("unknown --format '{other}' (expected jpeg, png8, png16, tiff16)"),
+                };
+            } else {
+                rec.export.format =
+                    spektrafilm_studio::engine::infer_export_format(&output, rec.export.format);
             }
             let force_backend = match backend.as_deref() {
                 Some("gpu") | Some("gpu_f32") => Some(ExportBackend::GpuF32),

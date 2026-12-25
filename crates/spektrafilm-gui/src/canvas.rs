@@ -65,6 +65,7 @@ pub fn show_canvas(
     let fit_scale = ((rect.width() - 24.0) / tex_size.x.max(1.0))
         .min((rect.height() - 24.0) / tex_size.y.max(1.0))
         .max(0.05);
+    state.last_fit_scale = fit_scale;
     let display_size = tex_size * fit_scale * state.zoom;
     let center = rect.center() + Vec2::new(state.pan[0], state.pan[1]);
     let img_rect = Rect::from_center_size(center, display_size);
