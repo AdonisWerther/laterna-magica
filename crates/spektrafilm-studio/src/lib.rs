@@ -12,6 +12,7 @@ pub mod scanner_fx;
 pub mod store;
 pub mod tiled;
 pub mod updater;
+pub mod vintage_bokeh;
 
 pub use catalog::{
     BokehPreset, CaPreset, FilmFormatPreset, LightLeakPreset, ProfileSummary, ScannerPreset,
@@ -32,6 +33,7 @@ pub use recipe::{
 };
 pub use store::{LutEntry, PresetSummary, UserStore};
 pub use tiled::render_image_tiled;
+pub use vintage_bokeh::{DepthEstimator, DepthMapBuf};
 pub use updater::{
     DEFAULT_UPSTREAM_REPOS, OverlayManifest, RemoteReleaseInfo, UpdateReport,
     check_github_latest_release, download_and_install_release, import_profile_json,
