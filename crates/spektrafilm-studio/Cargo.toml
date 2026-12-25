@@ -1,0 +1,31 @@
+[package]
+name = "spektrafilm-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+precision-f64 = [
+    "spektrafilm-math/precision-f64",
+    "spektrafilm-core/precision-f64",
+    "spektrafilm-gpu/precision-f64",
+    "spektrafilm-model/precision-f64",
+]
+
+[dependencies]
+spektrafilm-core.workspace = true
+spektrafilm-gpu.workspace = true
+spektrafilm-math.workspace = true
+spektrafilm-model.workspace = true
+spektrafilm-lut.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true
+image.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+rawler = "0.7"
+tiff = "0.10"
+img-parts = "0.3"
+kamadak-exif = "0.5"
+zip = { version = "2", default-features = false, features = ["deflate"] }
