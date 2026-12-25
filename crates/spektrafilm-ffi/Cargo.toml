@@ -1,0 +1,22 @@
+[package]
+name = "spektrafilm-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "spektrafilm_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+spektrafilm-studio.workspace = true
+spektrafilm-math.workspace = true
+spektrafilm-lut.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+jni = "0.21"
+once_cell = "1"
+
+[dev-dependencies]
+image.workspace = true

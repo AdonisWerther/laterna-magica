@@ -9,6 +9,7 @@ members = [
     "crates/spektrafilm-studio",
     "crates/spektrafilm-cli",
     "crates/spektrafilm-gui",
+    "crates/spektrafilm-ffi",
 ]
 
 [workspace.package]

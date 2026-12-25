@@ -1,0 +1,273 @@
+package de.spektrafilm.studio.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class ProfileSummaryDto(
+    val id: String,
+    val displayName: String,
+    val filmType: String,
+    val channelModel: String,
+    val usage: String,
+    val support: String,
+    val stage: String,
+    val targetPrint: String?,
+    val developmentTimes: List<Double>,
+    val isPositive: Boolean,
+    val isBw: Boolean,
+    val isPaperOrPrint: Boolean,
+    val isUserOverride: Boolean
+) {
+    val badge: String
+        get() = when {
+            isPaperOrPrint -> if (support.equals("paper", true)) "PAPIER" else "KINO-PRINT"
+            isBw && isPositive -> "S/W DIA"
+            isBw -> "S/W"
+            isPositive -> "DIA"
+            usage.equals("cinema", true) || id.contains("vision3") || id.contains("verita") -> "KINO"
+            else -> "NEGATIV"
+        }
+
+    val category: String
+        get() = when {
+            isPaperOrPrint -> "Papier"
+            isBw -> "S/W"
+            isPositive -> "Dia"
+            usage.equals("cinema", true) || id.contains("vision3") || id.contains("verita") -> "Kino"
+            else -> "Farbnegativ"
+        }
+}
+
+data class FilmFormatDto(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val widthMm: Float,
+    val aspectHint: String,
+    val description: String
+)
+
+data class ScannerPresetDto(
+    val id: String,
+    val label: String,
+    val description: String,
+    val rawJson: JSONObject
+)
+
+data class StarterLookDto(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val recipeJson: String
+)
+
+data class PresetSummaryDto(
+    val id: String,
+    val name: String
+)
+
+data class LutEntryDto(
+    val id: String,
+    val displayName: String,
+    val size: Int,
+    val detectedSpace: String
+)
+
+data class StudioCatalog(
+    val hasGpu: Boolean = false,
+    val films: List<ProfileSummaryDto> = emptyList(),
+    val prints: List<ProfileSummaryDto> = emptyList(),
+    val formats: List<FilmFormatDto> = emptyList(),
+    val scannerPresets: List<ScannerPresetDto> = emptyList(),
+    val starterLooks: List<StarterLookDto> = emptyList(),
+    val presets: List<PresetSummaryDto> = emptyList(),
+    val luts: List<LutEntryDto> = emptyList(),
+    val overlaySourceLabel: String? = null
+)
+
+object CatalogParser {
+    fun parseCatalog(envelopeJson: String): Result<StudioCatalog> = runCatching {
+        val root = JSONObject(envelopeJson)
+        if (!root.optBoolean("ok", false)) {
+            error(root.optString("error", "Unbekannter Engine-Fehler"))
+        }
+        val d = root.getJSONObject("data")
+        val films = parseProfiles(d.optJSONArray("films"))
+        val prints = parseProfiles(d.optJSONArray("prints"))
+        val formats = parseFormats(d.optJSONArray("formats"))
+        val scanners = parseScannerPresets(d.optJSONArray("scanner_presets"))
+        val starters = parseStarterLooks(d.optJSONArray("starter_looks"))
+        val presets = parsePresets(d.optJSONArray("presets"))
+        val luts = parseLuts(d.optJSONArray("luts"))
+        val overlayLabel = d.optJSONObject("overlay_manifest")?.optString("source_label")
+            ?.takeIf { it.isNotBlank() }
+
+        StudioCatalog(
+            hasGpu = d.optBoolean("has_gpu", false),
+            films = films,
+            prints = prints,
+            formats = formats,
+            scannerPresets = scanners,
+            starterLooks = starters,
+            presets = presets,
+            luts = luts,
+            overlaySourceLabel = overlayLabel
+        )
+    }
+
+    private fun parseProfiles(arr: JSONArray?): List<ProfileSummaryDto> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            val dts = o.optJSONArray("development_times")
+            val devList = if (dts != null) List(dts.length()) { j -> dts.optDouble(j) } else emptyList()
+            ProfileSummaryDto(
+                id = o.getString("id"),
+                displayName = o.getString("display_name"),
+                filmType = o.optString("film_type", "negative"),
+                channelModel = o.optString("channel_model", "color"),
+                usage = o.optString("usage", "still"),
+                support = o.optString("support", "film"),
+                stage = o.optString("stage", "filming"),
+                targetPrint = o.optString("target_print").takeIf { it.isNotBlank() && it != "null" },
+                developmentTimes = devList,
+                isPositive = o.optBoolean("is_positive", false),
+                isBw = o.optBoolean("is_bw", false),
+                isPaperOrPrint = o.optBoolean("is_paper_or_print", false),
+                isUserOverride = o.optBoolean("is_user_override", false)
+            )
+        }
+    }
+
+    private fun parseFormats(arr: JSONArray?): List<FilmFormatDto> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            FilmFormatDto(
+                id = o.getString("id"),
+                label = o.getString("label"),
+                shortLabel = o.getString("short_label"),
+                widthMm = o.getDouble("width_mm").toFloat(),
+                aspectHint = o.optString("aspect_hint", ""),
+                description = o.optString("description", "")
+            )
+        }
+    }
+
+    private fun parseScannerPresets(arr: JSONArray?): List<ScannerPresetDto> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            ScannerPresetDto(
+                id = o.getString("id"),
+                label = o.getString("label"),
+                description = o.optString("description", ""),
+                rawJson = o
+            )
+        }
+    }
+
+    private fun parseStarterLooks(arr: JSONArray?): List<StarterLookDto> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            StarterLookDto(
+                id = o.getString("id"),
+                label = o.getString("label"),
+                subtitle = o.optString("subtitle", ""),
+                recipeJson = o.getJSONObject("recipe").toString()
+            )
+        }
+    }
+
+    private fun parsePresets(arr: JSONArray?): List<PresetSummaryDto> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            PresetSummaryDto(id = o.getString("id"), name = o.getString("name"))
+        }
+    }
+
+    private fun parseLuts(arr: JSONArray?): List<LutEntryDto> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            LutEntryDto(
+                id = o.getString("id"),
+                displayName = o.getString("display_name"),
+                size = o.optInt("size", 33),
+                detectedSpace = o.optString("detected_space", "Srgb")
+            )
+        }
+    }
+}
+
+/**
+ * Lossless JSON recipe wrapper: preserves EVERY field in `StudioRecipe` even as new Spektrafilm
+ * engine parameters are added in future releases.
+ */
+class RecipeEditor(jsonString: String) {
+    val root: JSONObject = JSONObject(jsonString)
+
+    fun copy(): RecipeEditor = RecipeEditor(root.toString())
+
+    fun toJson(): String = root.toString()
+
+    fun obj(vararg path: String): JSONObject {
+        var cur = root
+        for (key in path) {
+            var next = cur.optJSONObject(key)
+            if (next == null) {
+                next = JSONObject()
+                cur.put(key, next)
+            }
+            cur = next
+        }
+        return cur
+    }
+
+    fun getString(vararg path: String, default: String = ""): String {
+        val parent = obj(*path.dropLast(1).toTypedArray())
+        val v = parent.optString(path.last(), default)
+        return if (v == "null") default else v
+    }
+
+    fun setString(value: String?, vararg path: String) {
+        val parent = obj(*path.dropLast(1).toTypedArray())
+        if (value == null) parent.put(path.last(), JSONObject.NULL) else parent.put(path.last(), value)
+    }
+
+    fun getBool(vararg path: String, default: Boolean = false): Boolean =
+        obj(*path.dropLast(1).toTypedArray()).optBoolean(path.last(), default)
+
+    fun setBool(value: Boolean, vararg path: String) {
+        obj(*path.dropLast(1).toTypedArray()).put(path.last(), value)
+    }
+
+    fun getFloat(vararg path: String, default: Float = 0f): Float =
+        obj(*path.dropLast(1).toTypedArray()).optDouble(path.last(), default.toDouble()).toFloat()
+
+    fun setFloat(value: Float, vararg path: String) {
+        obj(*path.dropLast(1).toTypedArray()).put(path.last(), value.toDouble())
+    }
+
+    fun getInt(vararg path: String, default: Int = 0): Int =
+        obj(*path.dropLast(1).toTypedArray()).optInt(path.last(), default)
+
+    fun setInt(value: Int, vararg path: String) {
+        obj(*path.dropLast(1).toTypedArray()).put(path.last(), value)
+    }
+
+    fun getArrayFloat(index: Int, vararg path: String, default: Float = 0f): Float {
+        val arr = obj(*path.dropLast(1).toTypedArray()).optJSONArray(path.last()) ?: return default
+        return arr.optDouble(index, default.toDouble()).toFloat()
+    }
+
+    fun setArrayFloat(index: Int, value: Float, vararg path: String) {
+        val parent = obj(*path.dropLast(1).toTypedArray())
+        val key = path.last()
+        val arr = parent.optJSONArray(key) ?: JSONArray().also { parent.put(key, it) }
+        while (arr.length() <= index) arr.put(0.0)
+        arr.put(index, value.toDouble())
+    }
+}
