@@ -1,0 +1,438 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use spektrafilm_core::pipeline::Pipeline;
+use spektrafilm_core::profile;
+use spektrafilm_gpu::ComputeBackend;
+use spektrafilm_gpu::cpu_backend::CpuBackend;
+use spektrafilm_lut::{Lut3D, LutColorSpace};
+use spektrafilm_math::colorspace::{
+    ADOBE_RGB_TO_XYZ_F64, REC2020_TO_XYZ_F64, SRGB_TO_XYZ_F64, VGAMUT_TO_XYZ_F64,
+    XYZ_TO_ADOBE_RGB_F64, XYZ_TO_REC2020_F64, XYZ_TO_SRGB_F64, XYZ_TO_VGAMUT_F64, adobe_rgb_decode,
+    adobe_rgb_encode, convert_rgb_linear, srgb_decode_f64, srgb_encode_f64, vlog_decode,
+    vlog_encode,
+};
+use spektrafilm_math::gaussian;
+use spektrafilm_math::image::ImageBuf;
+use spektrafilm_math::precision::{from_f64, to_f64};
+
+use crate::io::{load_image, save_image};
+use crate::lut_bake;
+use crate::mode3;
+use crate::recipe::{
+    ExportBackend, LutPlacement, PreConditioningParams, StudioRecipe, WorkingColorSpace,
+    WorkflowMode,
+};
+use crate::store::UserStore;
+
+#[derive(Debug, Clone)]
+pub struct RenderResult {
+    pub linear_rec2020: ImageBuf,
+    pub elapsed_ms: u64,
+    pub backend_used: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderSummary {
+    pub input_path: String,
+    pub output_path: String,
+    pub input_width: u32,
+    pub input_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub color_space: WorkingColorSpace,
+    pub backend_used: String,
+    pub elapsed_ms: u64,
+}
+
+/// Unified render engine shared by Windows GUI, CLI, MCP server, and Phase 2 Android FFI.
+pub struct StudioEngine {
+    data_dir: PathBuf,
+    gpu_backend: Option<Arc<dyn ComputeBackend>>,
+    cpu_backend: Arc<dyn ComputeBackend>,
+}
+
+impl StudioEngine {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Result<Self> {
+        let data_dir = data_dir.into();
+        if !data_dir.join("profiles").is_dir() {
+            bail!(
+                "Spektrafilm data directory missing 'profiles' folder: {}",
+                data_dir.display()
+            );
+        }
+        let cpu_backend: Arc<dyn ComputeBackend> = Arc::new(CpuBackend);
+        let selected = spektrafilm_gpu::select_backend();
+        let gpu_backend: Option<Arc<dyn ComputeBackend>> = if selected.name().contains("cpu") {
+            None
+        } else {
+            Some(Arc::from(selected))
+        };
+        Ok(Self {
+            data_dir,
+            gpu_backend,
+            cpu_backend,
+        })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn has_gpu(&self) -> bool {
+        self.gpu_backend.is_some()
+    }
+
+    pub fn select_backend(&self, requested: ExportBackend) -> Arc<dyn ComputeBackend> {
+        match requested {
+            ExportBackend::GpuF32 => self
+                .gpu_backend
+                .clone()
+                .unwrap_or_else(|| self.cpu_backend.clone()),
+            ExportBackend::CpuF64 => self.cpu_backend.clone(),
+        }
+    }
+
+    /// List all bundled film profiles (negative, positive, B&W) sorted alphabetically.
+    pub fn list_film_profiles(&self) -> Result<Vec<String>> {
+        self.list_profiles_by_kind(true)
+    }
+
+    /// List all bundled print paper profiles sorted alphabetically.
+    pub fn list_print_profiles(&self) -> Result<Vec<String>> {
+        self.list_profiles_by_kind(false)
+    }
+
+    fn list_profiles_by_kind(&self, want_film: bool) -> Result<Vec<String>> {
+        let dir = self.data_dir.join("profiles");
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(prof) = profile::load_profile(&path) else {
+                continue;
+            };
+            let is_paper = prof.info.support.eq_ignore_ascii_case("paper")
+                || prof.info.stage.eq_ignore_ascii_case("printing");
+            if (want_film && !is_paper) || (!want_film && is_paper) {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    names.push(stem.to_string());
+                }
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Render an in-memory linear `ITU-R BT.2020` image through the active workflow mode.
+    /// When `max_dim` is `None`, output dimensions are guaranteed to equal input dimensions (100% original resolution).
+    pub fn render_image(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+    ) -> Result<RenderResult> {
+        recipe.validate()?;
+        let start = Instant::now();
+        let backend_choice = force_backend.unwrap_or(recipe.export.backend);
+        let backend = self.select_backend(backend_choice);
+        let backend_name = backend.name().to_string();
+
+        let working = match max_dim {
+            Some(m) if m > 0 => resize_max_dim(input_linear_rec2020, m),
+            _ => input_linear_rec2020.clone(),
+        };
+
+        let conditioned = apply_preconditioning(&working, &recipe.preconditioning);
+
+        let loaded_lut = match (&recipe.mode, &recipe.lut.lut_id) {
+            (WorkflowMode::Spektrafilm, _) => None,
+            (_, Some(lut_id)) => {
+                let path = store.resolve_lut(lut_id)?;
+                Some(Lut3D::from_file(&path)?)
+            }
+            (_, None) => None,
+        };
+
+        let result_img = match recipe.mode {
+            WorkflowMode::Spektrafilm => self.run_spektrafilm_core(&conditioned, recipe, &*backend)?,
+            WorkflowMode::SpektrafilmPlusLut => {
+                let mut img = conditioned;
+                if let Some(ref lut) = loaded_lut {
+                    if recipe.lut.placement == LutPlacement::PreFilm {
+                        img = apply_lut_to_linear_rec2020(
+                            &img,
+                            lut,
+                            recipe.lut.input_space,
+                            recipe.lut.strength,
+                        );
+                    }
+                }
+                img = self.run_spektrafilm_core(&img, recipe, &*backend)?;
+                if let Some(ref lut) = loaded_lut {
+                    if recipe.lut.placement == LutPlacement::PostFilm {
+                        img = apply_lut_to_linear_rec2020(
+                            &img,
+                            lut,
+                            recipe.lut.input_space,
+                            recipe.lut.strength,
+                        );
+                    }
+                }
+                img
+            }
+            WorkflowMode::LutPlusAnalogOptics => {
+                mode3::render_lut_plus_analog_optics(&conditioned, recipe, loaded_lut.as_ref(), &*backend)
+            }
+        };
+
+        Ok(RenderResult {
+            linear_rec2020: result_img,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            backend_used: backend_name,
+        })
+    }
+
+    /// Load an input file, render through `recipe`, and save with ICC profile (non-destructive by default).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_file_to_file(
+        &self,
+        input: &Path,
+        output: &Path,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        overwrite: bool,
+    ) -> Result<RenderSummary> {
+        guard_non_destructive(input, output, overwrite)?;
+        let fallback_space = recipe
+            .input_color_space_override
+            .unwrap_or(recipe.export.output_color_space);
+        let loaded = load_image(input, fallback_space)?;
+        let rendered =
+            self.render_image(&loaded.linear_rec2020, recipe, store, max_dim, force_backend)?;
+
+        save_image(
+            output,
+            &rendered.linear_rec2020,
+            &recipe.export,
+            &self.data_dir,
+            Some(&loaded.metadata),
+        )?;
+
+        Ok(RenderSummary {
+            input_path: input.display().to_string(),
+            output_path: output.display().to_string(),
+            input_width: loaded.metadata.original_width,
+            input_height: loaded.metadata.original_height,
+            output_width: rendered.linear_rec2020.width,
+            output_height: rendered.linear_rec2020.height,
+            color_space: recipe.export.output_color_space,
+            backend_used: rendered.backend_used,
+            elapsed_ms: rendered.elapsed_ms,
+        })
+    }
+
+    /// Bake the color transform of `recipe` into a Lumix S9 / LUMIX Lab-compatible 3D `.cube` LUT.
+    pub fn bake_lumix_lut(
+        &self,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        input_space: LutColorSpace,
+        size: usize,
+        output: &Path,
+    ) -> Result<()> {
+        lut_bake::bake_lumix_lut(self, recipe, store, input_space, size, output)
+    }
+
+    pub(crate) fn run_spektrafilm_core(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        backend: &dyn ComputeBackend,
+    ) -> Result<ImageBuf> {
+        let film = profile::load_profile_by_name(&self.data_dir, &recipe.film_profile)
+            .with_context(|| format!("failed to load film profile '{}'", recipe.film_profile))?;
+
+        let print_name = if recipe.scan_film {
+            recipe.film_profile.clone()
+        } else if let Some(ref p) = recipe.print_profile {
+            p.clone()
+        } else if let Some(ref target) = film.info.target_print {
+            target.clone()
+        } else {
+            "kodak_portra_endura".to_string()
+        };
+
+        let print = profile::load_profile_by_name(&self.data_dir, &print_name)
+            .with_context(|| format!("failed to load print profile '{print_name}'"))?;
+
+        let mut params = recipe.runtime.clone();
+        params.io.input_color_space = "ITU-R BT.2020".to_string();
+        params.io.input_cctf_decoding = false;
+        params.io.output_color_space = "ITU-R BT.2020".to_string();
+        params.io.output_cctf_encoding = false;
+        params.io.scan_film = recipe.scan_film;
+        params.io.crop = false;
+        params.io.upscale_factor = 1.0;
+        params.settings.preview_mode = false;
+
+        let pipeline = Pipeline::new_with_spectral(film.clone(), print.clone(), params.clone(), &self.data_dir)
+            .unwrap_or_else(|e| {
+                tracing::warn!("falling back to non-spectral pipeline: {e}");
+                Pipeline::new(film, print, params)
+            });
+
+        Ok(pipeline.process(input_linear_rec2020.clone(), backend))
+    }
+}
+
+pub fn guard_non_destructive(input: &Path, output: &Path, overwrite: bool) -> Result<()> {
+    if !overwrite {
+        if output.exists() {
+            bail!(
+                "refusing to overwrite existing output '{}' (pass overwrite=true to allow)",
+                output.display()
+            );
+        }
+        if let (Ok(cin), Ok(cout)) = (input.canonicalize(), output.canonicalize()) {
+            if cin == cout {
+                bail!("refusing to overwrite input image '{}'", input.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Optional optical micro-softening and smooth highlight headroom compression for sharp digital/AI images.
+pub fn apply_preconditioning(img: &ImageBuf, pre: &PreConditioningParams) -> ImageBuf {
+    let mut work = if pre.softening_sigma > 0.05 {
+        gaussian::gaussian_blur(img, pre.softening_sigma)
+    } else {
+        img.clone()
+    };
+
+    let h = pre.highlight_headroom.clamp(0.0, 1.0) as f64;
+    if h > 0.001 {
+        let knee = 0.65;
+        let strength = h * 1.5;
+        work.data.par_iter_mut().for_each(|v| {
+            let x = to_f64(*v).max(0.0);
+            let out = if x > knee {
+                let excess = x - knee;
+                knee + excess / (1.0 + strength * excess)
+            } else {
+                x
+            };
+            *v = from_f64(out);
+        });
+    }
+    work
+}
+
+/// Convert linear `ITU-R BT.2020` -> LUT encoded color space -> apply tetrahedral LUT -> back to linear `ITU-R BT.2020`.
+pub fn apply_lut_to_linear_rec2020(
+    img: &ImageBuf,
+    lut: &Lut3D,
+    space: LutColorSpace,
+    strength: f32,
+) -> ImageBuf {
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.0 {
+        return img.clone();
+    }
+
+    let (xyz_to_lut, lut_to_xyz, enc_fn, dec_fn): (
+        &[[f64; 3]; 3],
+        &[[f64; 3]; 3],
+        fn(f64) -> f64,
+        fn(f64) -> f64,
+    ) = match space {
+        LutColorSpace::Srgb => (&XYZ_TO_SRGB_F64, &SRGB_TO_XYZ_F64, srgb_encode_f64, srgb_decode_f64),
+        LutColorSpace::AdobeRgb => (
+            &XYZ_TO_ADOBE_RGB_F64,
+            &ADOBE_RGB_TO_XYZ_F64,
+            adobe_rgb_encode,
+            adobe_rgb_decode,
+        ),
+        LutColorSpace::VLog => (&XYZ_TO_VGAMUT_F64, &VGAMUT_TO_XYZ_F64, vlog_encode, vlog_decode),
+    };
+
+    let mut out = img.clone();
+    out.par_pixels_mut().for_each(|px| {
+        let lin_2020 = [to_f64(px[0]), to_f64(px[1]), to_f64(px[2])];
+        let lin_lut = convert_rgb_linear(lin_2020, &REC2020_TO_XYZ_F64, xyz_to_lut);
+        let enc = [
+            enc_fn(lin_lut[0]) as f32,
+            enc_fn(lin_lut[1]) as f32,
+            enc_fn(lin_lut[2]) as f32,
+        ];
+        let mapped_enc = lut.sample_tetrahedral(enc);
+        let blended_enc = [
+            enc[0] * (1.0 - s) + mapped_enc[0] * s,
+            enc[1] * (1.0 - s) + mapped_enc[1] * s,
+            enc[2] * (1.0 - s) + mapped_enc[2] * s,
+        ];
+        let mapped_lin = [
+            dec_fn(blended_enc[0] as f64),
+            dec_fn(blended_enc[1] as f64),
+            dec_fn(blended_enc[2] as f64),
+        ];
+        let back_2020 = convert_rgb_linear(mapped_lin, lut_to_xyz, &XYZ_TO_REC2020_F64);
+        px[0] = from_f64(back_2020[0].max(0.0));
+        px[1] = from_f64(back_2020[1].max(0.0));
+        px[2] = from_f64(back_2020[2].max(0.0));
+    });
+    out
+}
+
+/// Bilinear downscale keeping aspect ratio so `max(w, h) <= max_dim`. Never upscales.
+pub fn resize_max_dim(img: &ImageBuf, max_dim: u32) -> ImageBuf {
+    let long = img.width.max(img.height);
+    if long <= max_dim || max_dim == 0 {
+        return img.clone();
+    }
+    let scale = max_dim as f64 / long as f64;
+    let dst_w = ((img.width as f64 * scale).round() as u32).max(1);
+    let dst_h = ((img.height as f64 * scale).round() as u32).max(1);
+
+    let mut out = ImageBuf::new(dst_w, dst_h);
+    let sx_ratio = img.width as f64 / dst_w as f64;
+    let sy_ratio = img.height as f64 / dst_h as f64;
+    let max_x = (img.width - 1) as f64;
+    let max_y = (img.height - 1) as f64;
+
+    out.par_rows_mut().enumerate().for_each(|(y, row)| {
+        let sy = ((y as f64 + 0.5) * sy_ratio - 0.5).clamp(0.0, max_y);
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(img.height - 1);
+        let fy = sy - y0 as f64;
+        for x in 0..dst_w {
+            let sx = ((x as f64 + 0.5) * sx_ratio - 0.5).clamp(0.0, max_x);
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(img.width - 1);
+            let fx = sx - x0 as f64;
+
+            let p00 = img.get(x0, y0);
+            let p10 = img.get(x1, y0);
+            let p01 = img.get(x0, y1);
+            let p11 = img.get(x1, y1);
+            for c in 0..3 {
+                let top = to_f64(p00[c]) * (1.0 - fx) + to_f64(p10[c]) * fx;
+                let bot = to_f64(p01[c]) * (1.0 - fx) + to_f64(p11[c]) * fx;
+                row[(x as usize) * 3 + c] = from_f64(top * (1.0 - fy) + bot * fy);
+            }
+        }
+    });
+    out
+}
