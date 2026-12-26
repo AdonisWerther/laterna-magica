@@ -360,7 +360,17 @@ fn main() -> Result<()> {
         } => {
             let data_dir = resolve_data_dir(&data_dir);
             let store = resolve_user_store(user_dir);
-            let engine = StudioEngine::new(&data_dir)?;
+            let force_backend = match backend.as_deref() {
+                Some("gpu") | Some("gpu_f32") => Some(ExportBackend::GpuF32),
+                Some("cpu") | Some("cpu-f64") | Some("cpu_f64") => Some(ExportBackend::CpuF64),
+                Some(other) => bail!("unknown backend '{other}' (expected gpu or cpu-f64)"),
+                None => None,
+            };
+            let engine = if force_backend == Some(ExportBackend::CpuF64) {
+                StudioEngine::new_cpu_only(&data_dir)?
+            } else {
+                StudioEngine::new(&data_dir)?
+            };
             let mut rec = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
             if let Some(cs) = color_space {
                 rec.export.output_color_space = parse_working_space(&cs)?;
@@ -377,12 +387,6 @@ fn main() -> Result<()> {
                 rec.export.format =
                     spektrafilm_studio::engine::infer_export_format(&output, rec.export.format);
             }
-            let force_backend = match backend.as_deref() {
-                Some("gpu") | Some("gpu_f32") => Some(ExportBackend::GpuF32),
-                Some("cpu") | Some("cpu-f64") | Some("cpu_f64") => Some(ExportBackend::CpuF64),
-                Some(other) => bail!("unknown backend '{other}' (expected gpu or cpu-f64)"),
-                None => None,
-            };
             let loaded_depth = match depth_map.as_deref() {
                 Some(dp) => Some(DepthMapBuf::from_image_file(dp)?),
                 None => None,

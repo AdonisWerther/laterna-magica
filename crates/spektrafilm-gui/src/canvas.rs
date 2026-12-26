@@ -7,6 +7,9 @@ use crate::state::{CompareMode, StudioAppState};
 
 /// Render the central darkroom preview canvas with cursor-anchored zoom, latched Split-Wipe handle,
 /// Spacebar Original hold, Vintage Bokeh focus-point picking & overlay, live RGB histogram, and HUD.
+/// `safe_insets` (`[left, top, right, bottom]`) reserves breathing room for floating semi-transparent
+/// glass toolbars/panels when computing the default `Fit` framing, while allowing zoomed/panned photos
+/// to glide seamlessly behind the translucent UI!
 pub fn show_canvas(
     ui: &mut egui::Ui,
     state: &mut StudioAppState,
@@ -14,6 +17,7 @@ pub fn show_canvas(
     original_tex: Option<&TextureHandle>,
     histogram: Option<&PreviewHistogram>,
     depth_map: Option<&DepthMapBuf>,
+    safe_insets: [f32; 4],
 ) {
     let available = ui.available_rect_before_wrap();
     let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
@@ -22,15 +26,27 @@ pub fn show_canvas(
 
     painter.rect_filled(rect, 0.0, theme.c_canvas());
 
+    // Safe unobstructed viewport rect for initial Fit framing, empty welcome card & HUD overlays
+    let safe_rect = Rect::from_min_max(
+        Pos2::new(
+            (rect.left() + safe_insets[0]).min(rect.right() - 120.0),
+            (rect.top() + safe_insets[1]).min(rect.bottom() - 120.0),
+        ),
+        Pos2::new(
+            (rect.right() - safe_insets[2]).max(rect.left() + 120.0),
+            (rect.bottom() - safe_insets[3]).max(rect.top() + 120.0),
+        ),
+    );
+
     let Some(proc_tex) = processed_tex else {
-        draw_empty_welcome(&painter, rect, state);
+        draw_empty_welcome(&painter, safe_rect, state);
         return;
     };
 
     let tex_size = proc_tex.size_vec2();
-    let pad = 34.0;
-    let fit_scale = ((rect.width() - pad * 2.0) / tex_size.x.max(1.0))
-        .min((rect.height() - pad * 2.0) / tex_size.y.max(1.0))
+    let pad = 28.0;
+    let fit_scale = ((safe_rect.width() - pad * 2.0).max(80.0) / tex_size.x.max(1.0))
+        .min((safe_rect.height() - pad * 2.0).max(80.0) / tex_size.y.max(1.0))
         .max(0.05);
     state.last_fit_scale = fit_scale;
 
@@ -42,7 +58,7 @@ pub fn show_canvas(
             let factor = (1.0 + scroll * 0.0022).clamp(0.5, 2.0);
             let new_zoom = (old_zoom * factor).clamp(0.2, 8.0);
             if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()) {
-                let img_center = rect.center() + Vec2::new(state.pan[0], state.pan[1]);
+                let img_center = safe_rect.center() + Vec2::new(state.pan[0], state.pan[1]);
                 let offset = pointer - img_center;
                 let ratio = new_zoom / old_zoom.max(0.001);
                 state.pan[0] -= offset.x * (ratio - 1.0);
@@ -56,7 +72,7 @@ pub fn show_canvas(
     }
 
     let display_size = tex_size * fit_scale * state.zoom;
-    let center = rect.center() + Vec2::new(state.pan[0], state.pan[1]);
+    let center = safe_rect.center() + Vec2::new(state.pan[0], state.pan[1]);
     let img_rect = Rect::from_center_size(center, display_size);
 
     // Interactive Vintage Bokeh focus-point picking (Focus-Pick button or Shift+Click)
@@ -241,11 +257,11 @@ pub fn show_canvas(
         }
     }
 
-    // Optional live RGB/Luma histogram overlay in top-right corner (hidden on very tiny canvas)
-    if state.show_histogram && rect.width() >= 250.0 {
+    // Optional live RGB/Luma histogram overlay in top-right corner of safe area
+    if state.show_histogram && safe_rect.width() >= 240.0 {
         if let Some(hist) = histogram {
             let hist_rect = Rect::from_min_size(
-                Pos2::new(rect.right() - 208.0, rect.top() + 12.0),
+                Pos2::new(safe_rect.right() - 208.0, safe_rect.top() + 10.0),
                 Vec2::new(196.0, 74.0),
             );
             hist.paint(&painter, hist_rect, &theme);
@@ -273,7 +289,7 @@ pub fn show_canvas(
     };
     draw_hud_pill(
         &painter,
-        Pos2::new(rect.left() + 14.0, rect.bottom() - 34.0),
+        Pos2::new(safe_rect.left() + 14.0, safe_rect.bottom() - 32.0),
         &hud,
         if state.preview_rendering { accent } else { theme.c_text() },
     );

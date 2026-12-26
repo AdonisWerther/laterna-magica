@@ -234,33 +234,58 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             ui.label(RichText::new("Laterna Magica Design-Theme:").small().color(theme.c_muted()));
             ui.horizontal_wrapped(|ui| {
                 if pill_button(ui, &theme, "Laterna Tactile", state.theme.preset_name == "Laterna Tactile").clicked() {
-                    let keep_sh = state.theme.tactile_shadows;
-                    let keep_cs = state.theme.canvas_card_shadow;
+                    let (keep_sh, keep_cs, keep_gl, keep_go) = (
+                        state.theme.tactile_shadows,
+                        state.theme.canvas_card_shadow,
+                        state.theme.glass_ui,
+                        state.theme.glass_opacity,
+                    );
                     state.theme = StudioThemeConfig::laterna_tactile();
                     state.theme.tactile_shadows = keep_sh;
                     state.theme.canvas_card_shadow = keep_cs;
+                    state.theme.glass_ui = keep_gl;
+                    state.theme.glass_opacity = keep_go;
                     state.theme_dirty = true;
                 }
                 if pill_button(ui, &theme, "Studio Mint", state.theme.preset_name == "Studio Mint").clicked() {
-                    let keep_sh = state.theme.tactile_shadows;
-                    let keep_cs = state.theme.canvas_card_shadow;
+                    let (keep_sh, keep_cs, keep_gl, keep_go) = (
+                        state.theme.tactile_shadows,
+                        state.theme.canvas_card_shadow,
+                        state.theme.glass_ui,
+                        state.theme.glass_opacity,
+                    );
                     state.theme = StudioThemeConfig::studio_mint();
                     state.theme.tactile_shadows = keep_sh;
                     state.theme.canvas_card_shadow = keep_cs;
+                    state.theme.glass_ui = keep_gl;
+                    state.theme.glass_opacity = keep_go;
                     state.theme_dirty = true;
                 }
                 if pill_button(ui, &theme, "Leica Graphit", state.theme.preset_name == "Leica Graphit").clicked() {
-                    let keep_sh = state.theme.tactile_shadows;
-                    let keep_cs = state.theme.canvas_card_shadow;
+                    let (keep_sh, keep_cs, keep_gl, keep_go) = (
+                        state.theme.tactile_shadows,
+                        state.theme.canvas_card_shadow,
+                        state.theme.glass_ui,
+                        state.theme.glass_opacity,
+                    );
                     state.theme = StudioThemeConfig::leica_graphite();
                     state.theme.tactile_shadows = keep_sh;
                     state.theme.canvas_card_shadow = keep_cs;
+                    state.theme.glass_ui = keep_gl;
+                    state.theme.glass_opacity = keep_go;
                     state.theme_dirty = true;
                 }
             });
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
+                if pill_button(ui, &theme, "Glas-Modus (Transparent)", state.theme.glass_ui)
+                    .on_hover_text("Variante A: Schwebende semi-transparente Menüs & Inspector direkt über dem Vollbild-Canvas (0 % GPU-Mehrkosten)")
+                    .clicked()
+                {
+                    state.theme.glass_ui = !state.theme.glass_ui;
+                    state.theme_dirty = true;
+                }
                 if pill_button(ui, &theme, "Plastische Schatten", state.theme.tactile_shadows)
                     .on_hover_text("Taktile 3D-Schatten und Lichtkanten auf Karten, Tasten und Reglern ein-/ausschalten")
                     .clicked()
@@ -276,6 +301,24 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     state.theme_dirty = true;
                 }
             });
+
+            if state.theme.glass_ui {
+                let mut opacity_pct = state.theme.glass_opacity * 100.0;
+                if studio_slider_f32(
+                    ui,
+                    &theme,
+                    "Glas-Deckkraft",
+                    &mut opacity_pct,
+                    45.0..=100.0,
+                    78.0,
+                    0,
+                    " %",
+                    "Steuert die Transparenz der schwebenden Menüs und des Inspectors über dem Foto.",
+                ) {
+                    state.theme.glass_opacity = (opacity_pct / 100.0).clamp(0.45, 1.0);
+                    state.theme_dirty = true;
+                }
+            }
 
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {

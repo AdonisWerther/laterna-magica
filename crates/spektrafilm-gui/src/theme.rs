@@ -14,6 +14,10 @@ fn default_recessed() -> [u8; 3] {
     [21, 23, 26]
 }
 
+fn default_glass_opacity() -> f32 {
+    0.78
+}
+
 /// Editable, live-reloadable Laterna Magica UI design tokens persisted to `user/ui_theme.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -40,6 +44,12 @@ pub struct StudioThemeConfig {
     /// Toggleable physical print-card drop shadow around the photograph on the viewing canvas.
     #[serde(default = "default_true")]
     pub canvas_card_shadow: bool,
+    /// Variante A: App-internal semi-transparent floating smoked-glass UI over the full-bleed canvas.
+    #[serde(default = "default_true")]
+    pub glass_ui: bool,
+    /// Opacity of the smoked-glass floating panels & menus (`0.45..=1.0`; `0.78` = 22% translucent).
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
 }
 
 impl Default for StudioThemeConfig {
@@ -70,6 +80,8 @@ impl StudioThemeConfig {
             sidebar_width: 376.0,
             tactile_shadows: true,
             canvas_card_shadow: true,
+            glass_ui: true,
+            glass_opacity: default_glass_opacity(),
         }
     }
 
@@ -93,6 +105,8 @@ impl StudioThemeConfig {
             sidebar_width: 376.0,
             tactile_shadows: true,
             canvas_card_shadow: true,
+            glass_ui: true,
+            glass_opacity: default_glass_opacity(),
         }
     }
 
@@ -116,6 +130,8 @@ impl StudioThemeConfig {
             sidebar_width: 376.0,
             tactile_shadows: true,
             canvas_card_shadow: true,
+            glass_ui: true,
+            glass_opacity: default_glass_opacity(),
         }
     }
 
@@ -165,15 +181,47 @@ impl StudioThemeConfig {
     pub fn c_text(&self) -> Color32 { rgb(self.text_primary) }
     pub fn c_muted(&self) -> Color32 { rgb(self.text_muted) }
     pub fn c_bevel_light(&self) -> Color32 {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+        Color32::from_rgba_unmultiplied(255, 255, 255, if self.glass_ui { 34 } else { 22 })
     }
     pub fn c_shadow_cast(&self) -> Color32 {
         Color32::from_rgba_unmultiplied(0, 0, 0, 128)
+    }
+
+    fn glass_alpha(&self, scale: f32) -> u8 {
+        if !self.glass_ui {
+            255
+        } else {
+            ((self.glass_opacity.clamp(0.45, 1.0) * scale).clamp(0.32, 0.98) * 255.0).round() as u8
+        }
+    }
+
+    pub fn c_topbar_surface(&self) -> Color32 {
+        rgba(self.bg_topbar, self.glass_alpha(1.02))
+    }
+    pub fn c_panel_surface(&self) -> Color32 {
+        rgba(self.bg_panel, self.glass_alpha(0.96))
+    }
+    pub fn c_card_surface(&self) -> Color32 {
+        rgba(self.bg_card, self.glass_alpha(0.84))
+    }
+    pub fn c_elevated_surface(&self) -> Color32 {
+        rgba(self.bg_elevated, self.glass_alpha(0.94))
+    }
+    pub fn c_glass_border(&self) -> Color32 {
+        if self.glass_ui {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 34)
+        } else {
+            self.c_border()
+        }
     }
 }
 
 fn rgb(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
+}
+
+fn rgba(c: [u8; 3], a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], a)
 }
 
 // Legacy constant aliases kept for any callers / badges
@@ -235,13 +283,13 @@ pub fn apply_studio_theme(ctx: &egui::Context, cfg: &StudioThemeConfig) {
     let border = cfg.c_border();
 
     let mut visuals = Visuals::dark();
-    visuals.window_fill = cfg.c_panel();
-    visuals.panel_fill = cfg.c_panel();
+    visuals.window_fill = cfg.c_panel_surface();
+    visuals.panel_fill = cfg.c_panel_surface();
     visuals.extreme_bg_color = cfg.c_recessed();
-    visuals.faint_bg_color = cfg.c_card();
+    visuals.faint_bg_color = cfg.c_card_surface();
     visuals.override_text_color = Some(cfg.c_text());
     visuals.window_corner_radius = CornerRadius::same(r + 3);
-    visuals.window_stroke = Stroke::new(1.0_f32, border);
+    visuals.window_stroke = Stroke::new(1.0_f32, cfg.c_glass_border());
     visuals.menu_corner_radius = CornerRadius::same(r);
     visuals.popup_shadow = if cfg.tactile_shadows {
         egui::epaint::Shadow {

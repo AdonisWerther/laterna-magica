@@ -110,6 +110,25 @@ impl StudioEngine {
         })
     }
 
+    /// Construct a CPU-only engine without probing/initializing a GPU (`wgpu`) adapter.
+    /// Ideal for `spektrafilm-f64` reference exports so the subprocess never contends with the
+    /// GUI's active Vulkan/DX12 device.
+    pub fn new_cpu_only(data_dir: impl Into<PathBuf>) -> Result<Self> {
+        let data_dir = data_dir.into();
+        if !data_dir.join("profiles").is_dir() {
+            bail!(
+                "Spektrafilm data directory missing 'profiles' folder: {}",
+                data_dir.display()
+            );
+        }
+        let cpu_backend: Arc<dyn ComputeBackend> = Arc::new(CpuBackend);
+        Ok(Self {
+            data_dir,
+            gpu_backend: None,
+            cpu_backend,
+        })
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -629,15 +648,31 @@ impl StudioEngine {
             .input_color_space_override
             .unwrap_or(recipe.export.output_color_space);
         let loaded = load_image(input, fallback_space)?;
-        let rendered = self.render_image_with_context(
-            &loaded.linear_rec2020,
-            recipe,
-            store,
-            max_dim,
-            force_backend,
-            None,
-            depth_map,
-        )?;
+        let long_dim = loaded.linear_rec2020.width.max(loaded.linear_rec2020.height);
+        let rendered = if max_dim.is_none() && long_dim > 2560 {
+            crate::tiled::render_image_tiled_with_depth(
+                self,
+                &loaded.linear_rec2020,
+                recipe,
+                store,
+                2048,
+                64,
+                force_backend,
+                depth_map,
+                None,
+                None,
+            )?
+        } else {
+            self.render_image_with_context(
+                &loaded.linear_rec2020,
+                recipe,
+                store,
+                max_dim,
+                force_backend,
+                None,
+                depth_map,
+            )?
+        };
 
         save_image(
             output,

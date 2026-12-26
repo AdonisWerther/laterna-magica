@@ -24,8 +24,8 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
 
     // Workflow mode segmented bar at top of inspector (wraps cleanly on narrow panels)
     Frame::new()
-        .fill(theme.c_card())
-        .stroke(Stroke::new(1.0_f32, theme.c_border()))
+        .fill(theme.c_card_surface())
+        .stroke(Stroke::new(1.0_f32, theme.c_glass_border()))
         .corner_radius(CornerRadius::same(theme.corner_radius.saturating_add(1)))
         .inner_margin(Margin::symmetric(7, 6))
         .show(ui, |ui| {

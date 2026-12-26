@@ -62,8 +62,8 @@ pub fn section_card(
     let inner_w = (outer_w - 30.0).max(110.0);
 
     let resp = Frame::new()
-        .fill(theme.c_card())
-        .stroke(Stroke::new(1.0_f32, theme.c_border()))
+        .fill(theme.c_card_surface())
+        .stroke(Stroke::new(1.0_f32, theme.c_glass_border()))
         .corner_radius(CornerRadius::same(r))
         .shadow(shadow)
         .inner_margin(Margin::symmetric(14, 12))
@@ -85,8 +85,8 @@ pub fn section_card(
             add_contents(ui);
         });
 
-    // Subtle top-left specular light-bevel arc simulating machined analog chassis lighting
-    if theme.tactile_shadows {
+    // Subtle top-left specular light-bevel arc simulating machined analog chassis / smoked glass lighting
+    if theme.tactile_shadows || theme.glass_ui {
         let card_rect = resp.response.rect;
         let p = ui.painter();
         let inset = (r as f32).min(card_rect.width() * 0.25);
@@ -95,7 +95,7 @@ pub fn section_card(
                 Pos2::new(card_rect.left() + inset, card_rect.top() + 1.0),
                 Pos2::new(card_rect.right() - inset, card_rect.top() + 1.0),
             ],
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
+            Stroke::new(1.0_f32, theme.c_bevel_light()),
         );
     }
 
@@ -414,8 +414,8 @@ pub fn pill_button_enabled(
             )
         } else {
             (
-                theme.c_elevated(),
-                Stroke::new(1.0_f32, theme.c_border()),
+                theme.c_elevated_surface(),
+                Stroke::new(1.0_f32, theme.c_glass_border()),
                 theme.c_text(),
             )
         };

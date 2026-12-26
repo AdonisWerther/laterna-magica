@@ -1,27 +1,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::ffi::OsString;
+use std::io::Read;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{ColorImage, ComboBox, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions};
+use egui::{
+    Align2, Color32, ColorImage, ComboBox, CornerRadius, Frame, Margin, Pos2, RichText, Stroke,
+    TextureHandle, TextureOptions, Vec2,
+};
 use spektrafilm_gui::canvas;
 use spektrafilm_gui::components::{ASCII_LOGO_COMPACT, accent_button, pill_button, pill_button_enabled};
 use spektrafilm_gui::export_dialog::{self, DialogAction};
 use spektrafilm_gui::histogram::PreviewHistogram;
 use spektrafilm_gui::panels::{self, PanelAction};
 use spektrafilm_gui::state::{CompareMode, DroppedFileKind, StudioAppState, classify_dropped_file};
-use spektrafilm_gui::theme;
+use spektrafilm_gui::theme::{self, StudioThemeConfig};
 use spektrafilm_lut::sanitize_lumix_filename;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DepthMapBuf, DepthSource, ExportBackend, LoadedImage, RemoteReleaseInfo, StudioEngine,
-    StudioRecipe, UserStore, WorkingColorSpace, check_github_latest_release,
+    DepthMapBuf, DepthSource, ExportBackend, ExportFormat, LoadedImage, RemoteReleaseInfo,
+    StudioEngine, StudioRecipe, UserStore, WorkingColorSpace, check_github_latest_release,
     download_and_install_release, encode_linear_rec2020_to_space, import_profile_json,
     import_spektrafilm_archive, import_spektrafilm_directory, is_raw_extension, load_image,
     render_image_tiled_with_depth, reset_overlay, rollback_overlay, save_image,
@@ -675,6 +680,393 @@ impl SpektrafilmStudioApp {
             }
         }
     }
+
+    fn show_top_bar_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme_cfg: &StudioThemeConfig) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            ui.label(
+                RichText::new(ASCII_LOGO_COMPACT)
+                    .monospace()
+                    .strong()
+                    .size(12.2)
+                    .color(theme_cfg.c_accent()),
+            );
+            ui.label(
+                RichText::new("LATERNA MAGICA")
+                    .strong()
+                    .size(13.5)
+                    .color(theme_cfg.c_text()),
+            );
+            ui.add_space(4.0);
+
+            if pill_button(ui, theme_cfg, "Öffnen…", false).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter(
+                        "Fotos & RAW",
+                        &[
+                            "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw",
+                            "cr2", "cr3", "nef", "orf",
+                        ],
+                    )
+                    .pick_file()
+                {
+                    self.handle_file_path(&path, ctx);
+                }
+            }
+            if pill_button(ui, theme_cfg, "Batch…", false).clicked() {
+                self.state.show_batch_dialog = true;
+            }
+
+            let tip_undo = format!(
+                "Rückgängig (Strg+Z) · {} Schritt(e)",
+                self.state.undo_count()
+            );
+            if pill_button_enabled(ui, theme_cfg, "↶", false, self.state.can_undo())
+                .on_hover_text(tip_undo)
+                .clicked()
+            {
+                self.state.undo();
+            }
+            let tip_redo = format!(
+                "Wiederholen (Strg+Y) · {} Schritt(e)",
+                self.state.redo_count()
+            );
+            if pill_button_enabled(ui, theme_cfg, "↷", false, self.state.can_redo())
+                .on_hover_text(tip_redo)
+                .clicked()
+            {
+                self.state.redo();
+            }
+            if pill_button(ui, theme_cfg, "↺", false)
+                .on_hover_text("Alle Bearbeitungen auf Standard zurücksetzen (mit Strg+Z widerrufbar)")
+                .clicked()
+            {
+                self.state.reset_recipe_keep_export();
+            }
+
+            let split_active = self.state.compare_mode == CompareMode::Split;
+            if pill_button(ui, theme_cfg, "Split", split_active)
+                .on_hover_text("Vorher/Nachher Split-Ansicht (oder Leertaste gedrückt halten)")
+                .clicked()
+            {
+                self.state.compare_mode = if split_active {
+                    CompareMode::Off
+                } else {
+                    CompareMode::Split
+                };
+            }
+            if pill_button(ui, theme_cfg, "Fit", false).clicked() {
+                self.state.reset_view();
+            }
+            if pill_button(ui, theme_cfg, "1:1", false).clicked() {
+                self.state.zoom_to_actual_pixels();
+            }
+            if pill_button(ui, theme_cfg, "Hist", self.state.show_histogram)
+                .on_hover_text("Live RGB/Luminanz-Histogramm ein-/ausblenden")
+                .clicked()
+            {
+                self.state.show_histogram = !self.state.show_histogram;
+            }
+            if pill_button(ui, theme_cfg, "Glas", self.state.theme.glass_ui)
+                .on_hover_text("Variante A: Schwebende semi-transparente Menüs über dem Vollbild-Foto (Deckkraft im Tab Setup)")
+                .clicked()
+            {
+                self.state.theme.glass_ui = !self.state.theme.glass_ui;
+                self.state.theme_dirty = true;
+            }
+            if pill_button(
+                ui,
+                theme_cfg,
+                "Schatten",
+                self.state.theme.tactile_shadows,
+            )
+            .on_hover_text("Plastische Karten- & Tasten-Schatten (inkl. Vorschau-Schatten) ein-/ausschalten")
+            .clicked()
+            {
+                let next = !self.state.theme.tactile_shadows;
+                self.state.theme.tactile_shadows = next;
+                self.state.theme.canvas_card_shadow = next;
+                self.state.theme_dirty = true;
+            }
+
+            ComboBox::from_id_salt("top_color_space")
+                .selected_text(self.state.recipe.export.output_color_space.display_name())
+                .truncate()
+                .width(136.0)
+                .show_ui(ui, |ui| {
+                    let mut cs = self.state.recipe.export.output_color_space;
+                    ui.selectable_value(
+                        &mut cs,
+                        WorkingColorSpace::AdobeRgb,
+                        "Adobe RGB (1998)",
+                    );
+                    ui.selectable_value(&mut cs, WorkingColorSpace::Srgb, "sRGB");
+                    self.state.set_color_space(cs);
+                });
+
+            if accent_button(
+                ui,
+                theme_cfg,
+                "Export (100%)",
+                self.loaded_image.is_some() && !self.busy_export,
+            )
+            .clicked()
+            {
+                self.state.show_export_dialog = true;
+            }
+            if theme_cfg.glass_ui {
+                let panel_lbl = if self.state.inspector_collapsed { "‹ Panel" } else { "Panel ›" };
+                if pill_button(ui, theme_cfg, panel_lbl, !self.state.inspector_collapsed)
+                    .on_hover_text("Schwebenden Inspector ein-/ausklappen für freie Vollbild-Ansicht")
+                    .clicked()
+                {
+                    self.state.inspector_collapsed = !self.state.inspector_collapsed;
+                }
+            }
+            if pill_button(ui, theme_cfg, "?", false)
+                .on_hover_text("Über Laterna Magica & Lizenzen")
+                .clicked()
+            {
+                self.state.show_about_dialog = true;
+            }
+        });
+    }
+
+    fn show_status_bar_contents(&mut self, ui: &mut egui::Ui, theme_cfg: &StudioThemeConfig) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new("100% Originalauflösung")
+                    .small()
+                    .strong()
+                    .color(theme_cfg.c_accent()),
+            );
+            if let Some(ms) = self.state.last_render_ms {
+                ui.separator();
+                ui.label(
+                    RichText::new(format!("{} · {ms} ms", self.state.last_backend))
+                        .small()
+                        .monospace()
+                        .color(theme_cfg.c_muted()),
+                );
+            }
+            if let Some((w, h)) = self.state.image_dims {
+                ui.separator();
+                ui.label(
+                    RichText::new(format!("{w}×{h} px"))
+                        .small()
+                        .monospace()
+                        .color(theme_cfg.c_muted()),
+                );
+            }
+            if self.busy_export {
+                if ui.small_button("Abbrechen").clicked() {
+                    self.cancel_export.store(true, Ordering::Relaxed);
+                    self.state.status_message = "Abbruch angefordert…".to_string();
+                }
+                if let Some(p) = self.state.export_progress {
+                    ui.add(
+                        egui::ProgressBar::new(p)
+                            .desired_width(110.0)
+                            .show_percentage(),
+                    );
+                }
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(err) = &self.state.error_message {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("Fehler: {err}"))
+                                .small()
+                                .color(Color32::from_rgb(245, 110, 110)),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(err);
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&self.state.status_message)
+                                .small()
+                                .color(theme_cfg.c_muted()),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+        });
+    }
+
+    fn handle_panel_action(&mut self, action: PanelAction, ctx: &egui::Context) {
+        match action {
+            PanelAction::None => {}
+            PanelAction::ImportLutDialog => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Lumix LUT (.cube, .vlt)", &["cube", "vlt"])
+                    .pick_file()
+                {
+                    self.handle_file_path(&path, ctx);
+                }
+            }
+            PanelAction::ImportPresetBundleDialog => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Spektrafilm Preset Bundle", &["zip", "json"])
+                    .pick_file()
+                {
+                    self.handle_file_path(&path, ctx);
+                }
+            }
+            PanelAction::ExportPresetBundleDialog => {
+                let default_name = format!(
+                    "{}.sfpreset.zip",
+                    sanitize_lumix_filename(&self.state.recipe.name)
+                );
+                if let Some(out) = rfd::FileDialog::new()
+                    .set_file_name(&default_name)
+                    .add_filter("Preset Bundle (.sfpreset.zip)", &["zip"])
+                    .save_file()
+                {
+                    match self.state.store.export_preset_bundle(&self.state.recipe, &out) {
+                        Ok(()) => {
+                            self.state.status_message =
+                                format!("Bundle gespeichert: {}", out.display());
+                        }
+                        Err(e) => {
+                            self.state.error_message =
+                                Some(format!("Bundle-Export fehlgeschlagen: {e:#}"));
+                        }
+                    }
+                }
+            }
+            PanelAction::OpenS9LutExportDialog => {
+                self.state.show_s9_lut_dialog = true;
+            }
+            PanelAction::ImportSpektrafilmJsonDialog => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Spektrafilm Profil (.json)", &["json"])
+                    .pick_file()
+                {
+                    let overlay = self.state.store.spektrafilm_overlay_dir();
+                    match import_profile_json(&path, &overlay) {
+                        Ok(summary) => {
+                            self.reload_profile_catalogs();
+                            self.state.updater_status =
+                                Some(format!("Profil importiert: {}", summary.display_name));
+                            self.state.status_message =
+                                format!("Neues Profil aktiv: {}", summary.display_name);
+                            self.state.mark_dirty();
+                        }
+                        Err(e) => {
+                            self.state.error_message = Some(format!("{e:#}"));
+                        }
+                    }
+                }
+            }
+            PanelAction::ImportSpektrafilmZipDialog => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Spektrafilm Archiv (.zip)", &["zip"])
+                    .pick_file()
+                {
+                    let overlay = self.state.store.spektrafilm_overlay_dir();
+                    match import_spektrafilm_archive(&path, &overlay, None) {
+                        Ok(rep) => {
+                            self.reload_profile_catalogs();
+                            let msg = format!(
+                                "Archiv importiert: {} Profile, {} Assets ({})",
+                                rep.profiles_imported, rep.assets_imported, rep.source_label
+                            );
+                            self.state.updater_status = Some(msg.clone());
+                            self.state.status_message = msg;
+                            self.state.mark_dirty();
+                        }
+                        Err(e) => {
+                            self.state.error_message = Some(format!("{e:#}"));
+                        }
+                    }
+                }
+            }
+            PanelAction::ImportSpektrafilmDirDialog => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    let overlay = self.state.store.spektrafilm_overlay_dir();
+                    match import_spektrafilm_directory(&dir, &overlay) {
+                        Ok(rep) => {
+                            self.reload_profile_catalogs();
+                            let msg = format!(
+                                "Ordner importiert: {} Profile, {} Assets",
+                                rep.profiles_imported, rep.assets_imported
+                            );
+                            self.state.updater_status = Some(msg.clone());
+                            self.state.status_message = msg;
+                            self.state.mark_dirty();
+                        }
+                        Err(e) => {
+                            self.state.error_message = Some(format!("{e:#}"));
+                        }
+                    }
+                }
+            }
+            PanelAction::CheckGithubRelease => {
+                self.spawn_github_check(ctx.clone());
+            }
+            PanelAction::InstallGithubRelease => {
+                self.spawn_github_install(ctx.clone());
+            }
+            PanelAction::RollbackSpektrafilmOverlay => {
+                let overlay = self.state.store.spektrafilm_overlay_dir();
+                match rollback_overlay(&overlay) {
+                    Ok(()) => {
+                        self.reload_profile_catalogs();
+                        self.state.updater_status = Some("Vorheriger Stand wiederhergestellt.".into());
+                        self.state.mark_dirty();
+                    }
+                    Err(e) => self.state.error_message = Some(format!("{e:#}")),
+                }
+            }
+            PanelAction::ResetSpektrafilmOverlay => {
+                let overlay = self.state.store.spektrafilm_overlay_dir();
+                match reset_overlay(&overlay) {
+                    Ok(()) => {
+                        self.reload_profile_catalogs();
+                        self.state.updater_status = Some("Auf gebündelte Standard-Profile zurückgesetzt.".into());
+                        self.state.mark_dirty();
+                    }
+                    Err(e) => self.state.error_message = Some(format!("{e:#}")),
+                }
+            }
+            PanelAction::LoadDepthMapDialog => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Tiefenkarte (.png, .jpg, .tif)", &["png", "jpg", "jpeg", "tif", "tiff"])
+                    .pick_file()
+                {
+                    match DepthMapBuf::from_image_file(&path) {
+                        Ok(dm) => {
+                            let name = path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string();
+                            self.depth_map = Some((path, Arc::new(dm)));
+                            self.state.depth_map_name = Some(name.clone());
+                            self.state.recipe.vintage_bokeh.depth_source = DepthSource::ExternalMap;
+                            self.state.recipe.vintage_bokeh.active = true;
+                            self.state.status_message = format!("Tiefenkarte geladen: {name}");
+                            self.state.mark_dirty();
+                        }
+                        Err(e) => {
+                            self.state.error_message =
+                                Some(format!("Tiefenkarte konnte nicht geladen werden: {e:#}"));
+                        }
+                    }
+                }
+            }
+            PanelAction::ClearDepthMap => {
+                self.depth_map = None;
+                self.state.depth_map_name = None;
+                self.state.recipe.vintage_bokeh.depth_source = DepthSource::RadialZone;
+                self.state.status_message = "Tiefenkarte entfernt (Optische Fokus-Zone aktiv)".into();
+                self.state.mark_dirty();
+            }
+        }
+    }
 }
 
 impl eframe::App for SpektrafilmStudioApp {
@@ -717,419 +1109,194 @@ impl eframe::App for SpektrafilmStudioApp {
         }
 
         let theme_cfg = self.state.theme.clone();
-
-        // Top studio toolbar (self-scaling: wraps cleanly on narrow windows without clipping)
-        egui::TopBottomPanel::top("top_bar")
-            .frame(
-                Frame::new()
-                    .fill(theme_cfg.c_topbar())
-                    .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
-                    .inner_margin(Margin::symmetric(10, 7)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-                    ui.label(
-                        RichText::new(ASCII_LOGO_COMPACT)
-                            .monospace()
-                            .strong()
-                            .size(12.2)
-                            .color(theme_cfg.c_accent()),
-                    );
-                    ui.label(
-                        RichText::new("LATERNA MAGICA")
-                            .strong()
-                            .size(13.5)
-                            .color(theme_cfg.c_text()),
-                    );
-                    ui.add_space(4.0);
-
-                    if pill_button(ui, &theme_cfg, "Öffnen…", false).clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter(
-                                "Fotos & RAW",
-                                &[
-                                    "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw",
-                                    "cr2", "cr3", "nef", "orf",
-                                ],
-                            )
-                            .pick_file()
-                        {
-                            self.handle_file_path(&path, ctx);
-                        }
-                    }
-                    if pill_button(ui, &theme_cfg, "Batch…", false).clicked() {
-                        self.state.show_batch_dialog = true;
-                    }
-
-                    let tip_undo = format!(
-                        "Rückgängig (Strg+Z) · {} Schritt(e)",
-                        self.state.undo_count()
-                    );
-                    if pill_button_enabled(ui, &theme_cfg, "↶", false, self.state.can_undo())
-                        .on_hover_text(tip_undo)
-                        .clicked()
-                    {
-                        self.state.undo();
-                    }
-                    let tip_redo = format!(
-                        "Wiederholen (Strg+Y) · {} Schritt(e)",
-                        self.state.redo_count()
-                    );
-                    if pill_button_enabled(ui, &theme_cfg, "↷", false, self.state.can_redo())
-                        .on_hover_text(tip_redo)
-                        .clicked()
-                    {
-                        self.state.redo();
-                    }
-                    if pill_button(ui, &theme_cfg, "↺", false)
-                        .on_hover_text("Alle Bearbeitungen auf Standard zurücksetzen (mit Strg+Z widerrufbar)")
-                        .clicked()
-                    {
-                        self.state.reset_recipe_keep_export();
-                    }
-
-                    let split_active = self.state.compare_mode == CompareMode::Split;
-                    if pill_button(ui, &theme_cfg, "Split", split_active)
-                        .on_hover_text("Vorher/Nachher Split-Ansicht (oder Leertaste gedrückt halten)")
-                        .clicked()
-                    {
-                        self.state.compare_mode = if split_active {
-                            CompareMode::Off
-                        } else {
-                            CompareMode::Split
-                        };
-                    }
-                    if pill_button(ui, &theme_cfg, "Fit", false).clicked() {
-                        self.state.reset_view();
-                    }
-                    if pill_button(ui, &theme_cfg, "1:1", false).clicked() {
-                        self.state.zoom_to_actual_pixels();
-                    }
-                    if pill_button(ui, &theme_cfg, "Hist", self.state.show_histogram)
-                        .on_hover_text("Live RGB/Luminanz-Histogramm ein-/ausblenden")
-                        .clicked()
-                    {
-                        self.state.show_histogram = !self.state.show_histogram;
-                    }
-                    if pill_button(
-                        ui,
-                        &theme_cfg,
-                        "Schatten",
-                        self.state.theme.tactile_shadows,
-                    )
-                    .on_hover_text("Plastische Karten- & Tasten-Schatten (inkl. Vorschau-Schatten) ein-/ausschalten")
-                    .clicked()
-                    {
-                        let next = !self.state.theme.tactile_shadows;
-                        self.state.theme.tactile_shadows = next;
-                        self.state.theme.canvas_card_shadow = next;
-                        self.state.theme_dirty = true;
-                    }
-
-                    ComboBox::from_id_salt("top_color_space")
-                        .selected_text(self.state.recipe.export.output_color_space.display_name())
-                        .width(136.0)
-                        .show_ui(ui, |ui| {
-                            let mut cs = self.state.recipe.export.output_color_space;
-                            ui.selectable_value(
-                                &mut cs,
-                                WorkingColorSpace::AdobeRgb,
-                                "Adobe RGB (1998)",
-                            );
-                            ui.selectable_value(&mut cs, WorkingColorSpace::Srgb, "sRGB");
-                            self.state.set_color_space(cs);
-                        });
-
-                    if accent_button(
-                        ui,
-                        &theme_cfg,
-                        "Export (100%)",
-                        self.loaded_image.is_some() && !self.busy_export,
-                    )
-                    .clicked()
-                    {
-                        self.state.show_export_dialog = true;
-                    }
-                    if pill_button(ui, &theme_cfg, "?", false)
-                        .on_hover_text("Über Laterna Magica & Lizenzen")
-                        .clicked()
-                    {
-                        self.state.show_about_dialog = true;
-                    }
-                });
-            });
-
-        // Bottom telemetry bar (right-aligned telemetry reserved first; status truncates gracefully)
-        egui::TopBottomPanel::bottom("status_bar")
-            .frame(
-                Frame::new()
-                    .fill(theme_cfg.c_topbar())
-                    .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
-                    .inner_margin(Margin::symmetric(12, 5)),
-            )
-            .show(ctx, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new("100% Originalauflösung")
-                            .small()
-                            .strong()
-                            .color(theme_cfg.c_accent()),
-                    );
-                    if let Some(ms) = self.state.last_render_ms {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("{} · {ms} ms", self.state.last_backend))
-                                .small()
-                                .monospace()
-                                .color(theme_cfg.c_muted()),
-                        );
-                    }
-                    if let Some((w, h)) = self.state.image_dims {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("{w}×{h} px"))
-                                .small()
-                                .monospace()
-                                .color(theme_cfg.c_muted()),
-                        );
-                    }
-                    if self.busy_export {
-                        if ui.small_button("Abbrechen").clicked() {
-                            self.cancel_export.store(true, Ordering::Relaxed);
-                            self.state.status_message = "Abbruch angefordert…".to_string();
-                        }
-                        if let Some(p) = self.state.export_progress {
-                            ui.add(
-                                egui::ProgressBar::new(p)
-                                    .desired_width(110.0)
-                                    .show_percentage(),
-                            );
-                        }
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if let Some(err) = &self.state.error_message {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("Fehler: {err}"))
-                                        .small()
-                                        .color(egui::Color32::from_rgb(245, 110, 110)),
-                                )
-                                .truncate(),
-                            );
-                        } else {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&self.state.status_message)
-                                        .small()
-                                        .color(theme_cfg.c_muted()),
-                                )
-                                .truncate(),
-                            );
-                        }
-                    });
-                });
-            });
-
-        // Right modular Studio Inspector (scales proportionally when window is narrowed)
-        let win_w = ctx.screen_rect().width().max(320.0);
+        let screen_rect = ctx.screen_rect();
+        let win_w = screen_rect.width().max(320.0);
+        let win_h = screen_rect.height().max(240.0);
         let panel_min = 260.0_f32.min((win_w * 0.45).max(200.0));
         let panel_max = (win_w * 0.46).clamp(panel_min, 480.0);
         let panel_default = self.state.theme.sidebar_width.clamp(panel_min, panel_max);
-        egui::SidePanel::right("controls_panel")
-            .frame(
-                Frame::new()
-                    .fill(theme_cfg.c_panel())
-                    .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
-                    .inner_margin(Margin::symmetric(10, 10)),
-            )
-            .resizable(true)
-            .default_width(panel_default)
-            .min_width(panel_min)
-            .max_width(panel_max)
-            .show(ctx, |ui| match panels::show_right_panel(ui, &mut self.state) {
-                PanelAction::None => {}
-                PanelAction::ImportLutDialog => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Lumix LUT (.cube, .vlt)", &["cube", "vlt"])
-                        .pick_file()
-                    {
-                        self.handle_file_path(&path, ctx);
-                    }
-                }
-                PanelAction::ImportPresetBundleDialog => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Spektrafilm Preset Bundle", &["zip", "json"])
-                        .pick_file()
-                    {
-                        self.handle_file_path(&path, ctx);
-                    }
-                }
-                PanelAction::ExportPresetBundleDialog => {
-                    let default_name = format!(
-                        "{}.sfpreset.zip",
-                        sanitize_lumix_filename(&self.state.recipe.name)
-                    );
-                    if let Some(out) = rfd::FileDialog::new()
-                        .set_file_name(&default_name)
-                        .add_filter("Preset Bundle (.sfpreset.zip)", &["zip"])
-                        .save_file()
-                    {
-                        match self.state.store.export_preset_bundle(&self.state.recipe, &out) {
-                            Ok(()) => {
-                                self.state.status_message =
-                                    format!("Bundle gespeichert: {}", out.display());
-                            }
-                            Err(e) => {
-                                self.state.error_message =
-                                    Some(format!("Bundle-Export fehlgeschlagen: {e:#}"));
-                            }
-                        }
-                    }
-                }
-                PanelAction::OpenS9LutExportDialog => {
-                    self.state.show_s9_lut_dialog = true;
-                }
-                PanelAction::ImportSpektrafilmJsonDialog => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Spektrafilm Profil (.json)", &["json"])
-                        .pick_file()
-                    {
-                        let overlay = self.state.store.spektrafilm_overlay_dir();
-                        match import_profile_json(&path, &overlay) {
-                            Ok(summary) => {
-                                self.reload_profile_catalogs();
-                                self.state.updater_status =
-                                    Some(format!("Profil importiert: {}", summary.display_name));
-                                self.state.status_message =
-                                    format!("Neues Profil aktiv: {}", summary.display_name);
-                                self.state.mark_dirty();
-                            }
-                            Err(e) => {
-                                self.state.error_message = Some(format!("{e:#}"));
-                            }
-                        }
-                    }
-                }
-                PanelAction::ImportSpektrafilmZipDialog => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Spektrafilm Archiv (.zip)", &["zip"])
-                        .pick_file()
-                    {
-                        let overlay = self.state.store.spektrafilm_overlay_dir();
-                        match import_spektrafilm_archive(&path, &overlay, None) {
-                            Ok(rep) => {
-                                self.reload_profile_catalogs();
-                                let msg = format!(
-                                    "Archiv importiert: {} Profile, {} Assets ({})",
-                                    rep.profiles_imported, rep.assets_imported, rep.source_label
-                                );
-                                self.state.updater_status = Some(msg.clone());
-                                self.state.status_message = msg;
-                                self.state.mark_dirty();
-                            }
-                            Err(e) => {
-                                self.state.error_message = Some(format!("{e:#}"));
-                            }
-                        }
-                    }
-                }
-                PanelAction::ImportSpektrafilmDirDialog => {
-                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                        let overlay = self.state.store.spektrafilm_overlay_dir();
-                        match import_spektrafilm_directory(&dir, &overlay) {
-                            Ok(rep) => {
-                                self.reload_profile_catalogs();
-                                let msg = format!(
-                                    "Ordner importiert: {} Profile, {} Assets",
-                                    rep.profiles_imported, rep.assets_imported
-                                );
-                                self.state.updater_status = Some(msg.clone());
-                                self.state.status_message = msg;
-                                self.state.mark_dirty();
-                            }
-                            Err(e) => {
-                                self.state.error_message = Some(format!("{e:#}"));
-                            }
-                        }
-                    }
-                }
-                PanelAction::CheckGithubRelease => {
-                    self.spawn_github_check(ctx.clone());
-                }
-                PanelAction::InstallGithubRelease => {
-                    self.spawn_github_install(ctx.clone());
-                }
-                PanelAction::RollbackSpektrafilmOverlay => {
-                    let overlay = self.state.store.spektrafilm_overlay_dir();
-                    match rollback_overlay(&overlay) {
-                        Ok(()) => {
-                            self.reload_profile_catalogs();
-                            self.state.updater_status = Some("Vorheriger Stand wiederhergestellt.".into());
-                            self.state.mark_dirty();
-                        }
-                        Err(e) => self.state.error_message = Some(format!("{e:#}")),
-                    }
-                }
-                PanelAction::ResetSpektrafilmOverlay => {
-                    let overlay = self.state.store.spektrafilm_overlay_dir();
-                    match reset_overlay(&overlay) {
-                        Ok(()) => {
-                            self.reload_profile_catalogs();
-                            self.state.updater_status = Some("Auf gebündelte Standard-Profile zurückgesetzt.".into());
-                            self.state.mark_dirty();
-                        }
-                        Err(e) => self.state.error_message = Some(format!("{e:#}")),
-                    }
-                }
-                PanelAction::LoadDepthMapDialog => {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Tiefenkarte (.png, .jpg, .tif)", &["png", "jpg", "jpeg", "tif", "tiff"])
-                        .pick_file()
-                    {
-                        match DepthMapBuf::from_image_file(&path) {
-                            Ok(dm) => {
-                                let name = path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .to_string();
-                                self.depth_map = Some((path, Arc::new(dm)));
-                                self.state.depth_map_name = Some(name.clone());
-                                self.state.recipe.vintage_bokeh.depth_source = DepthSource::ExternalMap;
-                                self.state.recipe.vintage_bokeh.active = true;
-                                self.state.status_message = format!("Tiefenkarte geladen: {name}");
-                                self.state.mark_dirty();
-                            }
-                            Err(e) => {
-                                self.state.error_message =
-                                    Some(format!("Tiefenkarte konnte nicht geladen werden: {e:#}"));
-                            }
-                        }
-                    }
-                }
-                PanelAction::ClearDepthMap => {
-                    self.depth_map = None;
-                    self.state.depth_map_name = None;
-                    self.state.recipe.vintage_bokeh.depth_source = DepthSource::RadialZone;
-                    self.state.status_message = "Tiefenkarte entfernt (Optische Fokus-Zone aktiv)".into();
-                    self.state.mark_dirty();
-                }
-            });
 
-        // Central darkroom preview canvas
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                canvas::show_canvas(
-                    ui,
-                    &mut self.state,
-                    self.processed_tex.as_ref(),
-                    self.original_tex.as_ref(),
-                    self.histogram.as_ref(),
-                    self.depth_map.as_ref().map(|(_, dm)| dm.as_ref()),
-                );
-            });
+        if theme_cfg.glass_ui {
+            // === VARIANTE A: Full-bleed Canvas + Floating Semi-Transparent Smoked-Glass UI ===
+            let glass_shadow = if theme_cfg.tactile_shadows {
+                egui::epaint::Shadow {
+                    offset: [0, 8],
+                    blur: 22,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                }
+            } else {
+                egui::epaint::Shadow::NONE
+            };
+            let glass_r = CornerRadius::same(theme_cfg.corner_radius.saturating_add(4));
+            let top_bar_est_h = if win_w < 1180.0 { 76.0 } else { 44.0 };
+            let bot_bar_h = 30.0_f32;
+            let right_inset = if self.state.inspector_collapsed {
+                12.0
+            } else {
+                panel_default + 18.0
+            };
+
+            // 1. Edge-to-edge full-window canvas underneath all floating smoked-glass overlays
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    canvas::show_canvas(
+                        ui,
+                        &mut self.state,
+                        self.processed_tex.as_ref(),
+                        self.original_tex.as_ref(),
+                        self.histogram.as_ref(),
+                        self.depth_map.as_ref().map(|(_, dm)| dm.as_ref()),
+                        [8.0, top_bar_est_h + 12.0, right_inset, bot_bar_h + 14.0],
+                    );
+                });
+
+            // 2. Floating semi-transparent top bar
+            let top_area = egui::Area::new(egui::Id::new("glass_top_bar"))
+                .fixed_pos(Pos2::new(8.0, 8.0))
+                .order(egui::Order::Middle)
+                .show(ctx, |ui| {
+                    let bar_w = (win_w - 16.0).max(200.0);
+                    Frame::new()
+                        .fill(theme_cfg.c_topbar_surface())
+                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
+                        .corner_radius(glass_r)
+                        .shadow(glass_shadow)
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            let inner_w = (bar_w - 22.0).max(160.0);
+                            ui.set_max_width(inner_w);
+                            ui.set_width(inner_w);
+                            self.show_top_bar_contents(ui, ctx, &theme_cfg);
+                        });
+                });
+            let actual_top_bottom = top_area.response.rect.bottom();
+
+            // 3. Floating semi-transparent bottom telemetry bar
+            let bot_y = (win_h - bot_bar_h - 8.0).max(actual_top_bottom + 8.0);
+            egui::Area::new(egui::Id::new("glass_status_bar"))
+                .fixed_pos(Pos2::new(8.0, bot_y))
+                .order(egui::Order::Middle)
+                .show(ctx, |ui| {
+                    let bar_w = (win_w - 16.0).max(200.0);
+                    Frame::new()
+                        .fill(theme_cfg.c_topbar_surface())
+                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
+                        .corner_radius(CornerRadius::same(theme_cfg.corner_radius.saturating_add(2)))
+                        .shadow(glass_shadow)
+                        .inner_margin(Margin::symmetric(12, 5))
+                        .show(ui, |ui| {
+                            let inner_w = (bar_w - 26.0).max(160.0);
+                            ui.set_max_width(inner_w);
+                            ui.set_width(inner_w);
+                            self.show_status_bar_contents(ui, &theme_cfg);
+                        });
+                });
+
+            // 4. Floating semi-transparent right studio inspector (collapsible for unobstructed viewing)
+            if !self.state.inspector_collapsed {
+                let insp_top = actual_top_bottom + 8.0;
+                let insp_h = (bot_y - insp_top - 8.0).max(120.0);
+                let insp_w = panel_default;
+                let insp_x = (win_w - insp_w - 8.0).max(8.0);
+                let mut panel_action = PanelAction::None;
+
+                egui::Area::new(egui::Id::new("glass_inspector"))
+                    .fixed_pos(Pos2::new(insp_x, insp_top))
+                    .order(egui::Order::Middle)
+                    .show(ctx, |ui| {
+                        Frame::new()
+                            .fill(theme_cfg.c_panel_surface())
+                            .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
+                            .corner_radius(glass_r)
+                            .shadow(glass_shadow)
+                            .inner_margin(Margin::symmetric(10, 10))
+                            .show(ui, |ui| {
+                                let inner_w = (insp_w - 22.0).max(180.0);
+                                let inner_h = (insp_h - 22.0).max(80.0);
+                                ui.set_max_width(inner_w);
+                                ui.set_width(inner_w);
+                                ui.set_min_height(inner_h);
+                                ui.set_max_height(inner_h);
+                                panel_action = panels::show_right_panel(ui, &mut self.state);
+                            });
+                    });
+                self.handle_panel_action(panel_action, ctx);
+            } else {
+                // Tiny unobtrusive floating glass expand pill at top-right
+                egui::Area::new(egui::Id::new("glass_inspector_pill"))
+                    .anchor(Align2::RIGHT_TOP, Vec2::new(-12.0, actual_top_bottom + 10.0))
+                    .order(egui::Order::Middle)
+                    .show(ctx, |ui| {
+                        Frame::new()
+                            .fill(theme_cfg.c_panel_surface())
+                            .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
+                            .corner_radius(glass_r)
+                            .shadow(glass_shadow)
+                            .inner_margin(Margin::symmetric(6, 5))
+                            .show(ui, |ui| {
+                                if pill_button(ui, &theme_cfg, "‹ Inspector", false).clicked() {
+                                    self.state.inspector_collapsed = false;
+                                }
+                            });
+                    });
+            }
+        } else {
+            // === CLASSIC DOCKED DARKROOM LAYOUT ===
+            egui::TopBottomPanel::top("top_bar")
+                .frame(
+                    Frame::new()
+                        .fill(theme_cfg.c_topbar())
+                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
+                        .inner_margin(Margin::symmetric(10, 7)),
+                )
+                .show(ctx, |ui| {
+                    self.show_top_bar_contents(ui, ctx, &theme_cfg);
+                });
+
+            egui::TopBottomPanel::bottom("status_bar")
+                .frame(
+                    Frame::new()
+                        .fill(theme_cfg.c_topbar())
+                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
+                        .inner_margin(Margin::symmetric(12, 5)),
+                )
+                .show(ctx, |ui| {
+                    self.show_status_bar_contents(ui, &theme_cfg);
+                });
+
+            let mut panel_action = PanelAction::None;
+            egui::SidePanel::right("controls_panel")
+                .frame(
+                    Frame::new()
+                        .fill(theme_cfg.c_panel())
+                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
+                        .inner_margin(Margin::symmetric(10, 10)),
+                )
+                .resizable(true)
+                .default_width(panel_default)
+                .min_width(panel_min)
+                .max_width(panel_max)
+                .show(ctx, |ui| {
+                    panel_action = panels::show_right_panel(ui, &mut self.state);
+                });
+            self.handle_panel_action(panel_action, ctx);
+
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    canvas::show_canvas(
+                        ui,
+                        &mut self.state,
+                        self.processed_tex.as_ref(),
+                        self.original_tex.as_ref(),
+                        self.histogram.as_ref(),
+                        self.depth_map.as_ref().map(|(_, dm)| dm.as_ref()),
+                        [0.0; 4],
+                    );
+                });
+        }
 
         // Modal dialogs
         match export_dialog::show_dialogs(ctx, &mut self.state, self.busy_export) {
@@ -1226,6 +1393,13 @@ fn locate_f64_cli() -> Option<PathBuf> {
     None
 }
 
+fn os_flag_path(flag: &str, path: &Path) -> OsString {
+    let mut s = OsString::from(flag);
+    s.push("=");
+    s.push(path.as_os_str());
+    s
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_f64_subprocess(
     f64_bin: &Path,
@@ -1243,28 +1417,49 @@ fn run_f64_subprocess(
     ));
     std::fs::write(&tmp_recipe, recipe.to_json_pretty()?)?;
 
+    let fmt_arg = match recipe.export.format {
+        ExportFormat::Jpeg => "jpeg",
+        ExportFormat::Png8 => "png8",
+        ExportFormat::Png16 => "png16",
+        ExportFormat::Tiff16 => "tiff16",
+    };
+
     let mut cmd = Command::new(f64_bin);
-    cmd.args([
-        "render",
-        "--input",
-        input.to_str().unwrap_or_default(),
-        "--output",
-        output.to_str().unwrap_or_default(),
-        "--recipe",
-        tmp_recipe.to_str().unwrap_or_default(),
-        "--backend",
-        "cpu-f64",
-        "--data-dir",
-        data_dir.to_str().unwrap_or_default(),
-        "--user-dir",
-        user_dir.to_str().unwrap_or_default(),
-        "--overwrite",
-        "--json",
-    ]);
+    cmd.arg("render")
+        .arg(os_flag_path("--input", input))
+        .arg(os_flag_path("--output", output))
+        .arg(os_flag_path("--recipe", &tmp_recipe))
+        .args(["--format", fmt_arg, "--backend", "cpu-f64"])
+        .arg(os_flag_path("--data-dir", data_dir))
+        .arg(os_flag_path("--user-dir", user_dir))
+        .args(["--overwrite", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(dp) = depth_map {
-        cmd.args(["--depth-map", dp.to_str().unwrap_or_default()]);
+        cmd.arg(os_flag_path("--depth-map", dp));
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
     let mut child = cmd.spawn()?;
+    let stdout_handle = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = s.read_to_string(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = s.read_to_string(&mut buf);
+            buf
+        })
+    });
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -1275,6 +1470,13 @@ fn run_f64_subprocess(
         }
         if let Some(status) = child.try_wait()? {
             let _ = std::fs::remove_file(&tmp_recipe);
+            let stdout_str = stdout_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let stderr_str = stderr_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+
             if status.success() {
                 return Ok(format!(
                     "f64 Referenz-Export abgeschlossen ({}): {}",
@@ -1282,7 +1484,27 @@ fn run_f64_subprocess(
                     output.display()
                 ));
             } else {
-                anyhow::bail!("spektrafilm-f64 beendet mit Status {status}");
+                // Persist full diagnostics so any rare edge case can be inspected
+                let log_path = user_dir.join("last_f64_export_error.log");
+                let _ = std::fs::write(
+                    &log_path,
+                    format!(
+                        "status: {status}\ninput: {}\noutput: {}\n--- STDERR ---\n{stderr_str}\n--- STDOUT ---\n{stdout_str}\n",
+                        input.display(),
+                        output.display()
+                    ),
+                );
+                let detail: String = stderr_str
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty() && !l.contains("WARN wgpu_hal"))
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                if detail.is_empty() {
+                    anyhow::bail!("spektrafilm-f64 beendet mit Status {status}");
+                } else {
+                    anyhow::bail!("spektrafilm-f64 ({status}): {detail}");
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(80));
