@@ -104,3 +104,39 @@ fn test_undo_redo_and_bokeh_preset_switching() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_neutral_original_import_and_stock_selection() {
+    let tmp = std::env::temp_dir().join(format!("sf_gui_neutral_{}", std::process::id()));
+    let store = UserStore::new(&tmp);
+    let mut state = StudioAppState::new(store, vec![], vec![]);
+
+    // App starts in clean Original state (no film applied yet)
+    assert!(!state.recipe.film_active);
+    assert!(state.recipe.is_pure_passthrough());
+    assert_eq!(state.active_film_display_name(), "Kein Film (Original)");
+
+    // Selecting a film activates film simulation
+    state.select_film_profile("kodak_portra_400");
+    assert!(state.recipe.film_active);
+    assert_eq!(state.recipe.film_profile, "kodak_portra_400");
+
+    // Selecting "none" returns to Original cleanly
+    state.select_film_profile("none");
+    assert!(!state.recipe.film_active);
+    assert_eq!(state.active_film_display_name(), "Kein Film (Original)");
+
+    // Importing a new image resets to neutral Original while keeping export color space
+    state.select_film_profile("fujifilm_velvia_100");
+    state.set_color_space(spektrafilm_studio::WorkingColorSpace::Srgb);
+    state.reset_to_original_for_import();
+    assert!(!state.recipe.film_active);
+    assert!(state.recipe.is_pure_passthrough());
+    assert_eq!(
+        state.recipe.export.output_color_space,
+        spektrafilm_studio::WorkingColorSpace::Srgb
+    );
+    assert!(!state.can_undo());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

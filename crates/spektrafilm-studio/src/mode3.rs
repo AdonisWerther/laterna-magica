@@ -44,6 +44,17 @@ pub fn render_lut_plus_analog_optics(
         );
     }
 
+    // Highlight boost for SDR JPG/PNG inputs before diffusion & halation
+    let hal = &recipe.runtime.film_render.halation;
+    if hal.boost_ev > 0.0 {
+        img = diffusion::boost_highlights(
+            &img,
+            hal.boost_ev as f64,
+            hal.boost_range as f64,
+            hal.protect_ev as f64,
+        );
+    }
+
     // Linear pre-LUT Black Pro Mist / optical diffusion
     if recipe.runtime.camera.diffusion_filter.active
         && recipe.runtime.camera.diffusion_filter.strength > 0.0
@@ -53,7 +64,6 @@ pub fn render_lut_plus_analog_optics(
     }
 
     // Linear pre-LUT physical film halation & scatter
-    let hal = &recipe.runtime.film_render.halation;
     if hal.active && (hal.halation_amount > 0.0 || hal.scatter_amount > 0.0) {
         img = diffusion::apply_halation_um(
             &img,
@@ -149,16 +159,21 @@ fn apply_color_preserving_spektrafilm_grain(
         });
 
     // 2. Run authentic Spektrafilm Poisson-binomial dye-cloud particle model
-    let grained_density = grain::apply_grain_to_density(
+    let grained_density = grain::apply_grain_to_density_full(
         &density,
         pixel_size_um,
         gr.agx_particle_area_um2,
         gr.agx_particle_scale,
+        gr.sublayers_active,
+        gr.agx_particle_scale_layers,
         [0.0, 0.0, 0.0],
         [D_MAX, D_MAX, D_MAX],
         gr.uniformity,
         gr.blur,
-        gr.n_sub_layers.max(1),
+        gr.blur_dye_clouds_um,
+        gr.micro_structure,
+        gr.mult_usm,
+        gr.n_sub_layers.clamp(1, 3),
         effective_mono,
         backend,
     );

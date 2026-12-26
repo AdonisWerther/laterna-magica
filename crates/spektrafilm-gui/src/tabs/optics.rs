@@ -1,5 +1,5 @@
 use egui::{ComboBox, RichText, Ui};
-use spektrafilm_studio::{DepthSource, WorkflowMode, bokeh_presets, ca_presets};
+use spektrafilm_studio::{DepthSource, WorkflowMode, bokeh_presets, ca_presets, halation_presets};
 
 use crate::components::{pill_button, section_card, studio_slider_f32, studio_slider_f64};
 use crate::panels::PanelAction;
@@ -40,6 +40,29 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
         "Halation (Lichthof) & Emulsions-Streuung",
         Some("Rückreflexion heller Lichtquellen an der Filmträger-Schicht (roter/oranger Lichthof)."),
         |ui| {
+            let h_presets = halation_presets();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                for preset in &h_presets {
+                    let h = &state.recipe.runtime.film_render.halation;
+                    let selected = if preset.active {
+                        h.active
+                            && (h.halation_amount - preset.halation_amount).abs() < 0.05
+                            && (h.halation_spatial_scale - preset.halation_spatial_scale).abs() < 0.1
+                    } else {
+                        !h.active
+                    };
+                    if pill_button(ui, &theme, &preset.label, selected)
+                        .on_hover_text(&preset.description)
+                        .clicked()
+                    {
+                        preset.apply_to_recipe(&mut state.recipe);
+                        changed = true;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+
             let hal = &mut state.recipe.runtime.film_render.halation;
             changed |= ui.checkbox(&mut hal.active, "Halation & Streuung aktiv").changed();
             if hal.active {
@@ -48,8 +71,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     &theme,
                     "Halation-Stärke",
                     &mut hal.halation_amount,
-                    0.0..=3.0,
-                    1.0,
+                    0.0..=4.0,
+                    1.5,
                     2,
                     "×",
                     "Intensität der rötlichen Lichthöfe um helle Lichter (z.B. CineStill/Vision3 Look).",
@@ -59,11 +82,33 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     &theme,
                     "Halation-Radius",
                     &mut hal.halation_spatial_scale,
-                    0.2..=3.0,
-                    1.0,
+                    0.2..=6.0,
+                    2.2,
                     2,
                     "×",
-                    "Ausdehnung des Lichthofs relativ zum gewählten Filmformat.",
+                    "Ausdehnung des Lichthofs relativ zum gewählten Filmformat (3.5–5× für CineStill-Look).",
+                );
+                changed |= studio_slider_f32(
+                    ui,
+                    &theme,
+                    "Spitzlicht-Boost (JPG/PNG)",
+                    &mut hal.boost_ev,
+                    0.0..=4.0,
+                    1.2,
+                    2,
+                    " EV",
+                    "Rekonstruiert reale HDR-Lichtquellen aus 8-Bit JPG/PNG-Spitzlichtern — entscheidend für sichtbare Halation!",
+                );
+                changed |= studio_slider_f32(
+                    ui,
+                    &theme,
+                    "Spitzlicht-Schwelle",
+                    &mut hal.protect_ev,
+                    0.5..=5.0,
+                    2.2,
+                    2,
+                    " EV",
+                    "Ab welcher Helligkeit über Mittelgrau der Boost greift (niedriger = mehr Lichter glühen; 1.8–2.4 EV ideal für JPG/PNG).",
                 );
                 changed |= studio_slider_f64(
                     ui,
@@ -74,7 +119,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     1.0,
                     2,
                     "×",
-                    "Feine Lichtstreuung direkt innerhalb der Emulsionsschicht.",
+                    "Feine Lichtstreuung direkt innerhalb der Emulsionsschicht (prägt die 8mm/16mm Film-Schärfe).",
                 );
                 changed |= studio_slider_f64(
                     ui,
@@ -88,7 +133,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     "Räumliche Breite der inneren Emulsionsstreuung.",
                 );
 
-                egui::CollapsingHeader::new("Feinabstimmung (R/G/B, Bounces & Highlight-Boost)")
+                egui::CollapsingHeader::new("Feinabstimmung (R/G/B-Anteile & Bounces)")
                     .default_open(false)
                     .show(ui, |ui| {
                         changed |= studio_slider_f64(
@@ -96,8 +141,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                             &theme,
                             "Rot-Anteil (R)",
                             &mut hal.halation_strength[0],
-                            0.0..=0.25,
-                            0.05,
+                            0.0..=0.35,
+                            0.085,
                             3,
                             "",
                             "Stärke der roten Lichthof-Komponente.",
@@ -107,8 +152,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                             &theme,
                             "Grün-Anteil (G)",
                             &mut hal.halation_strength[1],
-                            0.0..=0.15,
-                            0.015,
+                            0.0..=0.18,
+                            0.024,
                             3,
                             "",
                             "Stärke der grünen/gelblichen Lichthof-Komponente.",
@@ -123,28 +168,6 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                             3,
                             "",
                             "Stärke der blauen Lichthof-Komponente.",
-                        );
-                        changed |= studio_slider_f32(
-                            ui,
-                            &theme,
-                            "Highlight-Boost",
-                            &mut hal.boost_ev,
-                            0.0..=3.0,
-                            0.0,
-                            2,
-                            " EV",
-                            "Verstärkt sehr helle Spitzlichter für dramatischeres Glühen.",
-                        );
-                        changed |= studio_slider_f32(
-                            ui,
-                            &theme,
-                            "Highlight-Schutzgrenze",
-                            &mut hal.protect_ev,
-                            1.0..=8.0,
-                            4.0,
-                            1,
-                            " EV",
-                            "Schützt extrem helle Bereiche vor Übersteuerung durch Boost.",
                         );
                         changed |= studio_slider_f64(
                             ui,

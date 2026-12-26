@@ -60,6 +60,31 @@ fun OpticsTab(
             subtitle = "Physikalische Lichthof-Reflexion & innere Emulsionsstreuung."
         ) {
             val halActive = ed.getBool("runtime", "film_render", "halation", "active", default = true)
+            val halAmt = ed.getFloat("runtime", "film_render", "halation", "halation_amount", default = 1f)
+            val halScale = ed.getFloat("runtime", "film_render", "halation", "halation_spatial_scale", default = 1f)
+            if (state.catalog.halationPresets.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (preset in state.catalog.halationPresets) {
+                        val pActive = preset.rawJson.optBoolean("active", true)
+                        val pAmt = preset.rawJson.optDouble("halation_amount", 1.0).toFloat()
+                        val pScale = preset.rawJson.optDouble("halation_spatial_scale", 1.5).toFloat()
+                        val sel = if (pActive) {
+                            halActive && kotlin.math.abs(halAmt - pAmt) < 0.05f && kotlin.math.abs(halScale - pScale) < 0.1f
+                        } else {
+                            !halActive
+                        }
+                        PillChip(
+                            label = preset.label,
+                            selected = sel,
+                            onClick = { vm.applyHalationPreset(preset) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             StudioToggleRow(
                 label = "Halation & Streuung aktiv",
                 checked = halActive,
@@ -70,9 +95,9 @@ fun OpticsTab(
             if (halActive) {
                 StudioSlider(
                     label = "Halation-Stärke",
-                    value = ed.getFloat("runtime", "film_render", "halation", "halation_amount", default = 1f),
-                    valueRange = 0f..3f,
-                    defaultValue = 1f,
+                    value = halAmt,
+                    valueRange = 0f..4f,
+                    defaultValue = 1.5f,
                     unit = "×",
                     onValueChange = { v ->
                         vm.editRecipe { it.setFloat(v, "runtime", "film_render", "halation", "halation_amount") }
@@ -80,12 +105,32 @@ fun OpticsTab(
                 )
                 StudioSlider(
                     label = "Halation-Radius",
-                    value = ed.getFloat("runtime", "film_render", "halation", "halation_spatial_scale", default = 1f),
-                    valueRange = 0.2f..3f,
-                    defaultValue = 1f,
+                    value = halScale,
+                    valueRange = 0.2f..6f,
+                    defaultValue = 2.2f,
                     unit = "×",
                     onValueChange = { v ->
                         vm.editRecipe { it.setFloat(v, "runtime", "film_render", "halation", "halation_spatial_scale") }
+                    }
+                )
+                StudioSlider(
+                    label = "Spitzlicht-Boost (JPG/PNG)",
+                    value = ed.getFloat("runtime", "film_render", "halation", "boost_ev", default = 0f),
+                    valueRange = 0f..4f,
+                    defaultValue = 1.2f,
+                    unit = " EV",
+                    onValueChange = { v ->
+                        vm.editRecipe { it.setFloat(v, "runtime", "film_render", "halation", "boost_ev") }
+                    }
+                )
+                StudioSlider(
+                    label = "Spitzlicht-Schwelle",
+                    value = ed.getFloat("runtime", "film_render", "halation", "protect_ev", default = 2.2f),
+                    valueRange = 0.5f..5f,
+                    defaultValue = 2.2f,
+                    unit = " EV",
+                    onValueChange = { v ->
+                        vm.editRecipe { it.setFloat(v, "runtime", "film_render", "halation", "protect_ev") }
                     }
                 )
                 StudioSlider(
@@ -96,16 +141,6 @@ fun OpticsTab(
                     unit = "×",
                     onValueChange = { v ->
                         vm.editRecipe { it.setFloat(v, "runtime", "film_render", "halation", "scatter_amount") }
-                    }
-                )
-                StudioSlider(
-                    label = "Highlight-Boost",
-                    value = ed.getFloat("runtime", "film_render", "halation", "boost_ev", default = 0f),
-                    valueRange = 0f..3f,
-                    defaultValue = 0f,
-                    unit = " EV",
-                    onValueChange = { v ->
-                        vm.editRecipe { it.setFloat(v, "runtime", "film_render", "halation", "boost_ev") }
                     }
                 )
             }

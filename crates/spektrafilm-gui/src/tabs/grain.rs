@@ -49,25 +49,48 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 changed |= studio_slider_f32(
                     ui,
                     &theme,
-                    "Korn-Weichheit (Pixel-Blur)",
+                    "Korn-Weichheit (Clump-Blur)",
                     &mut gr.blur,
                     0.0..=2.0,
-                    0.65,
+                    0.75,
                     2,
                     " px",
-                    "Macht die Kornstruktur organischer oder knackiger.",
+                    "Verschmilzt Bilddetails & Korn organisch zu einer durchgehenden Emulsionsschicht.",
                 );
 
                 changed |= studio_slider_f32(
                     ui,
                     &theme,
-                    "Farbwolken-Weichheit",
+                    "Farbwolken-Weichheit (8mm/16mm)",
                     &mut gr.blur_dye_clouds_um,
                     0.0..=4.0,
-                    1.0,
+                    1.6,
                     2,
                     " µm",
-                    "Physikalische Ausdehnung der Farbstoffwolken in der Emulsion.",
+                    "Physikalische Farbstoffwolken-Größe — skaliert automatisch mit 1/Filmformat für echten 8mm/16mm-Look.",
+                );
+
+                changed |= studio_slider_f32(
+                    ui,
+                    &theme,
+                    "Acutance-Schärfung (Mult-USM)",
+                    &mut gr.mult_usm[1],
+                    0.0..=2.5,
+                    1.1,
+                    2,
+                    "×",
+                    "Chemische Kanten-Rückgewinnung (Darktable-Paar zum Clump-Blur) für organische analoge Schärfe.",
+                );
+                changed |= studio_slider_f32(
+                    ui,
+                    &theme,
+                    "Acutance-Radius",
+                    &mut gr.mult_usm[0],
+                    0.2..=2.0,
+                    0.7,
+                    2,
+                    " px",
+                    "Radius der multiplikativen Emulsions-Unscharfmaske.",
                 );
 
                 changed |= ui

@@ -22,6 +22,8 @@ pub struct ProfileSummary {
     pub is_bw: bool,
     pub is_paper_or_print: bool,
     pub is_user_override: bool,
+    pub is_approximate: bool,
+    pub antihalation: String,
 }
 
 impl ProfileSummary {
@@ -47,6 +49,8 @@ impl ProfileSummary {
             is_bw: prof.is_bw(),
             is_paper_or_print,
             is_user_override,
+            is_approximate: prof.is_approximate(),
+            antihalation: prof.info.antihalation.clone(),
         }
     }
 
@@ -64,8 +68,13 @@ impl ProfileSummary {
         } else if self.is_positive {
             "DIA"
         } else if self.usage.eq_ignore_ascii_case("cinema")
+            || self.usage.eq_ignore_ascii_case("cine")
             || self.id.contains("vision3")
             || self.id.contains("verita")
+            || self.id.contains("eterna")
+            || self.id.contains("exr_")
+            || self.id.contains("f64d")
+            || self.id.contains("reala_500d")
         {
             "KINO"
         } else {
@@ -81,8 +90,13 @@ impl ProfileSummary {
         } else if self.is_positive {
             "Dia / Positiv"
         } else if self.usage.eq_ignore_ascii_case("cinema")
+            || self.usage.eq_ignore_ascii_case("cine")
             || self.id.contains("vision3")
             || self.id.contains("verita")
+            || self.id.contains("eterna")
+            || self.id.contains("exr_")
+            || self.id.contains("f64d")
+            || self.id.contains("reala_500d")
         {
             "Kino (Motion Picture)"
         } else {
@@ -112,6 +126,9 @@ pub struct FilmFormatPreset {
     pub label: String,
     pub short_label: String,
     pub width_mm: f32,
+    /// Authentic optical film-plane lens softness in µm for small-format lenses (0.0 for 35mm+).
+    #[serde(default)]
+    pub recommended_lens_blur_um: f32,
     pub aspect_hint: String,
     pub description: String,
 }
@@ -123,14 +140,16 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "8mm (Regular 8)".into(),
             short_label: "8mm".into(),
             width_mm: 4.8,
+            recommended_lens_blur_um: 5.5,
             aspect_hint: "4:3".into(),
-            description: "Klassischer Normal-8-Schmalfilm — sehr grobes Korn, starke Halation & organischer Vintage-Look.".into(),
+            description: "Klassischer Normal-8-Schmalfilm — weiche Schmalfilm-Optik, grobe Farbwolken & starke Halation.".into(),
         },
         FilmFormatPreset {
             id: "super8".into(),
             label: "Super 8".into(),
             short_label: "Super 8".into(),
             width_mm: 5.79,
+            recommended_lens_blur_um: 4.5,
             aspect_hint: "4:3".into(),
             description: "Kodak Super-8-Format (5,79 mm Bildbreite) — ausgeprägtes Cine-Korn & weiche Mikrokontraste.".into(),
         },
@@ -139,14 +158,16 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "16mm Cine".into(),
             short_label: "16mm".into(),
             width_mm: 10.26,
+            recommended_lens_blur_um: 3.0,
             aspect_hint: "4:3".into(),
-            description: "Standard-16mm-Film (10,26 mm) — authentische Dokumentarfilm-Textur.".into(),
+            description: "Standard-16mm-Film (10,26 mm) — authentische Dokumentarfilm-Textur & organische Auflösung.".into(),
         },
         FilmFormatPreset {
             id: "super16".into(),
             label: "Super 16".into(),
             short_label: "Super 16".into(),
             width_mm: 12.52,
+            recommended_lens_blur_um: 2.2,
             aspect_hint: "1.66:1".into(),
             description: "Super-16-Kinoformat (12,52 mm) — beliebter Indie-Film-Look mit sichtbarer Struktur.".into(),
         },
@@ -155,14 +176,16 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "35mm Halbformat".into(),
             short_label: "Halb".into(),
             width_mm: 24.0,
+            recommended_lens_blur_um: 1.0,
             aspect_hint: "3:4".into(),
-            description: "Halbformat 18×24 mm (Olympus Pen / Pentax 17) — lebendiges Korn bei guter Schärfe.".into(),
+            description: "Halbformat 18×24 mm (Olympus Pen / Pentax 17) — lebendiges Korn & Kompaktkamera-Charakter.".into(),
         },
         FilmFormatPreset {
             id: "super35".into(),
             label: "Super 35 (Cine)".into(),
             short_label: "Super 35".into(),
             width_mm: 24.89,
+            recommended_lens_blur_um: 0.6,
             aspect_hint: "1.85:1".into(),
             description: "Kino-35mm (24,89 mm, 4-perf / 3-perf) — klassischer Hollywood-Kinolook.".into(),
         },
@@ -171,6 +194,7 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "35mm Kleinbild".into(),
             short_label: "35mm".into(),
             width_mm: 36.0,
+            recommended_lens_blur_um: 0.0,
             aspect_hint: "3:2".into(),
             description: "Standard-Kleinbild 24×36 mm — ausgewogene analoge Schärfe & feines Korn.".into(),
         },
@@ -179,6 +203,7 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "Mittelformat 6×4,5 / 6×6".into(),
             short_label: "6×6".into(),
             width_mm: 56.0,
+            recommended_lens_blur_um: 0.0,
             aspect_hint: "1:1 / 4:3".into(),
             description: "120er Rollfilm (56 mm) — feinere Körnung & ruhige Tonwertübergänge.".into(),
         },
@@ -187,6 +212,7 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "Mittelformat 6×7".into(),
             short_label: "6×7".into(),
             width_mm: 70.0,
+            recommended_lens_blur_um: 0.0,
             aspect_hint: "7:6".into(),
             description: "Mamiya RZ67 / Pentax 67 Format (70 mm) — hohe Detailtiefe & sanfte Textur.".into(),
         },
@@ -195,6 +221,7 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "Mittelformat 6×9".into(),
             short_label: "6×9".into(),
             width_mm: 84.0,
+            recommended_lens_blur_um: 0.0,
             aspect_hint: "3:2".into(),
             description: "Fuji GW690 Format (84 mm) — extrem feines Korn bei voller 3:2-Proportion.".into(),
         },
@@ -203,6 +230,7 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "Großformat 4×5\"".into(),
             short_label: "4×5\"".into(),
             width_mm: 120.0,
+            recommended_lens_blur_um: 0.0,
             aspect_hint: "5:4".into(),
             description: "Planfilm 4×5 Zoll (120 mm) — minimalstes Korn & maximale Auflösung.".into(),
         },
@@ -211,6 +239,7 @@ pub fn film_format_presets() -> Vec<FilmFormatPreset> {
             label: "Großformat 8×10\"".into(),
             short_label: "8×10\"".into(),
             width_mm: 240.0,
+            recommended_lens_blur_um: 0.0,
             aspect_hint: "5:4".into(),
             description: "Planfilm 8×10 Zoll (240 mm) — nahezu kornfreier Kontaktabzug-Charakter.".into(),
         },
@@ -1029,4 +1058,229 @@ pub fn starter_looks() -> Vec<StarterLook> {
             recipe: proj_8mm,
         },
     ]
+}
+
+/// Curated physical Halation + SDR Highlight-Boost presets so halation works immediately on JPG/PNG & RAW.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HalationPreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub active: bool,
+    pub halation_amount: f64,
+    pub halation_spatial_scale: f64,
+    pub scatter_amount: f64,
+    pub scatter_spatial_scale: f64,
+    pub halation_strength: [f64; 3],
+    pub boost_ev: f32,
+    pub protect_ev: f32,
+}
+
+impl HalationPreset {
+    pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        let h = &mut recipe.runtime.film_render.halation;
+        h.active = self.active;
+        h.halation_amount = self.halation_amount;
+        h.halation_spatial_scale = self.halation_spatial_scale;
+        h.scatter_amount = self.scatter_amount;
+        h.scatter_spatial_scale = self.scatter_spatial_scale;
+        h.halation_strength = self.halation_strength;
+        h.boost_ev = self.boost_ev;
+        h.protect_ev = self.protect_ev;
+    }
+}
+
+pub fn halation_presets() -> Vec<HalationPreset> {
+    vec![
+        HalationPreset {
+            id: "off".into(),
+            label: "Aus".into(),
+            description: "Deaktiviert Lichthof, Emulsions-Streuung und Spitzlicht-Boost.".into(),
+            active: false,
+            halation_amount: 0.0,
+            halation_spatial_scale: 1.0,
+            scatter_amount: 0.0,
+            scatter_spatial_scale: 1.0,
+            halation_strength: [0.05, 0.015, 0.0],
+            boost_ev: 0.0,
+            protect_ev: 2.2,
+        },
+        HalationPreset {
+            id: "subtle".into(),
+            label: "Subtil (Modern)".into(),
+            description: "Dezente Lichthof-Wärme wie bei modernen Filmen mit starker Antihalationsschicht (Portra / Ektar).".into(),
+            active: true,
+            halation_amount: 1.2,
+            halation_spatial_scale: 1.8,
+            scatter_amount: 1.0,
+            scatter_spatial_scale: 1.0,
+            halation_strength: [0.070, 0.020, 0.0],
+            boost_ev: 1.2,
+            protect_ev: 2.1,
+        },
+        HalationPreset {
+            id: "classic".into(),
+            label: "Klassisch 35mm".into(),
+            description: "Authentischer roter Lichthof um helle Lampen, Fenster und Sonnenreflexe (Gold / Ultramax Look).".into(),
+            active: true,
+            halation_amount: 2.0,
+            halation_spatial_scale: 3.0,
+            scatter_amount: 1.0,
+            scatter_spatial_scale: 1.0,
+            halation_strength: [0.125, 0.034, 0.0],
+            boost_ev: 2.0,
+            protect_ev: 1.9,
+        },
+        HalationPreset {
+            id: "cinestill".into(),
+            label: "CineStill (Ohne Remjet)".into(),
+            description: "Ikonischer breiter rot-oranger Kino-Lichthof ohne Remjet-Schutzschicht (CineStill 800T / 400D).".into(),
+            active: true,
+            halation_amount: 2.6,
+            halation_spatial_scale: 4.8,
+            scatter_amount: 1.0,
+            scatter_spatial_scale: 1.0,
+            halation_strength: [0.220, 0.058, 0.004],
+            boost_ev: 3.0,
+            protect_ev: 1.6,
+        },
+        HalationPreset {
+            id: "neon".into(),
+            label: "Stark / Nachtlicht".into(),
+            description: "Kräftiges Glühen für Neonlichter, Scheinwerfer und kontrastreiche SDR-JPGs.".into(),
+            active: true,
+            halation_amount: 3.2,
+            halation_spatial_scale: 5.8,
+            scatter_amount: 1.1,
+            scatter_spatial_scale: 1.1,
+            halation_strength: [0.280, 0.078, 0.008],
+            boost_ev: 3.5,
+            protect_ev: 1.4,
+        },
+    ]
+}
+
+/// Embedded upstream + Negs per-stock RMS granularity table (`data/presets/grain.toml`).
+const GRAIN_PRESETS_TOML: &str = include_str!("../../../data/presets/grain.toml");
+
+fn parse_grain_rms_table() -> std::collections::HashMap<String, [f64; 3]> {
+    let mut map = std::collections::HashMap::new();
+    let mut current_section: Option<String> = None;
+    for raw_line in GRAIN_PRESETS_TOML.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let sec = line[1..line.len() - 1].trim().to_string();
+            current_section = Some(sec);
+            continue;
+        }
+        if let Some(ref sec) = current_section {
+            if let Some(rest) = line.strip_prefix("rms_granularity") {
+                if let Some(eq_idx) = rest.find('=') {
+                    let val = rest[eq_idx + 1..].trim();
+                    if let (Some(l), Some(r)) = (val.find('['), val.rfind(']')) {
+                        let nums: Vec<f64> = val[l + 1..r]
+                            .split(',')
+                            .filter_map(|s| s.trim().parse::<f64>().ok())
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                            .collect();
+                        if !nums.is_empty() {
+                            let last = *nums.last().unwrap();
+                            map.insert(
+                                sec.clone(),
+                                [
+                                    nums[0],
+                                    nums.get(1).copied().unwrap_or(last),
+                                    nums.get(2).copied().unwrap_or(last),
+                                ],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Look up datasheet diffuse RMS granularity (`[R, G, B]`) for a film stock ID from `grain.toml`.
+pub fn stock_rms_granularity(stock_id: &str) -> Option<[f64; 3]> {
+    static TABLE: std::sync::LazyLock<std::collections::HashMap<String, [f64; 3]>> =
+        std::sync::LazyLock::new(parse_grain_rms_table);
+    TABLE.get(stock_id).copied()
+}
+
+/// Apply authentic per-stock physical defaults (positive slide scan routing, stock RMS granularity,
+/// multi-sublayer emulsion, and antihalation baseline) when a user selects a film stock.
+pub fn apply_stock_physical_defaults(recipe: &mut StudioRecipe, summary: &ProfileSummary) {
+    recipe.film_profile = summary.id.clone();
+    recipe.film_active = true;
+    recipe.print_profile = None;
+    recipe.runtime.film_render.development_time = None;
+
+    // 1. Positive / slide film routing (prevents negative-paper inversion)
+    if summary.is_positive {
+        recipe.scan_film = true;
+        recipe.force_print_positive = false;
+    } else {
+        recipe.scan_film = false;
+    }
+
+    // 2. Per-stock physical grain crystal area from datasheet RMS granularity
+    let gr = &mut recipe.runtime.film_render.grain;
+    gr.sublayers_active = true;
+    gr.n_sub_layers = 3;
+    if let Some(rms) = stock_rms_granularity(&summary.id) {
+        let rms_mean = if summary.is_bw {
+            rms[0]
+        } else {
+            (rms[0] + rms[1] + rms[2]) / 3.0
+        };
+        let base_area = if summary.is_bw {
+            (0.18 * (rms_mean / 10.0).powf(1.25)).clamp(0.06, 0.85)
+        } else {
+            (0.16 * (rms_mean / 4.5).powf(1.35)).clamp(0.06, 0.70)
+        };
+        gr.agx_particle_area_um2 = (base_area * 100.0).round() / 100.0;
+        if summary.is_bw {
+            gr.agx_particle_scale = [1.2, 1.2, 1.2];
+        } else {
+            let r_ratio = (rms[0] / rms_mean.max(0.5)).clamp(0.6, 2.2);
+            let g_ratio = (rms[1] / rms_mean.max(0.5)).clamp(0.6, 2.2);
+            let b_ratio = (rms[2] / rms_mean.max(0.5)).clamp(0.6, 2.5);
+            gr.agx_particle_scale = [1.4 * r_ratio, 1.4 * g_ratio, 2.4 * b_ratio];
+        }
+    }
+
+    // 3. Per-stock antihalation physical baseline
+    let hal = &mut recipe.runtime.film_render.halation;
+    if hal.active {
+        match summary.antihalation.to_ascii_lowercase().as_str() {
+            "no" | "none" => {
+                // CineStill 800T / 400D (remjet removed): signature bold red halation
+                hal.halation_amount = 2.6;
+                hal.halation_spatial_scale = 4.5;
+                hal.halation_strength = [0.22, 0.058, 0.004];
+                hal.boost_ev = 2.8;
+                hal.protect_ev = 1.7;
+            }
+            "weak" => {
+                hal.halation_amount = 1.7;
+                hal.halation_spatial_scale = 2.6;
+                hal.halation_strength = [0.10, 0.028, 0.0];
+                hal.boost_ev = 1.7;
+                hal.protect_ev = 2.0;
+            }
+            _ => {
+                // "strong" modern antihalation (Portra, Ektar, Acros, T-Max): subtle warm glow
+                hal.halation_amount = 1.1;
+                hal.halation_spatial_scale = 1.8;
+                hal.halation_strength = [0.065, 0.018, 0.0];
+                hal.boost_ev = 1.1;
+                hal.protect_ev = 2.1;
+            }
+        }
+    }
 }

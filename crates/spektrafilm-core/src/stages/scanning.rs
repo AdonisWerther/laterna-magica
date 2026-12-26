@@ -182,7 +182,7 @@ pub fn scan(
     // Use the full-precision f64 illuminant — the f32 → f64 promotion of
     // the f32 constants drops ~7 digits per sample and accumulates ~5e-6
     // of drift in the scan stage after the 81-wavelength reduction.
-    let illuminant: Vec<f64> = select_illuminant_f64(&profile.info.viewing_illuminant).to_vec();
+    let illuminant: Vec<f64> = select_illuminant_f64(&profile.info.viewing_illuminant).into_owned();
     let n_wl = illuminant
         .len()
         .min(channel_density.len())
@@ -429,22 +429,12 @@ pub fn process(
     scan(density_cmy, profile, params, backend, color_ref, gamut)
 }
 
-fn select_illuminant(name: &str) -> &'static [f32] {
-    match name {
-        "D50" => &spectral::ILLUMINANT_D50,
-        "D55" => &spectral::ILLUMINANT_D55,
-        "D65" => &spectral::ILLUMINANT_D65,
-        _ => &spectral::ILLUMINANT_D50,
-    }
+fn select_illuminant(name: &str) -> std::borrow::Cow<'static, [f32]> {
+    crate::illuminants::select_illuminant_f32(name, true)
 }
 
-pub fn select_illuminant_f64(name: &str) -> &'static [f64] {
-    match name {
-        "D50" => &spectral::ILLUMINANT_D50_F64,
-        "D55" => &spectral::ILLUMINANT_D55_F64,
-        "D65" => &spectral::ILLUMINANT_D65_F64,
-        _ => &spectral::ILLUMINANT_D50_F64,
-    }
+pub fn select_illuminant_f64(name: &str) -> std::borrow::Cow<'static, [f64]> {
+    crate::illuminants::select_illuminant_f64(name, true)
 }
 
 fn output_colorspace_from_xyz_f64(name: &str) -> [[f64; 3]; 3] {

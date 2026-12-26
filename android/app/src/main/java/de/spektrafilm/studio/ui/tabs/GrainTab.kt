@@ -63,13 +63,23 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Farbwolken-Weichheit",
-                    value = ed.getFloat("runtime", "film_render", "grain", "blur_dye_clouds_um", default = 1f),
+                    label = "Farbwolken-Weichheit (8mm/16mm)",
+                    value = ed.getFloat("runtime", "film_render", "grain", "blur_dye_clouds_um", default = 1.6f),
                     valueRange = 0f..4f,
-                    defaultValue = 1f,
+                    defaultValue = 1.6f,
                     unit = " µm",
                     onValueChange = { v ->
                         vm.editRecipe { it.setFloat(v, "runtime", "film_render", "grain", "blur_dye_clouds_um") }
+                    }
+                )
+                StudioSlider(
+                    label = "Acutance-Schärfung (Mult-USM)",
+                    value = ed.getArrayFloat(1, "runtime", "film_render", "grain", "mult_usm", default = 1.1f),
+                    valueRange = 0f..2.5f,
+                    defaultValue = 1.1f,
+                    unit = "×",
+                    onValueChange = { v ->
+                        vm.editRecipe { it.setArrayFloat(1, v, "runtime", "film_render", "grain", "mult_usm") }
                     }
                 )
                 StudioToggleRow(

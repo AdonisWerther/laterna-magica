@@ -209,6 +209,8 @@ pub struct GrainParams {
     pub blur_dye_clouds_um: f32,
     #[serde(default = "default_micro_structure")]
     pub micro_structure: [f32; 2],
+    #[serde(default = "default_mult_usm")]
+    pub mult_usm: [f32; 2],
     #[serde(default = "default_1i")]
     pub n_sub_layers: u32,
     /// One shared noise field across all channels instead of independent
@@ -244,13 +246,18 @@ impl Default for GrainParams {
             agx_particle_scale_layers: [2.0, 1.0, 0.5],
             density_min: [0.03, 0.03, 0.03],
             uniformity: [0.97, 0.99, 0.97],
-            blur: 0.65,
-            blur_dye_clouds_um: 1.0,
+            blur: 0.75,
+            blur_dye_clouds_um: 1.6,
             micro_structure: [0.2, 30.0],
+            mult_usm: [0.65, 0.75],
             n_sub_layers: 1,
             monochrome: false,
         }
     }
+}
+
+fn default_mult_usm() -> [f32; 2] {
+    [0.65, 0.75]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,7 +285,7 @@ pub struct HalationParams {
     pub boost_ev: f32,
     #[serde(default = "default_03")]
     pub boost_range: f32,
-    #[serde(default = "default_4")]
+    #[serde(default = "default_22")]
     pub protect_ev: f32,
     #[serde(default = "default_halation_strength_f64")]
     pub halation_strength: [f64; 3],
@@ -327,7 +334,7 @@ impl Default for HalationParams {
             scatter_tail_weight: [0.78, 0.65, 0.67],
             boost_ev: 0.0,
             boost_range: 0.3,
-            protect_ev: 4.0,
+            protect_ev: 2.2,
             halation_strength: [0.05, 0.015, 0.0],
             halation_first_sigma_um: [65.0, 65.0, 65.0],
             halation_n_bounces: 3,
@@ -798,6 +805,9 @@ fn default_03() -> f32 {
 }
 fn default_4() -> f32 {
     4.0
+}
+fn default_22() -> f32 {
+    2.2
 }
 fn default_halation_strength() -> [f32; 3] {
     [0.05, 0.015, 0.0]

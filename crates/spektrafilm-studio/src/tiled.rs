@@ -73,6 +73,17 @@ pub fn render_image_tiled_with_depth(
     let w = input_linear_rec2020.width;
     let h = input_linear_rec2020.height;
 
+    if recipe.is_pure_passthrough() {
+        if let Some(cb) = progress {
+            cb(1.0);
+        }
+        return Ok(RenderResult {
+            linear_rec2020: input_linear_rec2020.clone(),
+            elapsed_ms: 0,
+            backend_used: "original".to_string(),
+        });
+    }
+
     if tile_size == 0 || (w <= tile_size && h <= tile_size) {
         if let Some(cb) = progress {
             cb(0.05);
@@ -98,7 +109,9 @@ pub fn render_image_tiled_with_depth(
     // Measure auto-exposure ONCE on the pre-conditioned full scene (BEFORE pre-film Light Leaks!)
     // and pass it via `precomputed_ae_ev` so linear pixels are scaled identically to `filming.rs`
     // WITHOUT touching `exposure_compensation_ev` (which enlarger compensation would otherwise invert).
-    let precomputed_ae_ev = if tile_recipe.runtime.camera.auto_exposure {
+    let film_stage_active = tile_recipe.film_active
+        && tile_recipe.mode != crate::recipe::WorkflowMode::LutPlusAnalogOptics;
+    let precomputed_ae_ev = if film_stage_active && tile_recipe.runtime.camera.auto_exposure {
         let ae_source = if tile_recipe.preconditioning.softening_sigma > 0.05
             || tile_recipe.preconditioning.highlight_headroom > 0.001
         {

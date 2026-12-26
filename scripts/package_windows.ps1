@@ -34,6 +34,8 @@ Copy-Item "target\release\spektrafilm-f64.exe" "$OutDir\spektrafilm-f64.exe" -Fo
 Copy-Item "data" "$OutDir\data" -Recurse -Force
 Copy-Item "LICENSE" "$OutDir\LICENSE.txt" -Force
 Copy-Item "data\license\SPEKTRAFILM_LICENSE.txt" "$OutDir\SPEKTRAFILM_LICENSE.txt" -Force
+Copy-Item "data\license\FOTUFILM_LICENSE.txt" "$OutDir\FOTUFILM_LICENSE.txt" -Force
+Copy-Item "data\license\NEGS_PROFILES_CHANGELOG.txt" "$OutDir\NEGS_PROFILES_CHANGELOG.txt" -Force
 Copy-Item "docs\MCP_AGENT_SETUP.md" "$OutDir\README_MCP_AGENT.md" -Force
 
 # Copy MinGW runtime DLLs if dynamically linked (keeps bundle 100% portable on any Windows PC)

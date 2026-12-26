@@ -365,6 +365,13 @@ impl StudioEngine {
             Some(m) if m > 0 => resize_max_dim(input_linear_rec2020, m),
             _ => input_linear_rec2020.clone(),
         };
+        if recipe.is_pure_passthrough() {
+            return Ok(Some(RenderResult {
+                linear_rec2020: working,
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                backend_used: "original".to_string(),
+            }));
+        }
         let eff_coord = coord.unwrap_or_else(|| FullFrameCoord::full(working.width, working.height));
 
         // 1. Digital/AI pre-conditioning (softening + highlight headroom)
@@ -373,12 +380,17 @@ impl StudioEngine {
         // Hoist physical camera auto-exposure BEFORE pre-film Light Leaks / Bokeh / CA by scaling
         // linear scene pixels directly by 2^ae_ev (matching `filming.rs`) WITHOUT touching
         // `exposure_compensation_ev`, which `enlarger.print_exposure_compensation` would otherwise
-        // invert and cancel out!
+        // invert and cancel out! Skip AE completely when no film emulation is active.
         let mut effective_recipe = recipe.clone();
+        let film_stage_active = effective_recipe.film_active
+            && effective_recipe.mode != WorkflowMode::LutPlusAnalogOptics;
         let has_pre_film_fx = effective_recipe.vintage_bokeh.active
             || effective_recipe.chromatic_aberration.active
             || effective_recipe.analog_defects.light_leaks.active;
-        let hoisted_ae_ev = if let Some(ev) = precomputed_ae_ev {
+        let hoisted_ae_ev = if !film_stage_active {
+            effective_recipe.runtime.camera.auto_exposure = false;
+            None
+        } else if let Some(ev) = precomputed_ae_ev {
             effective_recipe.runtime.camera.auto_exposure = false;
             Some(ev)
         } else if effective_recipe.runtime.camera.auto_exposure && has_pre_film_fx {
@@ -450,7 +462,7 @@ impl StudioEngine {
         let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
 
         // Resolve film positive/B&W traits for physically accurate post-film scratch polarity & color
-        let (film_is_positive, film_is_bw) = if effective_recipe.mode == WorkflowMode::LutPlusAnalogOptics {
+        let (film_is_positive, film_is_bw) = if !film_stage_active {
             (false, false)
         } else if let Ok(f) = self.load_profile_with_overlay(&effective_recipe.film_profile, overlay_opt) {
             (f.is_positive(), f.is_bw())
@@ -464,12 +476,18 @@ impl StudioEngine {
 
         // 5. Core workflow branch
         let mut result_img = match effective_recipe.mode {
-            WorkflowMode::Spektrafilm => self.run_spektrafilm_core(
-                &pre_film_ready,
-                &effective_recipe,
-                overlay_opt,
-                &*backend,
-            )?,
+            WorkflowMode::Spektrafilm => {
+                if effective_recipe.film_active {
+                    self.run_spektrafilm_core(
+                        &pre_film_ready,
+                        &effective_recipe,
+                        overlay_opt,
+                        &*backend,
+                    )?
+                } else {
+                    pre_film_ready
+                }
+            }
             WorkflowMode::SpektrafilmPlusLut => {
                 let mut img = pre_film_ready;
                 if let Some(ref lut) = loaded_lut {
@@ -482,7 +500,9 @@ impl StudioEngine {
                         );
                     }
                 }
-                img = self.run_spektrafilm_core(&img, &effective_recipe, overlay_opt, &*backend)?;
+                if effective_recipe.film_active {
+                    img = self.run_spektrafilm_core(&img, &effective_recipe, overlay_opt, &*backend)?;
+                }
                 if let Some(ref lut) = loaded_lut {
                     if effective_recipe.lut.placement == LutPlacement::PostFilm {
                         img = apply_lut_to_linear_rec2020(

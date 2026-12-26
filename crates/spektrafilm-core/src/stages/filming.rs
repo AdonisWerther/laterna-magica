@@ -475,15 +475,20 @@ pub fn develop(
             &film.density_curves_f64(),
         );
         let density_max = spektrafilm_model::density_curves::max_density_f64(&norm_curves_f64);
-        density_cmy = spektrafilm_model::grain::apply_grain_to_density(
+        density_cmy = spektrafilm_model::grain::apply_grain_to_density_full(
             &density_cmy,
             pix_um,
             grain.agx_particle_area_um2,
             grain.agx_particle_scale,
+            grain.sublayers_active,
+            grain.agx_particle_scale_layers,
             grain.density_min,
             density_max,
             grain.uniformity,
             grain.blur,
+            grain.blur_dye_clouds_um,
+            grain.micro_structure,
+            grain.mult_usm,
             grain.n_sub_layers,
             grain.monochrome,
             backend,
@@ -503,7 +508,7 @@ pub fn process(
     tc_lut: Option<&TcLut>,
 ) -> ImageBuf {
     let ref_illuminant = select_illuminant(&film.info.reference_illuminant);
-    let log_raw = expose(image, film, params, backend, tc_lut, None, ref_illuminant, 1.0);
+    let log_raw = expose(image, film, params, backend, tc_lut, None, &ref_illuminant, 1.0);
     develop(&log_raw, film, params, backend)
 }
 
@@ -518,13 +523,8 @@ pub fn input_colorspace_to_xyz(name: &str) -> [[f32; 3]; 3] {
     }
 }
 
-pub(crate) fn select_illuminant(name: &str) -> &'static [f32] {
-    match name {
-        "D50" => &spectral::ILLUMINANT_D50,
-        "D55" => &spectral::ILLUMINANT_D55,
-        "D65" => &spectral::ILLUMINANT_D65,
-        _ => &spectral::ILLUMINANT_D55,
-    }
+pub(crate) fn select_illuminant(name: &str) -> std::borrow::Cow<'static, [f32]> {
+    crate::illuminants::select_illuminant_f32(name, false)
 }
 
 #[cfg(test)]

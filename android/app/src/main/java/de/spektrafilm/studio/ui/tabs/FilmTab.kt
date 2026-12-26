@@ -32,8 +32,9 @@ import kotlin.math.abs
 fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
     val palette = LocalDarkroomPalette.current
     val ed = RecipeEditor(state.recipeJson)
+    val filmActive = ed.getBool("film_active", default = true)
     val selectedFilmId = ed.getString("film_profile", default = "kodak_portra_400")
-    val activeFilm = state.catalog.films.firstOrNull { it.id == selectedFilmId }
+    val activeFilm = if (filmActive) state.catalog.films.firstOrNull { it.id == selectedFilmId } else null
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 1. Film stock catalog with category chips & badges
@@ -62,11 +63,18 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                PillChip(
+                    label = "Kein Film (Original)",
+                    selected = !filmActive,
+                    onClick = { vm.selectFilmStock("none") }
+                )
                 for (film in filtered) {
-                    val label = if (film.isUserOverride) "${film.displayName} ★" else film.displayName
+                    val approxTag = if (film.isApproximate) " [APPROX]" else ""
+                    val overrideTag = if (film.isUserOverride) " ★" else ""
+                    val label = "${film.displayName}$approxTag$overrideTag"
                     PillChip(
                         label = label,
-                        selected = film.id == selectedFilmId,
+                        selected = filmActive && film.id == selectedFilmId,
                         onClick = { vm.selectFilmStock(film.id) }
                     )
                 }
@@ -105,7 +113,14 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
                         label = fmt.shortLabel,
                         selected = abs(currentMm - fmt.widthMm) < 0.35f,
                         onClick = {
-                            vm.editRecipe { it.setFloat(fmt.widthMm, "runtime", "camera", "film_format_mm") }
+                            vm.editRecipe {
+                                it.setFloat(fmt.widthMm, "runtime", "camera", "film_format_mm")
+                                it.setFloat(fmt.recommendedLensBlurUm, "runtime", "camera", "lens_blur_um")
+                                if (fmt.widthMm < 15f) {
+                                    it.setArrayFloat(0, 0.55f, "runtime", "scanner", "unsharp_mask")
+                                    it.setArrayFloat(1, 0.25f, "runtime", "scanner", "unsharp_mask")
+                                }
+                            }
                         }
                     )
                 }

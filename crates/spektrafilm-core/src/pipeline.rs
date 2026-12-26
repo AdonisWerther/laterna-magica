@@ -244,8 +244,8 @@ impl Pipeline {
             })
             .collect();
 
-        let ref_illuminant = select_illuminant(&film.info.reference_illuminant);
-        let ref_illuminant_f64 = select_illuminant_f64(&film.info.reference_illuminant);
+        let ref_illuminant = crate::illuminants::select_illuminant_f32(&film.info.reference_illuminant, false);
+        let ref_illuminant_f64 = crate::illuminants::select_illuminant_f64(&film.info.reference_illuminant, false);
         let mut front_illuminant = film.info.reference_illuminant.clone();
 
         // RGB → film raw upsampler. Default `hanatos2025` builds the spectral tc
@@ -264,7 +264,7 @@ impl Pipeline {
                             &spectra_lut,
                             &sensitivity,
                             &window_params,
-                            ref_illuminant_f64,
+                            &ref_illuminant_f64,
                         )
                     } else {
                         spectral_service::compute_tc_lut(&spectra_lut, &sensitivity)
@@ -278,7 +278,7 @@ impl Pipeline {
                         params.io.input_gamut_compress.knee,
                     )?;
                     let tc_lut = if input_gamut.is_active() {
-                        let (rx, ry) = spektrafilm_math::spectral::illuminant_to_xy(ref_illuminant);
+                        let (rx, ry) = spektrafilm_math::spectral::illuminant_to_xy(&ref_illuminant);
                         input_gamut.remap(&tc_lut, [rx, ry])
                     } else {
                         tc_lut
@@ -291,16 +291,15 @@ impl Pipeline {
                     let tc_lut = spectral_service::compute_reflectance_tc_lut(
                         &reflectance_lut,
                         &sensitivity,
-                        ref_illuminant_f64,
+                        &ref_illuminant_f64,
                     );
                     let input_gamut = crate::input_gamut::InputGamutCompress::build(
                         &params.io.input_gamut_compress.algorithm,
                         params.io.input_gamut_compress.knee,
                     )?;
                     let tc_lut = if input_gamut.is_active() {
-                        let (rx, ry) = spektrafilm_math::spectral::illuminant_to_xy(
-                            select_illuminant(&front_illuminant),
-                        );
+                        let front_illu = crate::illuminants::select_illuminant_f32(&front_illuminant, false);
+                        let (rx, ry) = spektrafilm_math::spectral::illuminant_to_xy(&front_illu);
                         input_gamut.remap(&tc_lut, [rx, ry])
                     } else {
                         tc_lut
@@ -311,7 +310,7 @@ impl Pipeline {
                     None,
                     Some(crate::mallett::compute_core_matrix(
                         &sensitivity,
-                        ref_illuminant_f64,
+                        &ref_illuminant_f64,
                     )),
                 ),
                 other => {
@@ -337,9 +336,10 @@ impl Pipeline {
         // is active. `scale` folds the EV compensation for the `_comp` branch.
         let midgray_raw = |scale: f64| -> [f64; 3] {
             if let Some(lut) = &tc_lut {
+                let front_illu = crate::illuminants::select_illuminant_f32(&front_illuminant, false);
                 enlarger::midgray_raw_hanatos(
                     lut,
-                    select_illuminant(&front_illuminant),
+                    &front_illu,
                     params.settings.use_cat16,
                     scale,
                 )
@@ -501,6 +501,7 @@ impl Pipeline {
         }
 
         let t = Instant::now();
+        let front_illu = crate::illuminants::select_illuminant_f32(&self.front_illuminant, false);
         let log_raw = stages::filming::expose(
             &image,
             &self.film,
@@ -508,7 +509,7 @@ impl Pipeline {
             backend,
             self.tc_lut.as_ref(),
             self.mallett_core.as_ref(),
-            select_illuminant(&self.front_illuminant),
+            &front_illu,
             color_ref.filming_exposure_correction,
         );
         print_stage_timing(stage_timings, "filming_expose", t);
@@ -672,10 +673,10 @@ impl Pipeline {
         // Front pass: hanatos TC LUT lookup, or the mallett 3×3 matmul
         // (`core · M_cs`, same fold as the CPU `expose` dispatch).
         let front = if let Some(tc_lut) = self.tc_lut.as_ref() {
-            let ref_illuminant = select_illuminant(&self.front_illuminant);
+            let ref_illuminant = crate::illuminants::select_illuminant_f32(&self.front_illuminant, false);
             let mut rgb_to_adapted = spektrafilm_math::spectral::build_rgb_to_adapted_xyz(
                 &self.params.io.input_color_space,
-                ref_illuminant,
+                &ref_illuminant,
                 self.params.settings.use_cat16,
             );
             fold_exposure(&mut rgb_to_adapted);
@@ -778,13 +779,11 @@ impl Pipeline {
         } else {
             &self.print
         };
-        let viewing_illu_f32 = match scan_profile.info.viewing_illuminant.as_str() {
-            "D50" => &spektrafilm_math::spectral::ILLUMINANT_D50[..],
-            "D55" => &spektrafilm_math::spectral::ILLUMINANT_D55[..],
-            "D65" => &spektrafilm_math::spectral::ILLUMINANT_D65[..],
-            _ => &spektrafilm_math::spectral::ILLUMINANT_D50[..],
-        };
-        let viewing_illu: Vec<f64> = viewing_illu_f32.iter().map(|&v| v as f64).collect();
+        let viewing_illu_f32 =
+            crate::illuminants::select_illuminant_f32(&scan_profile.info.viewing_illuminant, true);
+        let viewing_illu: Vec<f64> =
+            crate::illuminants::select_illuminant_f64(&scan_profile.info.viewing_illuminant, true)
+                .into_owned();
         let n_wl = if self.params.io.scan_film {
             film_channel_density.len()
         } else {
@@ -793,7 +792,7 @@ impl Pipeline {
         let scan_norm: f64 = (0..n_wl)
             .map(|i| viewing_illu[i] * spektrafilm_math::spectral::CMF_Y[i] as f64)
             .sum();
-        let viewing_white = spektrafilm_math::spectral::illuminant_xyz_f64(viewing_illu_f32);
+        let viewing_white = spektrafilm_math::spectral::illuminant_xyz_f64(&viewing_illu_f32);
         let output_white = spektrafilm_math::spectral::colorspace_white_xyz_f64(
             &self.params.io.output_color_space,
         );
@@ -981,24 +980,43 @@ impl Pipeline {
                 self.params.camera.film_format_mm,
                 image.width,
                 image.height,
-            );
+            )
+            .max(1e-3);
             let g = &self.params.film_render.grain;
             let pixel_area = pix_um * pix_um;
-            let n_sub = g.n_sub_layers.max(1);
-            // GPU shaders are f32 — narrow the f64 grain params at the boundary.
+            let n_sub = g.n_sub_layers.clamp(1, 3);
+            let sl_scales_f64 = spektrafilm_model::grain::normalized_sublayer_scales(
+                g.sublayers_active,
+                g.agx_particle_scale_layers,
+                n_sub,
+            );
+            let sublayer_scales = [
+                sl_scales_f64[0] as f32,
+                sl_scales_f64[1] as f32,
+                sl_scales_f64[2] as f32,
+            ];
             let mut npp = [0.0f32; 3];
             for c in 0..3 {
-                let particle_area = g.agx_particle_area_um2 * g.agx_particle_scale[c];
-                npp[c] = ((pixel_area as f64 / particle_area) / n_sub as f64) as f32;
+                let particle_area = (g.agx_particle_area_um2 * g.agx_particle_scale[c]).max(1e-6);
+                npp[c] = (((pixel_area as f64 / particle_area) / n_sub as f64) as f32).max(0.5);
             }
             let film_curves_f32 = self.film.density_curves_f32();
             let norm_curves_f32 =
                 spektrafilm_model::density_curves::normalize_density_curves(&film_curves_f32);
             let dmax_curves = spektrafilm_model::density_curves::max_density(&norm_curves_f32);
             let mut density_max = [0.0f32; 3];
+            let mut dye_sigma_sum = 0.0f32;
             for c in 0..3 {
                 density_max[c] = dmax_curves[c] + g.density_min[c] as f32;
+                let od_particle = density_max[c] / npp[c].max(0.5);
+                dye_sigma_sum += g.blur_dye_clouds_um.max(0.0) * od_particle.max(0.0).sqrt();
             }
+            let dye_cloud_blur_px = dye_sigma_sum / 3.0;
+            let micro_cell_px = if g.micro_structure[1] > 0.0 {
+                g.micro_structure[1] / pix_um
+            } else {
+                0.0
+            };
             Some(spektrafilm_gpu::GrainGpuParams {
                 density_min: [
                     g.density_min[0] as f32,
@@ -1015,6 +1033,10 @@ impl Pipeline {
                 n_sub_layers: n_sub,
                 base_seed: 0,
                 grain_blur: g.blur,
+                sublayer_scales,
+                dye_cloud_blur_px,
+                micro_structure: [g.micro_structure[0].clamp(0.0, 1.0), micro_cell_px],
+                mult_usm: g.mult_usm,
                 monochrome: g.monochrome,
             })
         } else {

@@ -26,6 +26,10 @@ pub struct ProfileMetadata {
     pub citation: String,
     #[serde(default)]
     pub datasource: String,
+    #[serde(default)]
+    pub approximate: bool,
+    #[serde(default)]
+    pub manufacturer_data: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -131,6 +135,9 @@ pub struct ProfileData {
     /// column on B&W profiles. Empty for colour profiles.
     #[serde(default, deserialize_with = "deser_zero_vec")]
     pub development_time: Vec<f64>,
+    /// Optional explicit normal/default development time in minutes (used by multi-time B&W stocks).
+    #[serde(default)]
+    pub default_development_time: Option<f64>,
 }
 
 /// Sum-of-CDFs parametric model of a profile's density curves.
@@ -271,6 +278,9 @@ impl Profile {
     pub fn is_printing(&self) -> bool {
         self.info.stage == "printing"
     }
+    pub fn is_approximate(&self) -> bool {
+        self.metadata.approximate || self.metadata.manufacturer_data == Some(false)
+    }
 
     /// Get density curves as [N][3] f64 array for calibration precision.
     pub fn density_curves_f64(&self) -> Vec<[f64; 3]> {
@@ -354,7 +364,10 @@ pub fn load_profile(path: &Path) -> Result<Profile, ProfileError> {
     // Resolve the default base+fog column so the field is usable straight
     // after load. `resolve_for_render` re-selects it for B&W development-time
     // families when a specific time is requested.
-    let idx = development_time_index(&profile.data.development_time, None);
+    let idx = development_time_index(
+        &profile.data.development_time,
+        profile.data.default_development_time,
+    );
     profile.data.base_density = base_density_column(&profile.data.base_density_rows, idx);
     Ok(profile)
 }
@@ -414,7 +427,8 @@ pub fn resolve_for_render(mut profile: Profile, development_time: Option<f64>) -
     if !profile.is_bw() {
         return profile;
     }
-    let idx = development_time_index(&profile.data.development_time, development_time);
+    let effective_time = development_time.or(profile.data.default_development_time);
+    let idx = development_time_index(&profile.data.development_time, effective_time);
     let d = &mut profile.data;
 
     // 1. Collapse the development-time family (columns of density_curves,

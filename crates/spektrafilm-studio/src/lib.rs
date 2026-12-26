@@ -17,9 +17,10 @@ pub mod updater;
 pub mod vintage_bokeh;
 
 pub use catalog::{
-    BokehPreset, CaPreset, FilmFormatPreset, LightLeakPreset, ProfileSummary, ScannerPreset,
-    ScratchPreset, StarterLook, bokeh_presets, ca_presets, film_format_presets, light_leak_presets,
-    prettify_profile_id, scanner_presets, scratch_presets, starter_looks,
+    BokehPreset, CaPreset, FilmFormatPreset, HalationPreset, LightLeakPreset, ProfileSummary,
+    ScannerPreset, ScratchPreset, StarterLook, apply_stock_physical_defaults, bokeh_presets,
+    ca_presets, film_format_presets, halation_presets, light_leak_presets, prettify_profile_id,
+    scanner_presets, scratch_presets, starter_looks, stock_rms_granularity,
 };
 pub use engine::{FullFrameCoord, RenderResult, RenderSummary, StudioEngine};
 pub use inspect::{ImageInspection, inspect_image};

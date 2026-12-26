@@ -18,9 +18,9 @@ use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
     DepthMapBuf, ExportBackend, LoadedImage, StudioEngine, StudioRecipe, UserStore,
     WorkingColorSpace, bokeh_presets, ca_presets, encode_linear_rec2020_to_space,
-    film_format_presets, import_profile_json, import_spektrafilm_archive, light_leak_presets,
-    load_image, read_overlay_manifest, render_image_tiled_with_depth, reset_overlay,
-    rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
+    film_format_presets, halation_presets, import_profile_json, import_spektrafilm_archive,
+    light_leak_presets, load_image, read_overlay_manifest, render_image_tiled_with_depth,
+    reset_overlay, rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
 };
 
 struct BridgeSession {
@@ -67,6 +67,7 @@ fn build_catalog_payload(engine: &StudioEngine, store: &UserStore) -> Result<ser
         "prints": prints,
         "formats": film_format_presets(),
         "scanner_presets": scanner_presets(),
+        "halation_presets": halation_presets(),
         "bokeh_presets": bokeh_presets(),
         "ca_presets": ca_presets(),
         "light_leak_presets": light_leak_presets(),
@@ -320,7 +321,7 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeDefaultReci
     mut env: JNIEnv,
     _cls: JClass,
 ) -> jstring {
-    let json = StudioRecipe::default()
+    let json = StudioRecipe::neutral_original()
         .to_json_pretty()
         .unwrap_or_else(|_| "{}".to_string());
     to_jstring(&mut env, &json)

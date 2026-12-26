@@ -4,8 +4,8 @@ use anyhow::Result;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{
     LutEntry, OverlayManifest, PresetSummary, ProfileSummary, RemoteReleaseInfo, StudioRecipe,
-    UserStore, WorkingColorSpace, WorkflowMode, is_raw_extension, prettify_profile_id,
-    read_overlay_manifest,
+    UserStore, WorkingColorSpace, WorkflowMode, apply_stock_physical_defaults, is_raw_extension,
+    prettify_profile_id, read_overlay_manifest,
 };
 
 use crate::theme::StudioThemeConfig;
@@ -101,6 +101,7 @@ pub struct StudioAppState {
     pub recipe: StudioRecipe,
     pub active_tab: InspectorTab,
     pub film_category_filter: String,
+    pub show_approximate_films: bool,
     pub film_profiles: Vec<String>,
     pub print_profiles: Vec<String>,
     pub film_catalog: Vec<ProfileSummary>,
@@ -162,9 +163,10 @@ impl StudioAppState {
             store,
             theme,
             theme_dirty: false,
-            recipe: StudioRecipe::default(),
+            recipe: StudioRecipe::neutral_original(),
             active_tab: InspectorTab::Film,
             film_category_filter: "Alle".to_string(),
+            show_approximate_films: true,
             film_profiles,
             print_profiles,
             film_catalog: Vec::new(),
@@ -207,7 +209,7 @@ impl StudioAppState {
             error_message: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            undo_baseline: StudioRecipe::default(),
+            undo_baseline: StudioRecipe::neutral_original(),
             pending_undo_commit: false,
         }
     }
@@ -235,25 +237,47 @@ impl StudioAppState {
                 .clone()
                 .unwrap_or_else(|| "LUT + Analog-Optik".to_string());
         }
+        if !self.recipe.film_active {
+            return "Kein Film (Original)".to_string();
+        }
         self.active_film_summary()
             .map(|s| s.display_name.clone())
             .unwrap_or_else(|| prettify_profile_id(&self.recipe.film_profile))
     }
 
     pub fn select_film_profile(&mut self, id: &str) {
-        self.recipe.film_profile = id.to_string();
-        self.recipe.print_profile = None;
-        self.recipe.runtime.film_render.development_time = None;
-        // Automatically configure positive slide films cleanly (avoiding paper inversion)
-        if let Some(info) = self.film_catalog.iter().find(|f| f.id == id) {
-            if info.is_positive {
-                self.recipe.scan_film = true;
-                self.recipe.force_print_positive = false;
-            } else {
-                self.recipe.scan_film = false;
-            }
+        if id.is_empty() || id == "none" {
+            self.recipe.film_active = false;
+            self.mark_dirty();
+            return;
+        }
+        if let Some(info) = self.film_catalog.iter().find(|f| f.id == id).cloned() {
+            apply_stock_physical_defaults(&mut self.recipe, &info);
+        } else {
+            self.recipe.film_profile = id.to_string();
+            self.recipe.film_active = true;
+            self.recipe.print_profile = None;
+            self.recipe.runtime.film_render.development_time = None;
         }
         self.mark_dirty();
+    }
+
+    /// Reset to a clean neutral Original image state whenever a new photo is imported,
+    /// preserving only the user's export preferences (Adobe RGB / sRGB, format, backend).
+    pub fn reset_to_original_for_import(&mut self) {
+        let keep_export = self.recipe.export.clone();
+        let keep_input_override = self.recipe.input_color_space_override;
+        let mut neutral = StudioRecipe::neutral_original();
+        neutral.export = keep_export;
+        neutral.input_color_space_override = keep_input_override;
+        self.recipe = neutral.clone();
+        self.undo_baseline = neutral;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.pending_undo_commit = false;
+        self.selected_preset_id = None;
+        self.focus_pick_mode = false;
+        self.depth_map_name = None;
     }
 
     pub fn refresh_user_library(&mut self) {
@@ -336,17 +360,17 @@ impl StudioAppState {
         true
     }
 
-    /// Reset all look parameters back to defaults while preserving export settings (undoable via Ctrl+Z).
+    /// Reset all look parameters back to neutral Original while preserving export settings (undoable via Ctrl+Z).
     pub fn reset_recipe_keep_export(&mut self) {
         self.commit_undo_if_pending(false);
         let keep_export = self.recipe.export.clone();
-        self.recipe = StudioRecipe::default();
+        self.recipe = StudioRecipe::neutral_original();
         self.recipe.export = keep_export;
         self.selected_preset_id = None;
         self.focus_pick_mode = false;
         self.mark_dirty();
         self.commit_undo_if_pending(false);
-        self.status_message = "Alle Einstellungen zurückgesetzt (Strg+Z macht Reset rückgängig)".to_string();
+        self.status_message = "Auf Original zurückgesetzt (Strg+Z macht Reset rückgängig)".to_string();
     }
 
     pub fn set_color_space(&mut self, space: WorkingColorSpace) {

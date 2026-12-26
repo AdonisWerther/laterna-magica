@@ -314,6 +314,15 @@ pub struct GrainGpuParams {
     pub n_sub_layers: u32,
     pub base_seed: u32,
     pub grain_blur: f32,
+    /// Per-sublayer normalized crystal area multipliers (used when `n_sub_layers > 1`).
+    pub sublayer_scales: [f32; 3],
+    /// Physical dye-cloud blur sigma in pixels (`blur_dye_clouds_um * sqrt(od_particle)`), combined
+    /// in quadrature with `grain_blur` so 8mm / 16mm swells organically instead of hard digital noise.
+    pub dye_cloud_blur_px: f32,
+    /// Organic micro-structure clumping: `[strength (0..1), cell_size_px]`.
+    pub micro_structure: [f32; 2],
+    /// Multiplicative acutance unsharp mask paired with grain blur: `[sigma_px, amount]`.
+    pub mult_usm: [f32; 2],
     /// One shared noise field across all channels (B&W single emulsion)
     /// instead of independent per-channel RNG streams.
     pub monochrome: bool,

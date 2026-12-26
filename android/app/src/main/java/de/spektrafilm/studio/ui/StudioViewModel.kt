@@ -300,9 +300,33 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         schedulePreviewRender()
     }
 
+    fun applyHalationPreset(preset: ScannerPresetDto) {
+        editRecipe { ed ->
+            val o = preset.rawJson
+            ed.setBool(o.optBoolean("active", true), "runtime", "film_render", "halation", "active")
+            ed.setFloat(o.optDouble("halation_amount", 1.0).toFloat(), "runtime", "film_render", "halation", "halation_amount")
+            ed.setFloat(o.optDouble("halation_spatial_scale", 1.5).toFloat(), "runtime", "film_render", "halation", "halation_spatial_scale")
+            ed.setFloat(o.optDouble("scatter_amount", 1.0).toFloat(), "runtime", "film_render", "halation", "scatter_amount")
+            ed.setFloat(o.optDouble("scatter_spatial_scale", 1.0).toFloat(), "runtime", "film_render", "halation", "scatter_spatial_scale")
+            val hs = o.optJSONArray("halation_strength")
+            if (hs != null && hs.length() >= 3) {
+                ed.setArrayFloat(0, hs.optDouble(0, 0.05).toFloat(), "runtime", "film_render", "halation", "halation_strength")
+                ed.setArrayFloat(1, hs.optDouble(1, 0.015).toFloat(), "runtime", "film_render", "halation", "halation_strength")
+                ed.setArrayFloat(2, hs.optDouble(2, 0.0).toFloat(), "runtime", "film_render", "halation", "halation_strength")
+            }
+            ed.setFloat(o.optDouble("boost_ev", 0.0).toFloat(), "runtime", "film_render", "halation", "boost_ev")
+            ed.setFloat(o.optDouble("protect_ev", 2.2).toFloat(), "runtime", "film_render", "halation", "protect_ev")
+        }
+    }
+
     fun selectFilmStock(filmId: String) {
+        if (filmId.isEmpty() || filmId == "none") {
+            editRecipe { ed -> ed.setBool(false, "film_active") }
+            return
+        }
         val info = _state.value.catalog.films.firstOrNull { it.id == filmId }
         editRecipe { ed ->
+            ed.setBool(true, "film_active")
             ed.setString(filmId, "film_profile")
             ed.setString(null, "print_profile")
             ed.setString(null, "runtime", "film_render", "development_time")
@@ -312,6 +336,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 ed.setBool(false, "force_print_positive")
             } else {
                 ed.setBool(false, "scan_film")
+            }
+            // Authentic per-stock antihalation baseline
+            if (ed.getBool("runtime", "film_render", "halation", "active", default = true)) {
+                when (info?.antihalation?.lowercase()) {
+                    "no", "none" -> {
+                        ed.setFloat(2.2f, "runtime", "film_render", "halation", "halation_amount")
+                        ed.setFloat(3.8f, "runtime", "film_render", "halation", "halation_spatial_scale")
+                        ed.setArrayFloat(0, 0.19f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setArrayFloat(1, 0.050f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setArrayFloat(2, 0.004f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setFloat(2.0f, "runtime", "film_render", "halation", "boost_ev")
+                        ed.setFloat(2.1f, "runtime", "film_render", "halation", "protect_ev")
+                    }
+                    "weak" -> {
+                        ed.setFloat(1.5f, "runtime", "film_render", "halation", "halation_amount")
+                        ed.setFloat(2.2f, "runtime", "film_render", "halation", "halation_spatial_scale")
+                        ed.setArrayFloat(0, 0.085f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setArrayFloat(1, 0.024f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setArrayFloat(2, 0.0f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setFloat(1.3f, "runtime", "film_render", "halation", "boost_ev")
+                        ed.setFloat(2.2f, "runtime", "film_render", "halation", "protect_ev")
+                    }
+                    else -> {
+                        ed.setFloat(1.0f, "runtime", "film_render", "halation", "halation_amount")
+                        ed.setFloat(1.6f, "runtime", "film_render", "halation", "halation_spatial_scale")
+                        ed.setArrayFloat(0, 0.055f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setArrayFloat(1, 0.016f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setArrayFloat(2, 0.0f, "runtime", "film_render", "halation", "halation_strength")
+                        ed.setFloat(0.8f, "runtime", "film_render", "halation", "boost_ev")
+                        ed.setFloat(2.4f, "runtime", "film_render", "halation", "protect_ev")
+                    }
+                }
             }
         }
     }
@@ -391,23 +447,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val orig = NativeBridge.decodeRgbaPacket(NativeBridge.nativeGetOriginalPreviewRgba())
                 Triple(cached.name, w to h, orig?.bitmap)
             }.onSuccess { (name, dims, origBmp) ->
+                val curCs = RecipeEditor(_state.value.recipeJson)
+                    .getString("export", "output_color_space", default = "adobe_rgb")
+                val neutral = RecipeEditor(NativeBridge.nativeDefaultRecipeJson()).apply {
+                    setString(curCs, "export", "output_color_space")
+                }.toJson()
+                undoStack.clear()
+                redoStack.clear()
                 _state.update {
                     it.copy(
                         imageName = name,
                         imageWidth = dims.first,
                         imageHeight = dims.second,
                         originalBitmap = origBmp,
+                        recipeJson = neutral,
+                        recipeRevision = it.recipeRevision + 1,
+                        canUndo = false,
+                        canRedo = false,
                         depthMapName = null,
                         focusPickMode = false,
-                        statusMessage = "Geladen: $name (${dims.first}×${dims.second} px)"
+                        statusMessage = "Original geladen: $name (${dims.first}×${dims.second} px)"
                     )
                 }
-                val edCur = RecipeEditor(_state.value.recipeJson)
-                if (edCur.getString("vintage_bokeh", "depth_source", default = "radial_zone") == "external_map") {
-                    editRecipe { it.setString("radial_zone", "vintage_bokeh", "depth_source") }
-                } else {
-                    schedulePreviewRender(immediate = true)
-                }
+                schedulePreviewRender(immediate = true)
             }.onFailure { err ->
                 _state.update {
                     it.copy(

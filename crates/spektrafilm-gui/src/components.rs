@@ -185,6 +185,7 @@ pub fn pill_badge(ui: &mut Ui, text: &str, tint: Color32) {
 /// Distinct semantic tint color for each film/paper badge.
 pub fn badge_color_for_kind(badge: &str, theme: &StudioThemeConfig) -> Color32 {
     match badge {
+        "ORIG" => Color32::from_rgb(162, 174, 188),
         "DIA" => Color32::from_rgb(104, 198, 232),
         "S/W DIA" | "S/W" => Color32::from_rgb(196, 198, 206),
         "KINO" | "KINO-PRINT" => Color32::from_rgb(240, 142, 92),

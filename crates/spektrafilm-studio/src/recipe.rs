@@ -437,6 +437,9 @@ fn default_recipe_name() -> String {
 fn default_film_profile() -> String {
     "kodak_portra_400".to_string()
 }
+fn default_true() -> bool {
+    true
+}
 
 /// Portable, versioned edit recipe shared across Windows GUI, Android app, CLI, and MCP agents.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +450,12 @@ pub struct StudioRecipe {
     #[serde(default = "default_recipe_name")]
     pub name: String,
     pub mode: WorkflowMode,
+    /// Whether the Spektrafilm film/paper emulation stage is active.
+    /// `false` leaves imported photos 100% untouched ("Original / Kein Film") while still allowing
+    /// standalone use of Vintage Bokeh, CA, Light Leaks, Scratches, or LUTs.
+    /// Defaults to `true` for full backwards compatibility with saved v1 recipes & CLI/MCP calls.
+    #[serde(default = "default_true")]
+    pub film_active: bool,
     /// Optional explicit input color space override for untagged JPG/PNG inputs (`None` = auto ICC or Adobe RGB fallback).
     pub input_color_space_override: Option<WorkingColorSpace>,
     #[serde(default = "default_film_profile")]
@@ -476,6 +485,7 @@ impl Default for StudioRecipe {
             schema_version: RECIPE_SCHEMA_VERSION,
             name: default_recipe_name(),
             mode: WorkflowMode::Spektrafilm,
+            film_active: true,
             input_color_space_override: None,
             film_profile: default_film_profile(),
             print_profile: None,
@@ -495,6 +505,40 @@ impl Default for StudioRecipe {
 }
 
 impl StudioRecipe {
+    /// Clean neutral state for freshly imported images: no film stock, no auto-exposure, no FX.
+    /// Output pixels are bit-identical to the imported original until the user chooses a film or effect.
+    pub fn neutral_original() -> Self {
+        let mut r = Self::default();
+        r.name = "Original (Kein Film)".to_string();
+        r.mode = WorkflowMode::Spektrafilm;
+        r.film_active = false;
+        r.vintage_bokeh.active = false;
+        r.chromatic_aberration.active = false;
+        r.analog_defects.light_leaks.active = false;
+        r.analog_defects.scratches.active = false;
+        r.preconditioning = PreConditioningParams::default();
+        r.scanner_fx = ScannerFxParams::default();
+        r
+    }
+
+    /// True when rendering this recipe performs zero color/spatial modification of the input image.
+    pub fn is_pure_passthrough(&self) -> bool {
+        let no_film_or_lut = match self.mode {
+            WorkflowMode::Spektrafilm => !self.film_active,
+            WorkflowMode::SpektrafilmPlusLut => !self.film_active && self.lut.lut_id.is_none(),
+            WorkflowMode::LutPlusAnalogOptics => false,
+        };
+        no_film_or_lut
+            && self.preconditioning.softening_sigma <= 0.05
+            && self.preconditioning.highlight_headroom <= 0.001
+            && !self.vintage_bokeh.active
+            && !self.chromatic_aberration.active
+            && !self.analog_defects.light_leaks.active
+            && !self.analog_defects.scratches.active
+            && self.scanner_fx.light_noise_amount <= 0.0005
+            && self.scanner_fx.shadow_noise_amount <= 0.0005
+    }
+
     pub fn from_json_str(json: &str) -> Result<Self> {
         let recipe: Self =
             serde_json::from_str(json).context("failed to parse StudioRecipe JSON")?;

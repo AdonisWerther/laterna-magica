@@ -16,7 +16,9 @@ data class ProfileSummaryDto(
     val isPositive: Boolean,
     val isBw: Boolean,
     val isPaperOrPrint: Boolean,
-    val isUserOverride: Boolean
+    val isUserOverride: Boolean,
+    val isApproximate: Boolean = false,
+    val antihalation: String = "weak"
 ) {
     val badge: String
         get() = when {
@@ -24,7 +26,7 @@ data class ProfileSummaryDto(
             isBw && isPositive -> "S/W DIA"
             isBw -> "S/W"
             isPositive -> "DIA"
-            usage.equals("cinema", true) || id.contains("vision3") || id.contains("verita") -> "KINO"
+            usage.equals("cinema", true) || usage.equals("cine", true) || id.contains("vision3") || id.contains("verita") || id.contains("eterna") || id.contains("exr_") || id.contains("f64d") || id.contains("reala_500d") -> "KINO"
             else -> "NEGATIV"
         }
 
@@ -33,7 +35,7 @@ data class ProfileSummaryDto(
             isPaperOrPrint -> "Papier"
             isBw -> "S/W"
             isPositive -> "Dia"
-            usage.equals("cinema", true) || id.contains("vision3") || id.contains("verita") -> "Kino"
+            usage.equals("cinema", true) || usage.equals("cine", true) || id.contains("vision3") || id.contains("verita") || id.contains("eterna") || id.contains("exr_") || id.contains("f64d") || id.contains("reala_500d") -> "Kino"
             else -> "Farbnegativ"
         }
 }
@@ -43,6 +45,7 @@ data class FilmFormatDto(
     val label: String,
     val shortLabel: String,
     val widthMm: Float,
+    val recommendedLensBlurUm: Float = 0f,
     val aspectHint: String,
     val description: String
 )
@@ -86,6 +89,7 @@ data class StudioCatalog(
     val prints: List<ProfileSummaryDto> = emptyList(),
     val formats: List<FilmFormatDto> = emptyList(),
     val scannerPresets: List<ScannerPresetDto> = emptyList(),
+    val halationPresets: List<ScannerPresetDto> = emptyList(),
     val bokehPresets: List<RawPresetDto> = emptyList(),
     val caPresets: List<RawPresetDto> = emptyList(),
     val lightLeakPresets: List<RawPresetDto> = emptyList(),
@@ -107,6 +111,7 @@ object CatalogParser {
         val prints = parseProfiles(d.optJSONArray("prints"))
         val formats = parseFormats(d.optJSONArray("formats"))
         val scanners = parseScannerPresets(d.optJSONArray("scanner_presets"))
+        val halations = parseScannerPresets(d.optJSONArray("halation_presets"))
         val bokehs = parseRawPresets(d.optJSONArray("bokeh_presets"))
         val cas = parseRawPresets(d.optJSONArray("ca_presets"))
         val leaks = parseRawPresets(d.optJSONArray("light_leak_presets"))
@@ -123,6 +128,7 @@ object CatalogParser {
             prints = prints,
             formats = formats,
             scannerPresets = scanners,
+            halationPresets = halations,
             bokehPresets = bokehs,
             caPresets = cas,
             lightLeakPresets = leaks,
@@ -153,7 +159,9 @@ object CatalogParser {
                 isPositive = o.optBoolean("is_positive", false),
                 isBw = o.optBoolean("is_bw", false),
                 isPaperOrPrint = o.optBoolean("is_paper_or_print", false),
-                isUserOverride = o.optBoolean("is_user_override", false)
+                isUserOverride = o.optBoolean("is_user_override", false),
+                isApproximate = o.optBoolean("is_approximate", false),
+                antihalation = o.optString("antihalation", "weak")
             )
         }
     }
@@ -167,6 +175,7 @@ object CatalogParser {
                 label = o.getString("label"),
                 shortLabel = o.getString("short_label"),
                 widthMm = o.getDouble("width_mm").toFloat(),
+                recommendedLensBlurUm = o.optDouble("recommended_lens_blur_um", 0.0).toFloat(),
                 aspectHint = o.optString("aspect_hint", ""),
                 description = o.optString("description", "")
             )

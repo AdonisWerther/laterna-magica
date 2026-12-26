@@ -602,12 +602,9 @@ impl SpektrafilmStudioApp {
                         loaded.metadata.original_height,
                     ));
                     self.state.detected_icc = loaded.metadata.detected_icc;
-                    // Clear stale per-photo external depth map when loading a new image
+                    // Start every imported image in clean neutral Original state (no film applied yet)
                     self.depth_map = None;
-                    self.state.depth_map_name = None;
-                    if self.state.recipe.vintage_bokeh.depth_source == DepthSource::ExternalMap {
-                        self.state.recipe.vintage_bokeh.depth_source = DepthSource::RadialZone;
-                    }
+                    self.state.reset_to_original_for_import();
                     self.state.reset_view();
                     self.original_tex = Some(ctx.load_texture(
                         "original_preview",
@@ -617,7 +614,7 @@ impl SpektrafilmStudioApp {
                     self.loaded_image = Some(Arc::from(loaded));
                     self.preview_input = Some(preview_input);
                     self.state.status_message = format!(
-                        "Geladen: {} ({}×{})",
+                        "Original geladen: {} ({}×{}) — wähle rechts einen Film oder Look",
                         path.file_name().unwrap_or_default().to_string_lossy(),
                         self.state.image_dims.unwrap().0,
                         self.state.image_dims.unwrap().1
