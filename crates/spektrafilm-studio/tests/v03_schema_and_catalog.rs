@@ -48,7 +48,7 @@ fn test_v03_catalog_presets_and_starter_looks() {
     assert_eq!(cas.len(), 5);
     assert_eq!(leaks.len(), 6);
     assert_eq!(scratches.len(), 5);
-    assert_eq!(looks.len(), 11);
+    assert_eq!(looks.len(), 16);
 
     for p in &bokehs {
         let mut r = StudioRecipe::default();

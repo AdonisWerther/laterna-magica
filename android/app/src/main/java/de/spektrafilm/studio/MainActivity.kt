@@ -60,6 +60,7 @@ import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 import de.spektrafilm.studio.ui.theme.SpektrafilmStudioTheme
 import de.spektrafilm.studio.ui.theme.TactileDisplayOptions
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -138,16 +139,16 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 1. Compact Laterna Magica Tactile Top Bar
+        // 1. Compact Laterna Magica Tactile Top Bar (guaranteed overflow-safe on 360-412 dp phones)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.topBar)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -156,21 +157,26 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                         text = ASCII_LOGO_COMPACT,
                         color = palette.accent,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                     Text(
                         text = "LATERNA MAGICA",
                         color = palette.textPrimary,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.0.sp
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Text(
                     text = if (activeCs == "adobe_rgb") "Adobe RGB · 100%" else "sRGB · 100%",
                     color = palette.textMuted,
-                    fontSize = 10.sp
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -178,17 +184,6 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (state.canUndo) {
-                    PillChip(label = "↶", selected = false, onClick = { vm.undo() })
-                }
-                if (state.canRedo) {
-                    PillChip(label = "↷", selected = false, onClick = { vm.redo() })
-                }
-                PillChip(
-                    label = "◑",
-                    selected = state.tactileShadows,
-                    onClick = { vm.toggleAllShadowsQuick() }
-                )
                 PillChip(
                     label = "Foto",
                     selected = false,
@@ -285,15 +280,27 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
 
         HorizontalDivider(color = palette.border)
 
-        // 3. Modular 7-Tab Studio Navigation Strip
+        // 3. Modular 9-Tab Studio Navigation Strip + quick Undo/Redo & Shadow toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.topBar)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            if (state.canUndo) {
+                PillChip(label = "↶", selected = false, onClick = { vm.undo() })
+            }
+            if (state.canRedo) {
+                PillChip(label = "↷", selected = false, onClick = { vm.redo() })
+            }
+            PillChip(
+                label = "Schatten",
+                selected = state.tactileShadows,
+                onClick = { vm.toggleAllShadowsQuick() }
+            )
             for (tab in AndroidStudioTab.entries) {
                 val disabled = activeMode == "lut_plus_analog_optics" &&
                     (tab == AndroidStudioTab.Film || tab == AndroidStudioTab.Darkroom)

@@ -692,12 +692,18 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeClearDepthM
     to_jstring(&mut env, &s)
 }
 
+/// Return a guaranteed positive, non-zero 63-bit seed safe for signed JNI `jlong` -> JSON `u64`.
+pub fn fresh_positive_jlong_seed() -> i64 {
+    let s = spektrafilm_studio::fresh_random_seed() & (i64::MAX as u64);
+    if s == 0 { 1 } else { s as i64 }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeFreshRandomSeed(
     _env: JNIEnv,
     _cls: JClass,
 ) -> jlong {
-    spektrafilm_studio::fresh_random_seed() as jlong
+    fresh_positive_jlong_seed() as jlong
 }
 
 #[unsafe(no_mangle)]
@@ -839,5 +845,19 @@ mod tests {
         assert!(sample_depth_map_in_session(0.5, 0.5) < 0.0);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ffi_fresh_positive_jlong_seed_always_non_negative_and_parses_as_u64() {
+        for _ in 0..256 {
+            let s = fresh_positive_jlong_seed();
+            assert!(s > 0, "JNI jlong seed must be strictly positive, got {s}");
+            let json = format!(
+                r#"{{"schema_version":1,"analog_defects":{{"scratches":{{"seed":{s}}},"light_leaks":{{"seed":{s}}}}},"scanner_fx":{{"seed":{s}}}}}"#
+            );
+            let rec = StudioRecipe::from_json_str(&json)
+                .expect("positive jlong seed must deserialize cleanly into u64 StudioRecipe");
+            assert_eq!(rec.analog_defects.scratches.seed, s as u64);
+        }
     }
 }

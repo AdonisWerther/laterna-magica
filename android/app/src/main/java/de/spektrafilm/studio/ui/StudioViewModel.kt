@@ -121,8 +121,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun freshSeed(): Long {
-        val s = NativeBridge.nativeFreshRandomSeed()
-        return if (s == 0L) System.nanoTime() xor 0x517CC1B727220A95L else s
+        val raw = NativeBridge.nativeFreshRandomSeed() and 0x7FFF_FFFF_FFFF_FFFFL
+        if (raw > 0L) return raw
+        val fallback = (System.nanoTime() xor 0x517CC1B727220A95L) and 0x7FFF_FFFF_FFFF_FFFFL
+        return if (fallback > 0L) fallback else 1L
     }
 
     private fun randomizeDefectSeedsInPlace(ed: RecipeEditor) {
@@ -729,9 +731,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 refreshCatalogSync()
                 resp.getJSONObject("data").toString()
             }.onSuccess { json ->
+                val ed = RecipeEditor(json)
+                randomizeDefectSeedsInPlace(ed)
                 _state.update {
                     it.copy(
-                        recipeJson = json,
+                        recipeJson = ed.toJson(),
                         recipeRevision = it.recipeRevision + 1,
                         statusMessage = "Preset-Bundle importiert"
                     )

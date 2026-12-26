@@ -385,3 +385,22 @@ fn test_paper_frame_contain_extreme_aspect_respects_ram_guard() {
         out_px / src_px
     );
 }
+
+
+#[test]
+fn test_paper_frame_clamp_margins_caps_50mp_manual_borders_without_downscaling_photo() {
+    use spektrafilm_studio::paper_frame::clamp_margins_to_pixel_budget;
+
+    // 50 MP 1:1 photo (7071x7071) with max manual margins (35% sides + 70% bottom = 174 MP uncapped)
+    let (win_w, win_h) = (7071u32, 7071u32);
+    let mut left = 2475u32;
+    let mut right = 2475u32;
+    let mut top = 2475u32;
+    let mut bottom = 4950u32;
+
+    clamp_margins_to_pixel_budget(win_w, win_h, &mut left, &mut right, &mut top, &mut bottom, 85_000_000.0);
+    let out_w = (win_w + left + right) as u64;
+    let out_h = (win_h + top + bottom) as u64;
+    assert!(out_w * out_h <= 85_000_000, "clamped canvas exceeded 85 MP budget: {}x{}", out_w, out_h);
+    assert!(left > 0 && bottom > top, "margins should scale proportionally preserving bottom chin");
+}

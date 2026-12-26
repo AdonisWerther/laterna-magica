@@ -287,6 +287,19 @@ pub fn apply_paper_frame(
         }
     }
 
+    // 4. Hard peak-RAM safety cap for giant 50 MP photos with extreme manual borders:
+    //    proportionally trim only empty paper margins so total canvas stays <= MAX_CONTAIN_TOTAL_PIXELS
+    //    while NEVER downscaling a single pixel of the photograph itself (`win_w x win_h`).
+    clamp_margins_to_pixel_budget(
+        win_w,
+        win_h,
+        &mut left_m,
+        &mut right_m,
+        &mut top_m,
+        &mut bottom_m,
+        MAX_CONTAIN_TOTAL_PIXELS,
+    );
+
     let out_w = win_w.saturating_add(left_m).saturating_add(right_m).max(1);
     let out_h = win_h.saturating_add(top_m).saturating_add(bottom_m).max(1);
     let base_rgb = resolve_frame_base_color(params, paper_base_rec2020);
@@ -458,4 +471,47 @@ pub fn apply_paper_frame(
         });
 
     out
+}
+
+/// Proportionally shrink only the empty outer margins when `(win_w + left + right) * (win_h + top + bottom)`
+/// exceeds `max_total_pixels`, strictly preserving 100% of native photograph pixels (`win_w x win_h`).
+pub fn clamp_margins_to_pixel_budget(
+    win_w: u32,
+    win_h: u32,
+    left: &mut u32,
+    right: &mut u32,
+    top: &mut u32,
+    bottom: &mut u32,
+    max_total_pixels: f64,
+) {
+    let w = win_w as f64;
+    let h = win_h as f64;
+    let mw = (*left + *right) as f64;
+    let mh = (*top + *bottom) as f64;
+    if (w + mw) * (h + mh) <= max_total_pixels || (mw <= 0.0 && mh <= 0.0) {
+        return;
+    }
+    if w * h >= max_total_pixels {
+        *left = 0;
+        *right = 0;
+        *top = 0;
+        *bottom = 0;
+        return;
+    }
+    // Solve (w + s*mw) * (h + s*mh) = max_total_pixels for s in (0, 1)
+    let a = mw * mh;
+    let b = w * mh + h * mw;
+    let c = w * h - max_total_pixels;
+    let s = if a > 1e-6 {
+        let disc = (b * b - 4.0 * a * c).max(0.0).sqrt();
+        ((-b + disc) / (2.0 * a)).clamp(0.0, 1.0)
+    } else if b > 1e-6 {
+        (-c / b).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    *left = ((*left as f64) * s).floor() as u32;
+    *right = ((*right as f64) * s).floor() as u32;
+    *top = ((*top as f64) * s).floor() as u32;
+    *bottom = ((*bottom as f64) * s).floor() as u32;
 }

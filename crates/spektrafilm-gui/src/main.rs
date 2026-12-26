@@ -237,7 +237,8 @@ impl SpektrafilmStudioApp {
             DroppedFileKind::Recipe => {
                 // Support both StudioRecipe `.json` and raw Spektrafilm film/paper profile `.json`!
                 if let Ok(raw) = std::fs::read_to_string(path) {
-                    if let Ok(rec) = StudioRecipe::from_json_str(&raw) {
+                    if let Ok(mut rec) = StudioRecipe::from_json_str(&raw) {
+                        rec.randomize_defect_seeds();
                         self.state.recipe = rec;
                         self.state.mark_dirty();
                         self.state.status_message = format!("Rezept geladen: {}", path.display());
@@ -258,7 +259,8 @@ impl SpektrafilmStudioApp {
                 }
             }
             DroppedFileKind::PresetBundle => match self.state.store.import_preset_bundle(path) {
-                Ok(rec) => {
+                Ok(mut rec) => {
+                    rec.randomize_defect_seeds();
                     self.state.recipe = rec;
                     self.state.refresh_user_library();
                     self.state.mark_dirty();
@@ -681,6 +683,7 @@ impl eframe::App for SpektrafilmStudioApp {
 
         if self.state.theme_dirty {
             theme::apply_studio_theme(ctx, &self.state.theme);
+            let _ = self.state.theme.save(&self.state.store.ui_theme_path());
             self.state.theme_dirty = false;
         }
 
