@@ -79,31 +79,35 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                     .unwrap_or("AUTO");
 
                 ui.horizontal(|ui| {
-                    ComboBox::from_id_salt("paper_picker")
-                        .selected_text(&current_paper_label)
-                        .width((ui.available_width() - 82.0).max(160.0))
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(state.recipe.print_profile.is_none(), "Auto (passendes Standard-Papier)")
-                                .clicked()
-                            {
-                                state.recipe.print_profile = None;
-                                changed = true;
-                            }
-                            for p in &state.print_catalog {
-                                let txt = format!("[{}] {}", p.badge(), p.display_name);
+                    let combo_w = (ui.available_width() - 78.0).clamp(100.0, 290.0);
+                    ui.allocate_ui(egui::vec2(combo_w, 26.0), |ui| {
+                        ComboBox::from_id_salt("paper_picker")
+                            .selected_text(&current_paper_label)
+                            .truncate()
+                            .width(combo_w)
+                            .show_ui(ui, |ui| {
                                 if ui
-                                    .selectable_label(
-                                        state.recipe.print_profile.as_deref() == Some(p.id.as_str()),
-                                        txt,
-                                    )
+                                    .selectable_label(state.recipe.print_profile.is_none(), "Auto (passendes Standard-Papier)")
                                     .clicked()
                                 {
-                                    state.recipe.print_profile = Some(p.id.clone());
+                                    state.recipe.print_profile = None;
                                     changed = true;
                                 }
-                            }
-                        });
+                                for p in &state.print_catalog {
+                                    let txt = format!("[{}] {}", p.badge(), p.display_name);
+                                    if ui
+                                        .selectable_label(
+                                            state.recipe.print_profile.as_deref() == Some(p.id.as_str()),
+                                            txt,
+                                        )
+                                        .clicked()
+                                    {
+                                        state.recipe.print_profile = Some(p.id.clone());
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
                     pill_badge(ui, paper_badge, badge_color_for_kind(paper_badge, &theme));
                 });
 
@@ -114,9 +118,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                     .find(|(id, _)| *id == enl.illuminant)
                     .map(|(_, l)| *l)
                     .unwrap_or("TH-KG3 (Halogen + Wärmeschutz — Standard)");
-                ComboBox::from_label("Lichtquelle")
+                ui.label(RichText::new("Lichtquelle").small().color(theme.c_muted()));
+                ComboBox::from_id_salt("enlarger_illuminant_combo")
                     .selected_text(illu_label)
-                    .width(210.0)
+                    .truncate()
+                    .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
                         for &(id, label) in ILLUMINANTS {
                             if ui.selectable_label(enl.illuminant == id, label).clicked() {
@@ -239,6 +245,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                         .unwrap_or("Black Pro Mist");
                     ComboBox::from_id_salt("enlarger_diff_family")
                         .selected_text(cur)
+                        .truncate()
+                        .width((ui.available_width() - 12.0).clamp(110.0, 240.0))
                         .show_ui(ui, |ui| {
                             for &(id, label) in DIFFUSION_FAMILIES {
                                 if ui.selectable_label(edf.filter_family == id, label).clicked() {

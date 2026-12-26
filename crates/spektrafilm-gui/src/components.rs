@@ -22,7 +22,7 @@ pub const ASCII_LOGO_COMPACT: &str = "[=|=(o)>]";
 
 /// Engraved tactile horizontal hardware groove divider (1px dark + 1px subtle specular lip).
 pub fn engraved_divider(ui: &mut Ui) {
-    let w = ui.available_width().max(16.0);
+    let w = ui.available_width().max(8.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 4.0), Sense::hover());
     let p = ui.painter();
     let y = rect.center().y;
@@ -57,6 +57,10 @@ pub fn section_card(
         egui::epaint::Shadow::NONE
     };
 
+    // Reserve margin on the right for tactile drop-shadow, frame stroke (2 px), & scrollbar clearance
+    let outer_w = (ui.available_width() - 6.0).max(150.0);
+    let inner_w = (outer_w - 30.0).max(110.0);
+
     let resp = Frame::new()
         .fill(theme.c_card())
         .stroke(Stroke::new(1.0_f32, theme.c_border()))
@@ -64,15 +68,14 @@ pub fn section_card(
         .shadow(shadow)
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(title)
-                        .strong()
-                        .size(13.2)
-                        .color(theme.c_text()),
-                );
-            });
+            ui.set_max_width(inner_w);
+            ui.set_width(inner_w);
+            ui.label(
+                RichText::new(title)
+                    .strong()
+                    .size(13.2)
+                    .color(theme.c_text()),
+            );
             if let Some(sub) = subtitle {
                 ui.label(RichText::new(sub).small().color(theme.c_muted()));
             }
@@ -116,12 +119,11 @@ pub fn studio_slider_f32(
     let mut changed = false;
     let is_modified = (*value - default_val).abs() > 1e-4;
 
-    ui.horizontal(|ui| {
-        let lbl = ui.label(RichText::new(label).color(theme.c_text()));
-        if !tooltip.is_empty() {
-            lbl.on_hover_text(tooltip);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    let row_w = ui.available_width().max(80.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, 18.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
             if is_modified {
                 if ui
                     .small_button(RichText::new("↺").color(theme.c_muted()))
@@ -139,14 +141,23 @@ pub fn studio_slider_f32(
                 theme.c_muted()
             };
             ui.label(RichText::new(val_txt).monospace().color(val_color));
-        });
-    });
+
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let lbl = ui.add(egui::Label::new(RichText::new(label).color(theme.c_text())).truncate());
+                if !tooltip.is_empty() {
+                    lbl.on_hover_text(format!("{label}\n{tooltip}"));
+                } else {
+                    lbl.on_hover_text(label);
+                }
+            });
+        },
+    );
 
     let min_v = *range.start();
     let max_v = *range.end();
     let span = (max_v - min_v).max(1e-6);
 
-    let desired_w = (ui.available_width() - 2.0).max(120.0);
+    let desired_w = (ui.available_width() - 2.0).max(60.0);
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(desired_w, 22.0), Sense::click_and_drag());
 
     let knob_r = 7.5_f32;
@@ -318,28 +329,42 @@ pub fn pill_button(
     label: &str,
     active: bool,
 ) -> egui::Response {
-    let font = FontId::proportional(12.0 * theme.font_scale.clamp(0.85, 1.35));
+    pill_button_enabled(ui, theme, label, active, true)
+}
+
+/// Tactile Analog Hardware Key button with direct `enabled` flag so it can be placed directly
+/// inside `ui.horizontal_wrapped(...)` without wrapping in a child `add_enabled_ui` scope
+/// (which breaks line wrapping in egui).
+pub fn pill_button_enabled(
+    ui: &mut Ui,
+    theme: &StudioThemeConfig,
+    label: &str,
+    active: bool,
+    enabled: bool,
+) -> egui::Response {
+    let font = FontId::proportional(11.8 * theme.font_scale.clamp(0.85, 1.35));
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
         font.clone(),
         if active { theme.c_accent() } else { theme.c_text() },
     );
-    let pad = Vec2::new(11.0, 5.5);
-    let dot_space = if active { 8.0 } else { 0.0 };
+    let pad = Vec2::new(9.0, 5.0);
+    let dot_space = if active { 7.0 } else { 0.0 };
     let desired = Vec2::new(
-        (galley.size().x + pad.x * 2.0 + dot_space).max(28.0),
-        (galley.size().y + pad.y * 2.0).max(25.0),
+        (galley.size().x + pad.x * 2.0 + dot_space).max(26.0),
+        (galley.size().y + pad.y * 2.0).max(24.0),
     );
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(desired, sense);
 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let r = CornerRadius::same(theme.corner_radius);
-        let hovered = resp.hovered();
-        let pressed = resp.is_pointer_button_down_on();
+        let hovered = enabled && resp.hovered();
+        let pressed = enabled && resp.is_pointer_button_down_on();
         let accent = theme.c_accent();
 
-        if theme.tactile_shadows && !active && !pressed {
+        if enabled && theme.tactile_shadows && !active && !pressed {
             // Soft bottom-right hardware cast shadow
             p.rect_filled(
                 rect.translate(Vec2::new(1.5, 2.5)),
@@ -354,7 +379,14 @@ pub fn pill_button(
             );
         }
 
-        let (fill, stroke, text_col) = if active {
+        let (fill, stroke, text_col) = if !enabled {
+            let muted = theme.c_muted();
+            (
+                theme.c_card(),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 45)),
+                Color32::from_rgba_unmultiplied(muted.r(), muted.g(), muted.b(), 120),
+            )
+        } else if active {
             (
                 if theme.tactile_shadows {
                     theme.c_recessed()
@@ -392,7 +424,7 @@ pub fn pill_button(
         p.rect_stroke(rect, r, stroke, egui::StrokeKind::Inside);
 
         // Top-left specular highlight rim on raised tactile keys
-        if theme.tactile_shadows && !active && !pressed {
+        if enabled && theme.tactile_shadows && !active && !pressed {
             let inset = (theme.corner_radius as f32).min(rect.width() * 0.28);
             p.line_segment(
                 [
@@ -403,18 +435,18 @@ pub fn pill_button(
             );
         }
 
-        if active {
+        if active && enabled {
             // Subtle glowing indicator dot on the left of active key
-            let dot_c = Pos2::new(rect.left() + 8.5, rect.center().y);
+            let dot_c = Pos2::new(rect.left() + 8.0, rect.center().y);
             if theme.tactile_shadows {
                 p.circle_filled(
                     dot_c,
-                    4.2,
+                    4.0,
                     Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 55),
                 );
             }
-            p.circle_filled(dot_c, 2.3, accent);
-            let text_pos = Pos2::new(rect.center().x + 4.0, rect.center().y);
+            p.circle_filled(dot_c, 2.2, accent);
+            let text_pos = Pos2::new(rect.center().x + 3.5, rect.center().y);
             p.text(text_pos, Align2::CENTER_CENTER, label, font, text_col);
         } else {
             p.text(rect.center(), Align2::CENTER_CENTER, label, font, text_col);

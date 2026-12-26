@@ -133,7 +133,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     "Räumliche Breite der inneren Emulsionsstreuung.",
                 );
 
-                egui::CollapsingHeader::new("Feinabstimmung (R/G/B-Anteile & Bounces)")
+                egui::CollapsingHeader::new("Feinabstimmung (R/G/B & Bounces)")
                     .default_open(false)
                     .show(ui, |ui| {
                         changed |= studio_slider_f64(
@@ -203,9 +203,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     .find(|(id, _)| *id == df.filter_family)
                     .map(|(_, l)| *l)
                     .unwrap_or("Tiffen Black Pro Mist");
-                ComboBox::from_label("Filtertyp")
+                ui.label(RichText::new("Filtertyp").small().color(theme.c_muted()));
+                ComboBox::from_id_salt("camera_diff_filter_combo")
                     .selected_text(current_name)
-                    .width(210.0)
+                    .truncate()
+                    .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
                         for &(id, label) in DIFFUSION_FAMILIES {
                             if ui.selectable_label(df.filter_family == id, label).clicked() {
@@ -384,7 +386,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
 
             ui.add_space(6.0);
             let bk = &mut state.recipe.vintage_bokeh;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.checkbox(&mut bk.active, "Vintage Bokeh aktiv").changed() {
                     if !bk.active {
                         state.focus_pick_mode = false;
@@ -517,7 +519,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     );
                 }
 
-                egui::CollapsingHeader::new("Erweitert & Externe Tiefenkarte (Variante B bereit)")
+                egui::CollapsingHeader::new("Erweitert & Tiefenkarte")
                     .default_open(false)
                     .show(ui, |ui| {
                         changed |= studio_slider_f32(
@@ -566,7 +568,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         );
 
                         ui.add_space(6.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if pill_button(ui, &theme, "Tiefenkarte laden…", false).clicked() {
                                 action = PanelAction::LoadDepthMapDialog;
                             }
@@ -725,7 +727,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     changed = true;
                 }
 
-                egui::CollapsingHeader::new("Optisches Zentrum (Vintage Dezentrierung)")
+                egui::CollapsingHeader::new("Optisches Zentrum (Dezentrierung)")
                     .default_open(false)
                     .show(ui, |ui| {
                         if studio_slider_f32(ui, &theme, "Zentrum X", &mut ca.center_x, 0.3..=0.7, 0.5, 2, "", "") {

@@ -11,7 +11,7 @@ pub mod setup;
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use spektrafilm_studio::WorkflowMode;
 
-use crate::components::{engraved_divider, pill_button};
+use crate::components::{engraved_divider, pill_button, pill_button_enabled};
 use crate::panels::PanelAction;
 use crate::state::{InspectorTab, StudioAppState};
 
@@ -19,16 +19,22 @@ use crate::state::{InspectorTab, StudioAppState};
 pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
     let mut action = PanelAction::None;
     let theme = state.theme.clone();
+    let panel_inner_w = ui.available_width().max(180.0);
+    ui.set_max_width(panel_inner_w);
 
-    // Workflow mode segmented bar at top of inspector
+    // Workflow mode segmented bar at top of inspector (wraps cleanly on narrow panels)
     Frame::new()
         .fill(theme.c_card())
         .stroke(Stroke::new(1.0_f32, theme.c_border()))
         .corner_radius(CornerRadius::same(theme.corner_radius.saturating_add(1)))
         .inner_margin(Margin::symmetric(7, 6))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
+            // Subtract inner_margin (14) + stroke (2) so the frame stays strictly inside panel_inner_w
+            let mode_w = (panel_inner_w - 16.0).max(140.0);
+            ui.set_max_width(mode_w);
+            ui.set_width(mode_w);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                 for (mode, label, tip) in [
                     (
                         WorkflowMode::Spektrafilm,
@@ -59,18 +65,17 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
 
     ui.add_space(7.0);
 
-    // 9 tactile studio category tabs
+    // 9 tactile studio category tabs (direct `pill_button_enabled` so horizontal_wrapped wraps cleanly!)
     ui.horizontal_wrapped(|ui| {
+        ui.set_max_width(panel_inner_w);
         ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
         for &tab in InspectorTab::ALL {
             let disabled = state.recipe.mode == WorkflowMode::LutPlusAnalogOptics
                 && matches!(tab, InspectorTab::Film | InspectorTab::Darkroom);
             let active = state.active_tab == tab;
-            ui.add_enabled_ui(!disabled, |ui| {
-                if pill_button(ui, &theme, tab.label(), active).clicked() {
-                    state.active_tab = tab;
-                }
-            });
+            if pill_button_enabled(ui, &theme, tab.label(), active, !disabled).clicked() {
+                state.active_tab = tab;
+            }
         }
     });
 
@@ -78,10 +83,12 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
     engraved_divider(ui);
     ui.add_space(6.0);
 
-    // Scrollable active tab body
+    // Scrollable active tab body locked to panel width so nothing ever overflows horizontally
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let scroll_w = (panel_inner_w - 8.0).max(170.0);
+            ui.set_max_width(scroll_w);
             match state.active_tab {
                 InspectorTab::Film => film::show(ui, state),
                 InspectorTab::Optics => action = optics::show(ui, state),
@@ -95,13 +102,11 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
             }
 
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Doppelklick auf Regler oder ↺ setzt Einzelwert zurück")
-                        .small()
-                        .color(theme.c_muted()),
-                );
-            });
+            ui.label(
+                RichText::new("Doppelklick auf Regler oder ↺ setzt Einzelwert zurück")
+                    .small()
+                    .color(theme.c_muted()),
+            );
             ui.add_space(12.0);
         });
 

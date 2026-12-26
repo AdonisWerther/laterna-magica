@@ -79,35 +79,39 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
 
             let mut selected_new_film: Option<String> = None;
             ui.horizontal(|ui| {
-                ComboBox::from_id_salt("film_stock_picker")
-                    .selected_text(&current_display)
-                    .width((ui.available_width() - 78.0).max(160.0))
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(!state.recipe.film_active, "[ORIG] Kein Film (Original)")
-                            .clicked()
-                        {
-                            selected_new_film = Some("none".to_string());
-                        }
-                        ui.separator();
-                        for item in &state.film_catalog {
-                            if !state.show_approximate_films && item.is_approximate {
-                                continue;
-                            }
-                            if state.film_category_filter != "Alle"
-                                && item.category() != state.film_category_filter
+                let combo_w = (ui.available_width() - 78.0).clamp(100.0, 290.0);
+                ui.allocate_ui(egui::vec2(combo_w, 26.0), |ui| {
+                    ComboBox::from_id_salt("film_stock_picker")
+                        .selected_text(&current_display)
+                        .truncate()
+                        .width(combo_w)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(!state.recipe.film_active, "[ORIG] Kein Film (Original)")
+                                .clicked()
                             {
-                                continue;
+                                selected_new_film = Some("none".to_string());
                             }
-                            let approx_tag = if item.is_approximate { " [APPROX]" } else { "" };
-                            let user_tag = if item.is_user_override { " ★" } else { "" };
-                            let label = format!("[{}] {}{}{}", item.badge(), item.display_name, approx_tag, user_tag);
-                            let is_sel = state.recipe.film_active && state.recipe.film_profile == item.id;
-                            if ui.selectable_label(is_sel, label).clicked() {
-                                selected_new_film = Some(item.id.clone());
+                            ui.separator();
+                            for item in &state.film_catalog {
+                                if !state.show_approximate_films && item.is_approximate {
+                                    continue;
+                                }
+                                if state.film_category_filter != "Alle"
+                                    && item.category() != state.film_category_filter
+                                {
+                                    continue;
+                                }
+                                let approx_tag = if item.is_approximate { " [APPROX]" } else { "" };
+                                let user_tag = if item.is_user_override { " ★" } else { "" };
+                                let label = format!("[{}] {}{}{}", item.badge(), item.display_name, approx_tag, user_tag);
+                                let is_sel = state.recipe.film_active && state.recipe.film_profile == item.id;
+                                if ui.selectable_label(is_sel, label).clicked() {
+                                    selected_new_film = Some(item.id.clone());
+                                }
                             }
-                        }
-                    });
+                        });
+                });
                 pill_badge(ui, current_badge, badge_color_for_kind(current_badge, &theme));
             });
 
@@ -147,8 +151,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 let dt_label = cur_dt
                     .map(|t| format!("{t:.1} min"))
                     .unwrap_or_else(|| "Standard (Mitte)".to_string());
-                ComboBox::from_label("S/W Entwicklungszeit")
+                ui.label(RichText::new("S/W Entwicklungszeit").small().color(theme.c_muted()));
+                ComboBox::from_id_salt("bw_dev_time_combo")
                     .selected_text(dt_label)
+                    .truncate()
+                    .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
                         if ui.selectable_label(cur_dt.is_none(), "Standard (Mitte)").clicked() {
                             state.recipe.runtime.film_render.development_time = None;
@@ -238,9 +245,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                     .find(|(id, _)| *id == state.recipe.runtime.camera.auto_exposure_method)
                     .map(|(_, l)| *l)
                     .unwrap_or("Mittenbetont (Standard)");
-                ComboBox::from_label("Messmethode")
+                ui.label(RichText::new("Messmethode").small().color(theme.c_muted()));
+                ComboBox::from_id_salt("camera_metering_combo")
                     .selected_text(current_label)
-                    .width(190.0)
+                    .truncate()
+                    .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
                         for &(id, label) in METERING_METHODS {
                             if ui

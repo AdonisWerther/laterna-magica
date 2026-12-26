@@ -241,8 +241,8 @@ pub fn show_canvas(
         }
     }
 
-    // Optional live RGB/Luma histogram overlay in top-right corner
-    if state.show_histogram {
+    // Optional live RGB/Luma histogram overlay in top-right corner (hidden on very tiny canvas)
+    if state.show_histogram && rect.width() >= 250.0 {
         if let Some(hist) = histogram {
             let hist_rect = Rect::from_min_size(
                 Pos2::new(rect.right() - 208.0, rect.top() + 12.0),
@@ -282,7 +282,10 @@ pub fn show_canvas(
 fn draw_empty_welcome(painter: &egui::Painter, rect: Rect, state: &StudioAppState) {
     let theme = &state.theme;
     let center = rect.center();
-    let card = Rect::from_center_size(center, Vec2::new(560.0, 310.0));
+    let card_w = (rect.width() - 32.0).clamp(260.0, 560.0);
+    let card_h = (rect.height() - 32.0).clamp(220.0, 310.0);
+    let card = Rect::from_center_size(center, Vec2::new(card_w, card_h));
+    let scale = (card_w / 560.0).clamp(0.68, 1.0);
     let r = CornerRadius::same(16);
 
     if theme.tactile_shadows {
@@ -306,7 +309,12 @@ fn draw_empty_welcome(painter: &egui::Painter, rect: Rect, state: &StudioAppStat
     );
 
     // Recessed instrument well for the handcrafted ASCII Laterna Magica lantern logo
-    let logo_well = Rect::from_center_size(center - Vec2::new(0.0, 56.0), Vec2::new(430.0, 128.0));
+    let logo_w = (card_w - 44.0).clamp(210.0, 430.0);
+    let logo_h = (128.0 * scale).clamp(88.0, 128.0);
+    let logo_well = Rect::from_center_size(
+        center - Vec2::new(0.0, card_h * 0.18),
+        Vec2::new(logo_w, logo_h),
+    );
     painter.rect_filled(logo_well, CornerRadius::same(10), theme.c_recessed());
     painter.rect_stroke(
         logo_well,
@@ -318,36 +326,36 @@ fn draw_empty_welcome(painter: &egui::Painter, rect: Rect, state: &StudioAppStat
         logo_well.center(),
         Align2::CENTER_CENTER,
         ASCII_LOGO_HERO,
-        FontId::monospace(12.5),
+        FontId::monospace((12.5 * scale).max(8.5)),
         theme.c_accent(),
     );
 
     painter.text(
-        center + Vec2::new(0.0, 32.0),
+        center + Vec2::new(0.0, card_h * 0.11),
         Align2::CENTER_CENTER,
         "L A T E R N A   M A G I C A",
-        FontId::proportional(20.0),
+        FontId::proportional((20.0 * scale).max(14.0)),
         theme.c_text(),
     );
     painter.text(
-        center + Vec2::new(0.0, 58.0),
+        center + Vec2::new(0.0, card_h * 0.20),
         Align2::CENTER_CENTER,
-        "Physikalische Analogfilm-Dunkelkammer · Powered by Spektrafilm",
-        FontId::proportional(12.5),
+        "Physikalische Analogfilm-Dunkelkammer · Spektrafilm",
+        FontId::proportional((12.5 * scale).max(10.0)),
         theme.c_muted(),
     );
     painter.text(
-        center + Vec2::new(0.0, 90.0),
+        center + Vec2::new(0.0, card_h * 0.30),
         Align2::CENTER_CENTER,
-        "Foto (.RW2, .DNG, .JPG, .PNG) oder Lumix LUT (.cube / .vlt) hierher ziehen",
-        FontId::proportional(13.0),
+        "Foto (.RW2, .DNG, .JPG, .PNG) oder LUT (.cube/.vlt) ablegen",
+        FontId::proportional((12.8 * scale).max(10.0)),
         theme.c_text(),
     );
     painter.text(
-        center + Vec2::new(0.0, 116.0),
+        center + Vec2::new(0.0, card_h * 0.39),
         Align2::CENTER_CENTER,
-        "90 Film-/Papierprofile  ·  Polaroid & Instax Rahmen  ·  100% Originalauflösung",
-        FontId::proportional(11.2),
+        "90 Profile  ·  Polaroid & Instax  ·  100% Originalauflösung",
+        FontId::proportional((11.2 * scale).max(9.5)),
         theme.c_muted(),
     );
 }

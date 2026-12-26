@@ -24,7 +24,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         .color(theme.c_muted()),
                 );
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
                     if pill_button(ui, &theme, "Zu 'Film + LUT' wechseln", false).clicked() {
                         state.set_mode(WorkflowMode::SpektrafilmPlusLut);
                     }
@@ -40,9 +41,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     .as_deref()
                     .or(state.recipe.lut.lut_id.as_deref())
                     .unwrap_or("— Keine LUT gewählt —");
-                ComboBox::from_label("Aktive LUT")
+                ui.label(RichText::new("Aktive LUT").small().color(theme.c_muted()));
+                ComboBox::from_id_salt("active_lut_combo")
                     .selected_text(lut_label)
-                    .width(205.0)
+                    .truncate()
+                    .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
                         if ui
                             .selectable_label(state.recipe.lut.lut_id.is_none(), "Keine")
@@ -85,13 +88,15 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     changed = true;
                 }
 
-                ComboBox::from_label("LUT-Eingangsraum")
+                ui.label(RichText::new("LUT-Eingangsraum").small().color(theme.c_muted()));
+                ComboBox::from_id_salt("lut_input_space_combo")
                     .selected_text(match state.recipe.lut.input_space {
                         LutColorSpace::Srgb => "Standard / sRGB",
                         LutColorSpace::AdobeRgb => "Adobe RGB (1998)",
                         LutColorSpace::VLog => "Panasonic V-Log",
                     })
-                    .width(200.0)
+                    .truncate()
+                    .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
                         changed |= ui
                             .selectable_value(
@@ -118,7 +123,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
 
                 if state.recipe.mode == WorkflowMode::SpektrafilmPlusLut {
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Reihenfolge:");
                         if pill_button(
                             ui,

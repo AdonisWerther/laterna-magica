@@ -94,7 +94,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
 
                 ComboBox::from_id_salt("frame_aspect_combo")
                     .selected_text(cur_aspect)
-                    .width((ui.available_width() - 12.0).max(180.0))
+                    .truncate()
+                    .width((ui.available_width() - 12.0).clamp(120.0, 340.0))
                     .show_ui(ui, |ui| {
                         for &(ar, label) in ASPECT_OPTIONS {
                             if ui.selectable_label(pf.aspect_ratio == ar, label).clicked() {
@@ -134,7 +135,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                     });
 
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
                     ui.label(RichText::new("Einpassung:").small().color(theme.c_muted()));
                     if pill_button(ui, &theme, "Einpassen (Ganz)", pf.fit_mode == FrameFitMode::Contain)
                         .on_hover_text("Behält 100% des Fotos unbeschnitten im Rahmen")

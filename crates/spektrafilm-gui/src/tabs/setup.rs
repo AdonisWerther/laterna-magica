@@ -19,7 +19,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
         |ui| {
             let looks = starter_looks();
             for look in &looks {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
                     if pill_button(ui, &theme, &look.label, false)
                         .on_hover_text(&look.subtitle)
                         .clicked()
@@ -35,6 +36,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     }
                     ui.label(RichText::new(&look.subtitle).small().color(theme.c_muted()));
                 });
+                ui.add_space(2.0);
             }
         },
     );
@@ -48,7 +50,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
         |ui| {
             ui.horizontal(|ui| {
                 ui.label("Look-Name:");
-                ui.text_edit_singleline(&mut state.recipe.name);
+                let edit_w = (ui.available_width() - 4.0).max(100.0);
+                ui.add(egui::TextEdit::singleline(&mut state.recipe.name).desired_width(edit_w));
             });
             ui.add_space(4.0);
             let selected_label = state
@@ -60,7 +63,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             let mut load_id: Option<String> = None;
             ComboBox::from_id_salt("setup_preset_combo")
                 .selected_text(selected_label)
-                .width(280.0)
+                .truncate()
+                .width((ui.available_width() - 8.0).clamp(110.0, 320.0))
                 .show_ui(ui, |ui| {
                     for p in &state.presets {
                         if ui
@@ -153,9 +157,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             });
 
             ui.add_space(6.0);
-            ComboBox::from_label("GitHub-Quelle")
+            ui.label(RichText::new("GitHub-Quelle").small().color(theme.c_muted()));
+            ComboBox::from_id_salt("updater_github_repo_combo")
                 .selected_text(&state.updater_repo)
-                .width(210.0)
+                .truncate()
+                .width((ui.available_width() - 4.0).max(120.0))
                 .show_ui(ui, |ui| {
                     for &(repo, desc) in DEFAULT_UPSTREAM_REPOS {
                         ui.selectable_value(&mut state.updater_repo, repo.to_string(), format!("{repo} — {desc}"));
@@ -185,7 +191,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
 
             if state.overlay_manifest.is_some() {
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if pill_button(ui, &theme, "Rollback", false).clicked() {
                         action = PanelAction::RollbackSpektrafilmOverlay;
                     }
@@ -210,9 +216,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                 Some(WorkingColorSpace::Srgb) => "sRGB erzwingen",
             };
             let mut cs_changed = false;
-            ComboBox::from_label("Eingangs-Farbraum")
+            ui.label(RichText::new("Eingangs-Farbraum").small().color(theme.c_muted()));
+            ComboBox::from_id_salt("input_color_space_combo")
                 .selected_text(input_label)
-                .width(190.0)
+                .truncate()
+                .width((ui.available_width() - 4.0).max(120.0))
                 .show_ui(ui, |ui| {
                     cs_changed |= ui.selectable_value(&mut state.recipe.input_color_space_override, None, "Auto (ICC-Profil / Adobe RGB Fallback)").changed();
                     cs_changed |= ui.selectable_value(&mut state.recipe.input_color_space_override, Some(WorkingColorSpace::AdobeRgb), "Adobe RGB (1998) erzwingen").changed();
@@ -270,7 +278,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             });
 
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Akzentfarbe:");
                 if ui.color_edit_button_srgb(&mut state.theme.accent).changed() {
                     state.theme_dirty = true;
@@ -286,11 +294,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             if studio_slider_f32(ui, &theme, "Schriftgröße", &mut state.theme.font_scale, 0.85..=1.30, 1.0, 2, "×", "") {
                 state.theme_dirty = true;
             }
-            if studio_slider_f32(ui, &theme, "Panel-Breite", &mut state.theme.sidebar_width, 320.0..=460.0, 376.0, 0, " px", "") {
+            if studio_slider_f32(ui, &theme, "Panel-Breite", &mut state.theme.sidebar_width, 300.0..=460.0, 376.0, 0, " px", "") {
                 state.theme_dirty = true;
             }
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if pill_button(ui, &theme, "Theme speichern", false).clicked() {
                     match state.theme.save(&state.store.ui_theme_path()) {
                         Ok(()) => state.status_message = "UI-Design gespeichert (user/ui_theme.json)".into(),

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui::{ColorImage, ComboBox, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions};
 use spektrafilm_gui::canvas;
-use spektrafilm_gui::components::{ASCII_LOGO_COMPACT, accent_button, pill_button};
+use spektrafilm_gui::components::{ASCII_LOGO_COMPACT, accent_button, pill_button, pill_button_enabled};
 use spektrafilm_gui::export_dialog::{self, DialogAction};
 use spektrafilm_gui::histogram::PreviewHistogram;
 use spektrafilm_gui::panels::{self, PanelAction};
@@ -718,30 +718,31 @@ impl eframe::App for SpektrafilmStudioApp {
 
         let theme_cfg = self.state.theme.clone();
 
-        // Top studio toolbar
+        // Top studio toolbar (self-scaling: wraps cleanly on narrow windows without clipping)
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 Frame::new()
                     .fill(theme_cfg.c_topbar())
                     .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
-                    .inner_margin(Margin::symmetric(12, 8)),
+                    .inner_margin(Margin::symmetric(10, 7)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                     ui.label(
                         RichText::new(ASCII_LOGO_COMPACT)
                             .monospace()
                             .strong()
-                            .size(12.5)
+                            .size(12.2)
                             .color(theme_cfg.c_accent()),
                     );
                     ui.label(
                         RichText::new("LATERNA MAGICA")
                             .strong()
-                            .size(13.8)
+                            .size(13.5)
                             .color(theme_cfg.c_text()),
                     );
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
 
                     if pill_button(ui, &theme_cfg, "Öffnen…", false).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
@@ -761,40 +762,32 @@ impl eframe::App for SpektrafilmStudioApp {
                         self.state.show_batch_dialog = true;
                     }
 
-                    ui.separator();
-
-                    ui.add_enabled_ui(self.state.can_undo(), |ui| {
-                        let tip = format!(
-                            "Rückgängig (Strg+Z) · {} Schritt(e)",
-                            self.state.undo_count()
-                        );
-                        if pill_button(ui, &theme_cfg, "↶", false)
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            self.state.undo();
-                        }
-                    });
-                    ui.add_enabled_ui(self.state.can_redo(), |ui| {
-                        let tip = format!(
-                            "Wiederholen (Strg+Y) · {} Schritt(e)",
-                            self.state.redo_count()
-                        );
-                        if pill_button(ui, &theme_cfg, "↷", false)
-                            .on_hover_text(tip)
-                            .clicked()
-                        {
-                            self.state.redo();
-                        }
-                    });
+                    let tip_undo = format!(
+                        "Rückgängig (Strg+Z) · {} Schritt(e)",
+                        self.state.undo_count()
+                    );
+                    if pill_button_enabled(ui, &theme_cfg, "↶", false, self.state.can_undo())
+                        .on_hover_text(tip_undo)
+                        .clicked()
+                    {
+                        self.state.undo();
+                    }
+                    let tip_redo = format!(
+                        "Wiederholen (Strg+Y) · {} Schritt(e)",
+                        self.state.redo_count()
+                    );
+                    if pill_button_enabled(ui, &theme_cfg, "↷", false, self.state.can_redo())
+                        .on_hover_text(tip_redo)
+                        .clicked()
+                    {
+                        self.state.redo();
+                    }
                     if pill_button(ui, &theme_cfg, "↺", false)
                         .on_hover_text("Alle Bearbeitungen auf Standard zurücksetzen (mit Strg+Z widerrufbar)")
                         .clicked()
                     {
                         self.state.reset_recipe_keep_export();
                     }
-
-                    ui.separator();
 
                     let split_active = self.state.compare_mode == CompareMode::Split;
                     if pill_button(ui, &theme_cfg, "Split", split_active)
@@ -834,11 +827,9 @@ impl eframe::App for SpektrafilmStudioApp {
                         self.state.theme_dirty = true;
                     }
 
-                    ui.separator();
-
                     ComboBox::from_id_salt("top_color_space")
                         .selected_text(self.state.recipe.export.output_color_space.display_name())
-                        .width(142.0)
+                        .width(136.0)
                         .show_ui(ui, |ui| {
                             let mut cs = self.state.recipe.export.output_color_space;
                             ui.selectable_value(
@@ -850,28 +841,26 @@ impl eframe::App for SpektrafilmStudioApp {
                             self.state.set_color_space(cs);
                         });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if pill_button(ui, &theme_cfg, "?", false)
-                            .on_hover_text("Über Laterna Magica & Lizenzen")
-                            .clicked()
-                        {
-                            self.state.show_about_dialog = true;
-                        }
-                        if accent_button(
-                            ui,
-                            &theme_cfg,
-                            "Export (100%)",
-                            self.loaded_image.is_some() && !self.busy_export,
-                        )
+                    if accent_button(
+                        ui,
+                        &theme_cfg,
+                        "Export (100%)",
+                        self.loaded_image.is_some() && !self.busy_export,
+                    )
+                    .clicked()
+                    {
+                        self.state.show_export_dialog = true;
+                    }
+                    if pill_button(ui, &theme_cfg, "?", false)
+                        .on_hover_text("Über Laterna Magica & Lizenzen")
                         .clicked()
-                        {
-                            self.state.show_export_dialog = true;
-                        }
-                    });
+                    {
+                        self.state.show_about_dialog = true;
+                    }
                 });
             });
 
-        // Bottom telemetry bar
+        // Bottom telemetry bar (right-aligned telemetry reserved first; status truncates gracefully)
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 Frame::new()
@@ -880,63 +869,73 @@ impl eframe::App for SpektrafilmStudioApp {
                     .inner_margin(Margin::symmetric(12, 5)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(err) = &self.state.error_message {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new("100% Originalauflösung")
+                            .small()
+                            .strong()
+                            .color(theme_cfg.c_accent()),
+                    );
+                    if let Some(ms) = self.state.last_render_ms {
+                        ui.separator();
                         ui.label(
-                            RichText::new(format!("Fehler: {err}"))
+                            RichText::new(format!("{} · {ms} ms", self.state.last_backend))
                                 .small()
-                                .color(egui::Color32::from_rgb(245, 110, 110)),
+                                .monospace()
+                                .color(theme_cfg.c_muted()),
                         );
-                    } else {
+                    }
+                    if let Some((w, h)) = self.state.image_dims {
+                        ui.separator();
                         ui.label(
-                            RichText::new(&self.state.status_message)
+                            RichText::new(format!("{w}×{h} px"))
                                 .small()
+                                .monospace()
                                 .color(theme_cfg.c_muted()),
                         );
                     }
                     if self.busy_export {
-                        if let Some(p) = self.state.export_progress {
-                            ui.add(
-                                egui::ProgressBar::new(p)
-                                    .desired_width(120.0)
-                                    .show_percentage(),
-                            );
-                        }
                         if ui.small_button("Abbrechen").clicked() {
                             self.cancel_export.store(true, Ordering::Relaxed);
                             self.state.status_message = "Abbruch angefordert…".to_string();
                         }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new("100% Originalauflösung")
-                                .small()
-                                .strong()
-                                .color(theme_cfg.c_accent()),
-                        );
-                        if let Some(ms) = self.state.last_render_ms {
-                            ui.separator();
-                            ui.label(
-                                RichText::new(format!("{} · {ms} ms", self.state.last_backend))
-                                    .small()
-                                    .monospace()
-                                    .color(theme_cfg.c_muted()),
+                        if let Some(p) = self.state.export_progress {
+                            ui.add(
+                                egui::ProgressBar::new(p)
+                                    .desired_width(110.0)
+                                    .show_percentage(),
                             );
                         }
-                        if let Some((w, h)) = self.state.image_dims {
-                            ui.separator();
-                            ui.label(
-                                RichText::new(format!("{w}×{h} px"))
-                                    .small()
-                                    .monospace()
-                                    .color(theme_cfg.c_muted()),
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some(err) = &self.state.error_message {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Fehler: {err}"))
+                                        .small()
+                                        .color(egui::Color32::from_rgb(245, 110, 110)),
+                                )
+                                .truncate(),
+                            );
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&self.state.status_message)
+                                        .small()
+                                        .color(theme_cfg.c_muted()),
+                                )
+                                .truncate(),
                             );
                         }
                     });
                 });
             });
 
-        // Right modular Studio Inspector
+        // Right modular Studio Inspector (scales proportionally when window is narrowed)
+        let win_w = ctx.screen_rect().width().max(320.0);
+        let panel_min = 260.0_f32.min((win_w * 0.45).max(200.0));
+        let panel_max = (win_w * 0.46).clamp(panel_min, 480.0);
+        let panel_default = self.state.theme.sidebar_width.clamp(panel_min, panel_max);
         egui::SidePanel::right("controls_panel")
             .frame(
                 Frame::new()
@@ -945,9 +944,9 @@ impl eframe::App for SpektrafilmStudioApp {
                     .inner_margin(Margin::symmetric(10, 10)),
             )
             .resizable(true)
-            .default_width(self.state.theme.sidebar_width)
-            .min_width(320.0)
-            .max_width(480.0)
+            .default_width(panel_default)
+            .min_width(panel_min)
+            .max_width(panel_max)
             .show(ctx, |ui| match panels::show_right_panel(ui, &mut self.state) {
                 PanelAction::None => {}
                 PanelAction::ImportLutDialog => {
@@ -1365,8 +1364,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Laterna Magica")
-            .with_inner_size([1380.0, 860.0])
-            .with_min_inner_size([960.0, 620.0])
+            .with_inner_size([1240.0, 780.0])
+            .with_min_inner_size([680.0, 480.0])
             .with_drag_and_drop(true),
         ..Default::default()
     };
