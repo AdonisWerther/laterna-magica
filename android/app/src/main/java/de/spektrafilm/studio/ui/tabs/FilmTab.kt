@@ -54,10 +54,17 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
+            StudioToggleRow(
+                label = "Sample-Profile ([APPROX], z. B. CineStill / LomoChrome) anzeigen",
+                checked = state.showApproximateFilms,
+                onCheckedChange = { vm.setShowApproximateFilms(it) }
+            )
+            Spacer(Modifier.height(6.dp))
 
             val filtered = state.catalog.films.filter {
-                state.filmCategoryFilter == "Alle" || it.category == state.filmCategoryFilter
+                (state.showApproximateFilms || !it.isApproximate) &&
+                    (state.filmCategoryFilter == "Alle" || it.category == state.filmCategoryFilter)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

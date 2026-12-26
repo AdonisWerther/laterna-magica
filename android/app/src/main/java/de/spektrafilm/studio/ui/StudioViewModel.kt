@@ -33,6 +33,7 @@ enum class AndroidStudioTab(val label: String) {
     Optics("Optik"),
     Grain("Korn"),
     Darkroom("Labor"),
+    Frame("Rahmen"),
     Scanner("Scan"),
     Defects("Defekte"),
     Lut("LUT"),
@@ -46,7 +47,10 @@ data class StudioUiState(
     val recipeRevision: Long = 0L,
     val activeTab: AndroidStudioTab = AndroidStudioTab.Film,
     val filmCategoryFilter: String = "Alle",
-    val palette: DarkroomPalette = StudioPalettes.DarkroomWarm,
+    val showApproximateFilms: Boolean = true,
+    val palette: DarkroomPalette = StudioPalettes.LaternaTactile,
+    val tactileShadows: Boolean = true,
+    val canvasCardShadow: Boolean = true,
     val focusPickMode: Boolean = false,
     val showFocusOverlay: Boolean = true,
     val depthMapName: String? = null,
@@ -63,7 +67,7 @@ data class StudioUiState(
     val exportProgress: Float = 0f,
     val isUpdatingSpektra: Boolean = false,
     val remoteRelease: MediaExporter.GithubRelease? = null,
-    val statusMessage: String = "Initialisiere Spektrafilm-Engine…",
+    val statusMessage: String = "Initialisiere Laterna Magica…",
     val errorMessage: String? = null
 )
 
@@ -77,22 +81,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val redoStack = ArrayDeque<String>()
     private var lastUndoPushMs = 0L
 
+    private val uiPrefs = application.getSharedPreferences("laterna_magica_ui", android.content.Context.MODE_PRIVATE)
+
     init {
+        val savedPalette = StudioPalettes.byId(uiPrefs.getString("palette_id", StudioPalettes.LaternaTactile.id) ?: "")
+        val savedTactile = uiPrefs.getBoolean("tactile_shadows", true)
+        val savedCardShadow = uiPrefs.getBoolean("canvas_card_shadow", true)
+        _state.update {
+            it.copy(
+                palette = savedPalette,
+                tactileShadows = savedTactile,
+                canvasCardShadow = savedCardShadow
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val ctx = getApplication<Application>()
                 val (dataDir, userDir) = AssetSync.ensureBundledDataExtracted(ctx)
                 val initJson = NativeBridge.nativeInit(dataDir.absolutePath, userDir.absolutePath)
                 val catalog = CatalogParser.parseCatalog(initJson).getOrThrow()
-                val defaultRecipe = NativeBridge.nativeDefaultRecipeJson()
-                catalog to defaultRecipe
+                val defaultEd = RecipeEditor(NativeBridge.nativeDefaultRecipeJson())
+                randomizeDefectSeedsInPlace(defaultEd)
+                catalog to defaultEd.toJson()
             }.onSuccess { (catalog, defaultRecipe) ->
                 _state.update {
                     it.copy(
                         initialized = true,
                         catalog = catalog,
                         recipeJson = defaultRecipe,
-                        statusMessage = "Bereit (${catalog.films.size} Filme · ${catalog.prints.size} Papiere · 100% Originalauflösung)"
+                        statusMessage = "Laterna Magica bereit (${catalog.films.size} Filme · ${catalog.prints.size} Papiere)"
                     )
                 }
             }.onFailure { err ->
@@ -103,6 +120,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun freshSeed(): Long {
+        val s = NativeBridge.nativeFreshRandomSeed()
+        return if (s == 0L) System.nanoTime() xor 0x517CC1B727220A95L else s
+    }
+
+    private fun randomizeDefectSeedsInPlace(ed: RecipeEditor) {
+        if (ed.getBool("analog_defects", "scratches", "auto_randomize_seed", default = true)) {
+            ed.setLong(freshSeed(), "analog_defects", "scratches", "seed")
+        }
+        if (ed.getBool("analog_defects", "light_leaks", "auto_randomize_seed", default = true)) {
+            ed.setLong(freshSeed(), "analog_defects", "light_leaks", "seed")
+        }
+        ed.setLong(freshSeed(), "scanner_fx", "seed")
+    }
+
     fun selectTab(tab: AndroidStudioTab) {
         _state.update { it.copy(activeTab = tab) }
     }
@@ -111,8 +143,34 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(filmCategoryFilter = cat) }
     }
 
+    fun setShowApproximateFilms(show: Boolean) {
+        _state.update { it.copy(showApproximateFilms = show) }
+    }
+
     fun selectPalette(palette: DarkroomPalette) {
+        uiPrefs.edit().putString("palette_id", palette.id).apply()
         _state.update { it.copy(palette = palette) }
+    }
+
+    fun toggleTactileShadows() {
+        val next = !_state.value.tactileShadows
+        uiPrefs.edit().putBoolean("tactile_shadows", next).apply()
+        _state.update { it.copy(tactileShadows = next) }
+    }
+
+    fun toggleCanvasCardShadow() {
+        val next = !_state.value.canvasCardShadow
+        uiPrefs.edit().putBoolean("canvas_card_shadow", next).apply()
+        _state.update { it.copy(canvasCardShadow = next) }
+    }
+
+    fun toggleAllShadowsQuick() {
+        val next = !_state.value.tactileShadows
+        uiPrefs.edit()
+            .putBoolean("tactile_shadows", next)
+            .putBoolean("canvas_card_shadow", next)
+            .apply()
+        _state.update { it.copy(tactileShadows = next, canvasCardShadow = next) }
     }
 
     fun clearError() {
@@ -170,26 +228,38 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyLightLeakPreset(preset: RawPresetDto) {
-        editRecipe { ed -> ed.setObject(preset.paramsJson, "analog_defects", "light_leaks") }
+        editRecipe { ed ->
+            val keepAuto = ed.getBool("analog_defects", "light_leaks", "auto_randomize_seed", default = true)
+            val prevSeed = ed.getLong("analog_defects", "light_leaks", "seed", default = 4207L)
+            ed.setObject(preset.paramsJson, "analog_defects", "light_leaks")
+            ed.setBool(keepAuto, "analog_defects", "light_leaks", "auto_randomize_seed")
+            ed.setLong(if (keepAuto) freshSeed() else prevSeed, "analog_defects", "light_leaks", "seed")
+        }
     }
 
     fun applyScratchPreset(preset: RawPresetDto) {
-        editRecipe { ed -> ed.setObject(preset.paramsJson, "analog_defects", "scratches") }
+        editRecipe { ed ->
+            val keepAuto = ed.getBool("analog_defects", "scratches", "auto_randomize_seed", default = true)
+            val prevSeed = ed.getLong("analog_defects", "scratches", "seed", default = 9183L)
+            ed.setObject(preset.paramsJson, "analog_defects", "scratches")
+            ed.setBool(keepAuto, "analog_defects", "scratches", "auto_randomize_seed")
+            ed.setLong(if (keepAuto) freshSeed() else prevSeed, "analog_defects", "scratches", "seed")
+        }
+    }
+
+    fun applyFramePreset(preset: RawPresetDto) {
+        editRecipe { ed -> ed.setObject(preset.paramsJson, "paper_frame") }
     }
 
     fun randomizeLightLeakSeed() {
         editRecipe { ed ->
-            val cur = ed.getLong("analog_defects", "light_leaks", "seed", default = 4207L)
-            val next = (cur * 6364136223846793005L + 1442695040888963407L) and 0x7FFF_FFFF_FFFF_FFFFL
-            ed.setLong(next, "analog_defects", "light_leaks", "seed")
+            ed.setLong(freshSeed(), "analog_defects", "light_leaks", "seed")
         }
     }
 
     fun randomizeScratchSeed() {
         editRecipe { ed ->
-            val cur = ed.getLong("analog_defects", "scratches", "seed", default = 9183L)
-            val next = (cur * 6364136223846793005L + 1442695040888963407L) and 0x7FFF_FFFF_FFFF_FFFFL
-            ed.setLong(next, "analog_defects", "scratches", "seed")
+            ed.setLong(freshSeed(), "analog_defects", "scratches", "seed")
         }
     }
 
@@ -413,6 +483,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val currentCs = RecipeEditor(current).getString("export", "output_color_space", default = "adobe_rgb")
         val next = RecipeEditor(look.recipeJson).apply {
             setString(currentCs, "export", "output_color_space")
+            randomizeDefectSeedsInPlace(this)
         }
         _state.update {
             it.copy(
@@ -451,6 +522,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     .getString("export", "output_color_space", default = "adobe_rgb")
                 val neutral = RecipeEditor(NativeBridge.nativeDefaultRecipeJson()).apply {
                     setString(curCs, "export", "output_color_space")
+                    randomizeDefectSeedsInPlace(this)
                 }.toJson()
                 undoStack.clear()
                 redoStack.clear()
@@ -631,9 +703,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Laden fehlgeschlagen"))
                 resp.getJSONObject("data").toString()
             }.onSuccess { json ->
+                val ed = RecipeEditor(json)
+                randomizeDefectSeedsInPlace(ed)
                 _state.update {
                     it.copy(
-                        recipeJson = json,
+                        recipeJson = ed.toJson(),
                         recipeRevision = it.recipeRevision + 1,
                         statusMessage = "Preset geladen"
                     )

@@ -54,6 +54,7 @@ object NativeBridge {
     external fun nativeLoadDepthMap(path: String): String
     external fun nativeClearDepthMap(): String
     external fun nativeSampleDepthMap(u: Float, v: Float): Float
+    external fun nativeFreshRandomSeed(): Long
 
     data class DecodedPreview(
         val bitmap: Bitmap,

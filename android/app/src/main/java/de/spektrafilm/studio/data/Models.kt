@@ -94,6 +94,7 @@ data class StudioCatalog(
     val caPresets: List<RawPresetDto> = emptyList(),
     val lightLeakPresets: List<RawPresetDto> = emptyList(),
     val scratchPresets: List<RawPresetDto> = emptyList(),
+    val framePresets: List<RawPresetDto> = emptyList(),
     val starterLooks: List<StarterLookDto> = emptyList(),
     val presets: List<PresetSummaryDto> = emptyList(),
     val luts: List<LutEntryDto> = emptyList(),
@@ -116,6 +117,7 @@ object CatalogParser {
         val cas = parseRawPresets(d.optJSONArray("ca_presets"))
         val leaks = parseRawPresets(d.optJSONArray("light_leak_presets"))
         val scratches = parseRawPresets(d.optJSONArray("scratch_presets"))
+        val frames = parseRawPresets(d.optJSONArray("frame_presets"))
         val starters = parseStarterLooks(d.optJSONArray("starter_looks"))
         val presets = parsePresets(d.optJSONArray("presets"))
         val luts = parseLuts(d.optJSONArray("luts"))
@@ -133,6 +135,7 @@ object CatalogParser {
             caPresets = cas,
             lightLeakPresets = leaks,
             scratchPresets = scratches,
+            framePresets = frames,
             starterLooks = starters,
             presets = presets,
             luts = luts,
@@ -308,6 +311,20 @@ class RecipeEditor(jsonString: String) {
 
     fun setObject(value: JSONObject, vararg path: String) {
         obj(*path.dropLast(1).toTypedArray()).put(path.last(), JSONObject(value.toString()))
+    }
+
+    fun getArrayInt(index: Int, vararg path: String, default: Int = 246): Int {
+        val arr = obj(*path.dropLast(1).toTypedArray()).optJSONArray(path.last()) ?: return default
+        return arr.optInt(index, default)
+    }
+
+    fun setArrayInt(index: Int, value: Int, vararg path: String) {
+        val parent = obj(*path.dropLast(1).toTypedArray())
+        val key = path.last()
+        val arr = parent.optJSONArray(key) ?: JSONArray()
+        while (arr.length() <= index) arr.put(0)
+        arr.put(index, value)
+        parent.put(key, arr)
     }
 
     fun getArrayFloat(index: Int, vararg path: String, default: Float = 0f): Float {

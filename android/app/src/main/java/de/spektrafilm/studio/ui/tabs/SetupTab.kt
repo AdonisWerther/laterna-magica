@@ -97,7 +97,7 @@ fun SetupTab(
         // 2. Built-in Curated Starter Looks
         StudioCard(
             title = "Starter-Looks (1-Tap Vorlagen)",
-            subtitle = "Super 8, Super 16mm, Provia 100F Dia, Velvia 100, KI-Kunst → Analog & mehr."
+            subtitle = "Polaroid 600 & SX-70, Instax Mini/Square/Wide, Super 8, 16mm, Provia Dia, KI-Kunst → Analog & mehr."
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -116,7 +116,7 @@ fun SetupTab(
         // 3. User Presets & Windows <-> Android Transfer
         StudioCard(
             title = "Eigene Presets & PC-Austausch",
-            subtitle = "Kompatibel mit Windows Spektrafilm Studio (.sfpreset.zip)."
+            subtitle = "Kompatibel mit Laterna Magica für Windows (.sfpreset.zip)."
         ) {
             val currentName = ed.getString("name", default = "Mein Analog-Look")
             OutlinedTextField(
@@ -206,10 +206,10 @@ fun SetupTab(
             }
         }
 
-        // 5. Switchable UI Design Theme (modular DarkroomTheme.kt)
+        // 5. Switchable Laterna Magica Tactile UI Design & Shadow Toggles
         StudioCard(
-            title = "App-Design (Darkroom Theme)",
-            subtitle = "Alle Farben & Radien sind zentral in ui/theme/DarkroomTheme.kt anpassbar."
+            title = "Laterna Magica Design & Schatten",
+            subtitle = "Taktiles Analog-Hardware-Design — plastische Schatten jederzeit per Taste abschaltbar."
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -222,6 +222,22 @@ fun SetupTab(
                         onClick = { vm.selectPalette(pal) }
                     )
                 }
+            }
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PillChip(
+                    label = if (state.tactileShadows) "Plastische Schatten: AN" else "Plastische Schatten: AUS",
+                    selected = state.tactileShadows,
+                    onClick = { vm.toggleTactileShadows() }
+                )
+                PillChip(
+                    label = if (state.canvasCardShadow) "Bild-Kartenschatten: AN" else "Bild-Kartenschatten: AUS",
+                    selected = state.canvasCardShadow,
+                    onClick = { vm.toggleCanvasCardShadow() }
+                )
             }
         }
     }

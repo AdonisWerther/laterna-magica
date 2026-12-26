@@ -42,11 +42,15 @@ import de.spektrafilm.studio.data.RecipeEditor
 import de.spektrafilm.studio.ui.AndroidStudioTab
 import de.spektrafilm.studio.ui.StudioUiState
 import de.spektrafilm.studio.ui.StudioViewModel
+import de.spektrafilm.studio.ui.components.ASCII_LOGO_COMPACT
+import de.spektrafilm.studio.ui.components.EngravedDivider
 import de.spektrafilm.studio.ui.components.PillChip
+import de.spektrafilm.studio.ui.components.TactileAccentButton
 import de.spektrafilm.studio.ui.components.ZoomableCompareCanvas
 import de.spektrafilm.studio.ui.tabs.DarkroomTab
 import de.spektrafilm.studio.ui.tabs.DefectsTab
 import de.spektrafilm.studio.ui.tabs.FilmTab
+import de.spektrafilm.studio.ui.tabs.FrameTab
 import de.spektrafilm.studio.ui.tabs.GrainTab
 import de.spektrafilm.studio.ui.tabs.LutTab
 import de.spektrafilm.studio.ui.tabs.OpticsTab
@@ -54,6 +58,8 @@ import de.spektrafilm.studio.ui.tabs.ScannerTab
 import de.spektrafilm.studio.ui.tabs.SetupTab
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 import de.spektrafilm.studio.ui.theme.SpektrafilmStudioTheme
+import de.spektrafilm.studio.ui.theme.TactileDisplayOptions
+import androidx.compose.ui.text.font.FontFamily
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,7 +69,13 @@ class MainActivity : ComponentActivity() {
             val vm: StudioViewModel = viewModel()
             val state by vm.state.collectAsState()
 
-            SpektrafilmStudioTheme(palette = state.palette) {
+            SpektrafilmStudioTheme(
+                palette = state.palette,
+                tactileOptions = TactileDisplayOptions(
+                    tactileShadows = state.tactileShadows,
+                    canvasCardShadow = state.canvasCardShadow
+                )
+            ) {
                 SpektrafilmStudioScreen(state = state, vm = vm)
             }
         }
@@ -96,15 +108,21 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
     ) { uri -> if (uri != null) vm.importSpektrafilmUpdateUri(uri) }
 
     val depthMapPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.loadDepthMapUri(uri) }
 
     val ed = if (state.recipeJson.length > 2) RecipeEditor(state.recipeJson) else null
+    val filmActive = ed?.getBool("film_active", default = true) ?: false
     val activeFilmId = ed?.getString("film_profile", default = "kodak_portra_400") ?: "kodak_portra_400"
-    val activeFilmName = state.catalog.films.firstOrNull { it.id == activeFilmId }?.displayName ?: activeFilmId
+    val activeFilmName = if (!filmActive) {
+        "Original"
+    } else {
+        state.catalog.films.firstOrNull { it.id == activeFilmId }?.displayName ?: activeFilmId
+    }
     val activeMm = ed?.getFloat("runtime", "camera", "film_format_mm", default = 36f) ?: 36f
     val activeCs = ed?.getString("export", "output_color_space", default = "adobe_rgb") ?: "adobe_rgb"
     val activeMode = ed?.getString("mode", default = "spektrafilm") ?: "spektrafilm"
+    val paperFrameActive = ed?.getBool("paper_frame", "active", default = false) ?: false
 
     val hudText = buildString {
         append(activeFilmName)
@@ -120,48 +138,57 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 1. Compact Studio Top Bar
+        // 1. Compact Laterna Magica Tactile Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.topBar)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = ASCII_LOGO_COMPACT,
+                        color = palette.accent,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "LATERNA MAGICA",
+                        color = palette.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.0.sp
+                    )
+                }
                 Text(
-                    text = "SPEKTRAFILM STUDIO",
-                    color = palette.accent,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.1.sp
-                )
-                Text(
-                    text = if (activeCs == "adobe_rgb") "Adobe RGB (1998) · 100%" else "sRGB · 100%",
+                    text = if (activeCs == "adobe_rgb") "Adobe RGB · 100%" else "sRGB · 100%",
                     color = palette.textMuted,
-                    fontSize = 10.5.sp
+                    fontSize = 10.sp
                 )
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (state.canUndo) {
-                    PillChip(
-                        label = "↶",
-                        selected = false,
-                        onClick = { vm.undo() }
-                    )
+                    PillChip(label = "↶", selected = false, onClick = { vm.undo() })
                 }
                 if (state.canRedo) {
-                    PillChip(
-                        label = "↷",
-                        selected = false,
-                        onClick = { vm.redo() }
-                    )
+                    PillChip(label = "↷", selected = false, onClick = { vm.redo() })
                 }
+                PillChip(
+                    label = "◑",
+                    selected = state.tactileShadows,
+                    onClick = { vm.toggleAllShadowsQuick() }
+                )
                 PillChip(
                     label = "Foto",
                     selected = false,
@@ -176,24 +203,14 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     selected = false,
                     onClick = { rawOrAnyImagePicker.launch(arrayOf("*/*")) }
                 )
-                Button(
-                    onClick = { vm.exportFullResToGallery() },
+                TactileAccentButton(
+                    label = if (state.isExporting) "…" else "100%",
                     enabled = state.originalBitmap != null && !state.isExporting,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accent,
-                        contentColor = Color(0xFF100F0D)
-                    ),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(
-                        text = if (state.isExporting) "Export…" else "Speichern 100%",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                    onClick = { vm.exportFullResToGallery() }
+                )
             }
         }
-        HorizontalDivider(color = palette.border)
+        EngravedDivider()
 
         // Export progress bar + Cancel button when exporting full-res
         if (state.isExporting) {
@@ -250,6 +267,7 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                 )
             },
+            paperFrameActive = paperFrameActive,
             bokehActive = bokehActive,
             focusPickMode = state.focusPickMode,
             showFocusOverlay = state.showFocusOverlay,
@@ -315,13 +333,12 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                             state = state,
                             vm = vm,
                             onPickDepthMapClick = {
-                                depthMapPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
+                                depthMapPicker.launch(arrayOf("image/*"))
                             }
                         )
                         AndroidStudioTab.Grain -> GrainTab(state, vm)
                         AndroidStudioTab.Darkroom -> DarkroomTab(state, vm)
+                        AndroidStudioTab.Frame -> FrameTab(state, vm)
                         AndroidStudioTab.Scanner -> ScannerTab(state, vm)
                         AndroidStudioTab.Defects -> DefectsTab(state, vm)
                         AndroidStudioTab.Lut -> LutTab(

@@ -16,8 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Centralized Design System tokens for Spektrafilm Studio Android.
- * Edit colors, radii, or add new theme presets here to restyle the entire app in one place.
+ * Centralized Laterna Magica Tactile Analog Hardware design tokens (synchronized with Windows egui).
  */
 data class DarkroomPalette(
     val id: String,
@@ -27,6 +26,7 @@ data class DarkroomPalette(
     val panel: Color,
     val card: Color,
     val elevated: Color,
+    val recessed: Color,
     val border: Color,
     val accent: Color,
     val secondary: Color,
@@ -35,67 +35,80 @@ data class DarkroomPalette(
     val danger: Color = Color(0xFFF26D6D)
 )
 
+data class TactileDisplayOptions(
+    val tactileShadows: Boolean = true,
+    val canvasCardShadow: Boolean = true
+)
+
 object StudioPalettes {
-    val DarkroomWarm = DarkroomPalette(
-        id = "darkroom_warm",
-        label = "Dunkelkammer",
-        canvas = Color(0xFF0D0D0F),
-        topBar = Color(0xFF141418),
-        panel = Color(0xFF16161A),
-        card = Color(0xFF1E1E24),
-        elevated = Color(0xFF282830),
-        border = Color(0xFF32323A),
-        accent = Color(0xFFE8A848),
+    val LaternaTactile = DarkroomPalette(
+        id = "laterna_tactile",
+        label = "Laterna Tactile",
+        canvas = Color(0xFF141517),
+        topBar = Color(0xFF1C1E22),
+        panel = Color(0xFF1E2024),
+        card = Color(0xFF24272B),
+        elevated = Color(0xFF2C2F35),
+        recessed = Color(0xFF15171A),
+        border = Color(0xFF363A42),
+        accent = Color(0xFFE6A94A),
         secondary = Color(0xFF6EB2D4),
-        textPrimary = Color(0xFFF0EEE8),
-        textMuted = Color(0xFF989691)
+        textPrimary = Color(0xFFECEAE4),
+        textMuted = Color(0xFF91969E)
+    )
+
+    val StudioMint = DarkroomPalette(
+        id = "studio_mint",
+        label = "Studio Mint",
+        canvas = Color(0xFF141517),
+        topBar = Color(0xFF1C1E21),
+        panel = Color(0xFF1E2023),
+        card = Color(0xFF24262A),
+        elevated = Color(0xFF2C2F34),
+        recessed = Color(0xFF151619),
+        border = Color(0xFF363940),
+        accent = Color(0xFF5BB875),
+        secondary = Color(0xFF74B6D2),
+        textPrimary = Color(0xFFEEF0EE),
+        textMuted = Color(0xFF90969C)
     )
 
     val LeicaGraphite = DarkroomPalette(
         id = "leica_graphite",
         label = "Leica Graphit",
-        canvas = Color(0xFF0F1012),
-        topBar = Color(0xFF17181B),
-        panel = Color(0xFF191A1E),
-        card = Color(0xFF212328),
-        elevated = Color(0xFF2C2E35),
+        canvas = Color(0xFF131416),
+        topBar = Color(0xFF1B1C20),
+        panel = Color(0xFF1D1E22),
+        card = Color(0xFF24262B),
+        elevated = Color(0xFF2D3036),
+        recessed = Color(0xFF141519),
         border = Color(0xFF383B44),
         accent = Color(0xFFDE5C4A),
         secondary = Color(0xFF78BAA2),
-        textPrimary = Color(0xFFF2F3F6),
-        textMuted = Color(0xFF9A9EA8)
+        textPrimary = Color(0xFFF0F1F4),
+        textMuted = Color(0xFF969AA4)
     )
 
-    val KinoMidnight = DarkroomPalette(
-        id = "kino_midnight",
-        label = "Kino Midnight",
-        canvas = Color(0xFF0B0D13),
-        topBar = Color(0xFF11141C),
-        panel = Color(0xFF131720),
-        card = Color(0xFF1A1F2B),
-        elevated = Color(0xFF242B3A),
-        border = Color(0xFF313A4C),
-        accent = Color(0xFFF4BE4A),
-        secondary = Color(0xFF6AC6BE),
-        textPrimary = Color(0xFFECF0F8),
-        textMuted = Color(0xFF8E99AE)
-    )
+    // Backwards-compatible alias
+    val DarkroomWarm = LaternaTactile
 
-    val All = listOf(DarkroomWarm, LeicaGraphite, KinoMidnight)
+    val All = listOf(LaternaTactile, StudioMint, LeicaGraphite)
 
-    fun byId(id: String): DarkroomPalette = All.firstOrNull { it.id == id } ?: DarkroomWarm
+    fun byId(id: String): DarkroomPalette = All.firstOrNull { it.id == id } ?: LaternaTactile
 }
 
-val LocalDarkroomPalette = staticCompositionLocalOf { StudioPalettes.DarkroomWarm }
+val LocalDarkroomPalette = staticCompositionLocalOf { StudioPalettes.LaternaTactile }
+val LocalTactileOptions = staticCompositionLocalOf { TactileDisplayOptions() }
 
 @Composable
 fun SpektrafilmStudioTheme(
-    palette: DarkroomPalette = StudioPalettes.DarkroomWarm,
+    palette: DarkroomPalette = StudioPalettes.LaternaTactile,
+    tactileOptions: TactileDisplayOptions = TactileDisplayOptions(),
     content: @Composable () -> Unit
 ) {
     val colorScheme = darkColorScheme(
         primary = palette.accent,
-        onPrimary = Color(0xFF100F0D),
+        onPrimary = Color(0xFF12110F),
         secondary = palette.secondary,
         onSecondary = Color(0xFF0C1216),
         background = palette.canvas,
@@ -133,12 +146,15 @@ fun SpektrafilmStudioTheme(
     )
 
     val shapes = Shapes(
-        small = RoundedCornerShape(7.dp),
-        medium = RoundedCornerShape(10.dp),
-        large = RoundedCornerShape(14.dp)
+        small = RoundedCornerShape(9.dp),
+        medium = RoundedCornerShape(12.dp),
+        large = RoundedCornerShape(16.dp)
     )
 
-    CompositionLocalProvider(LocalDarkroomPalette provides palette) {
+    CompositionLocalProvider(
+        LocalDarkroomPalette provides palette,
+        LocalTactileOptions provides tactileOptions
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = typography,

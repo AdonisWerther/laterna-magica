@@ -9,6 +9,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -534,6 +538,41 @@ fun OpticsTab(
                         }
                     }
                 )
+
+                var showOpticalCenter by remember { mutableStateOf(false) }
+                Spacer(Modifier.height(4.dp))
+                PillChip(
+                    label = if (showOpticalCenter) "Optisches Zentrum ▲" else "Optisches Zentrum ▼",
+                    selected = showOpticalCenter,
+                    onClick = { showOpticalCenter = !showOpticalCenter }
+                )
+                if (showOpticalCenter) {
+                    Spacer(Modifier.height(4.dp))
+                    StudioSlider(
+                        label = "Optisches Zentrum X",
+                        value = ed.getFloat("chromatic_aberration", "center_x", default = 0.5f),
+                        valueRange = 0.3f..0.7f,
+                        defaultValue = 0.5f,
+                        onValueChange = { v ->
+                            vm.editRecipe {
+                                it.setFloat(v, "chromatic_aberration", "center_x")
+                                it.setString("custom", "chromatic_aberration", "preset_id")
+                            }
+                        }
+                    )
+                    StudioSlider(
+                        label = "Optisches Zentrum Y",
+                        value = ed.getFloat("chromatic_aberration", "center_y", default = 0.5f),
+                        valueRange = 0.3f..0.7f,
+                        defaultValue = 0.5f,
+                        onValueChange = { v ->
+                            vm.editRecipe {
+                                it.setFloat(v, "chromatic_aberration", "center_y")
+                                it.setString("custom", "chromatic_aberration", "preset_id")
+                            }
+                        }
+                    )
+                }
             }
         }
     }

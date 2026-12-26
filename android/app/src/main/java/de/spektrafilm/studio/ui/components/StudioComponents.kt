@@ -7,25 +7,25 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,19 +38,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
+import de.spektrafilm.studio.ui.theme.LocalTactileOptions
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -58,6 +64,65 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+const val ASCII_LOGO_COMPACT = "[=|=(o)>]"
+
+const val ASCII_LOGO_HERO = """        .---.
+       |=====|
+     .-'-----'-.     . · .
+    |  LATERNA  |===(o)───> [░▒▓]
+    |  MAGICA   |===( )───> [▓▒░]
+     '-._____.-'     ' · '
+       /|   |\"""
+
+/** Tactile dual-shadow & top-left specular bevel modifier matching Windows Laterna Magica. */
+fun Modifier.tactileSurface(
+    enabled: Boolean,
+    cornerRadius: Dp = 12.dp,
+    offsetX: Dp = 2.5.dp,
+    offsetY: Dp = 3.5.dp,
+    shadowAlpha: Float = 0.44f,
+    bevelAlpha: Float = 0.08f
+): Modifier = if (!enabled) this else this.drawBehind {
+    val r = cornerRadius.toPx()
+    val cr = CornerRadius(r, r)
+    // Soft bottom-right drop shadow
+    drawRoundRect(
+        color = Color.Black.copy(alpha = shadowAlpha),
+        topLeft = Offset(offsetX.toPx(), offsetY.toPx()),
+        size = size,
+        cornerRadius = cr
+    )
+    // Subtle top-left specular light-point lift
+    drawRoundRect(
+        color = Color.White.copy(alpha = bevelAlpha),
+        topLeft = Offset(-1.dp.toPx(), -1.dp.toPx()),
+        size = size,
+        cornerRadius = cr
+    )
+}
+
+@Composable
+fun EngravedDivider(modifier: Modifier = Modifier) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(2.dp)
+    ) {
+        drawLine(
+            color = Color.Black.copy(alpha = 0.45f),
+            start = Offset(0f, 0f),
+            end = Offset(size.width, 0f),
+            strokeWidth = 1.dp.toPx()
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.06f),
+            start = Offset(0f, 1.dp.toPx()),
+            end = Offset(size.width, 1.dp.toPx()),
+            strokeWidth = 1.dp.toPx()
+        )
+    }
+}
 
 @Composable
 fun StudioCard(
@@ -67,13 +132,23 @@ fun StudioCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalDarkroomPalette.current
+    val tactile = LocalTactileOptions.current
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .tactileSurface(
+                enabled = tactile.tactileShadows,
+                cornerRadius = 13.dp,
+                offsetX = 3.dp,
+                offsetY = 4.dp,
+                shadowAlpha = 0.46f,
+                bevelAlpha = 0.07f
+            ),
         color = palette.card,
-        shape = RoundedCornerShape(11.dp),
+        shape = RoundedCornerShape(13.dp),
         border = BorderStroke(1.dp, palette.border)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Text(
                 text = title,
                 color = palette.textPrimary,
@@ -89,12 +164,17 @@ fun StudioCard(
                     lineHeight = 15.sp
                 )
             }
+            Spacer(Modifier.height(6.dp))
+            EngravedDivider()
             Spacer(Modifier.height(8.dp))
             content()
         }
     }
 }
 
+/**
+ * Custom-painted recessed analog groove slider with glowing active bar and machined tactile knob.
+ */
 @Composable
 fun StudioSlider(
     label: String,
@@ -106,8 +186,12 @@ fun StudioSlider(
     onValueChange: (Float) -> Unit
 ) {
     val palette = LocalDarkroomPalette.current
-    val modified = abs(value - defaultValue) > 1e-3f
-    val formatted = "%.${decimals}f%s".format(value, unit)
+    val tactile = LocalTactileOptions.current
+    val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val modified = abs(clamped - defaultValue) > 1e-3f
+    val formatted = "%.${decimals}f%s".format(clamped, unit)
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
+    var trackWidthPx by remember { mutableFloatStateOf(1f) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -141,19 +225,111 @@ fun StudioSlider(
                 }
             }
         }
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = palette.accent,
-                activeTrackColor = palette.accent,
-                inactiveTrackColor = palette.elevated
-            ),
+        Spacer(Modifier.height(2.dp))
+        Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp)
-        )
+                .height(30.dp)
+                .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(valueRange, defaultValue) {
+                    detectTapGestures(
+                        onDoubleTap = { onValueChange(defaultValue) },
+                        onTap = { pos ->
+                            val knobR = 9.dp.toPx()
+                            val usable = (trackWidthPx - knobR * 2f).coerceAtLeast(1f)
+                            val t = ((pos.x - knobR) / usable).coerceIn(0f, 1f)
+                            onValueChange(valueRange.start + t * span)
+                        }
+                    )
+                }
+                .pointerInput(valueRange) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val knobR = 9.dp.toPx()
+                        val usable = (trackWidthPx - knobR * 2f).coerceAtLeast(1f)
+                        val t = ((change.position.x - knobR) / usable).coerceIn(0f, 1f)
+                        onValueChange(valueRange.start + t * span)
+                    }
+                }
+        ) {
+            val knobR = 8.5.dp.toPx()
+            val trackH = 5.5.dp.toPx()
+            val cy = size.height * 0.5f
+            val left = knobR
+            val right = (size.width - knobR).coerceAtLeast(left + 1f)
+            val usableW = (right - left).coerceAtLeast(1f)
+            val t = ((clamped - valueRange.start) / span).coerceIn(0f, 1f)
+            val knobX = left + t * usableW
+            val tr = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+
+            // Recessed groove
+            drawRoundRect(
+                color = palette.recessed,
+                topLeft = Offset(left, cy - trackH * 0.5f),
+                size = Size(usableW, trackH),
+                cornerRadius = tr
+            )
+            if (tactile.tactileShadows) {
+                drawLine(
+                    color = Color.Black.copy(alpha = 0.58f),
+                    start = Offset(left + 2f, cy - trackH * 0.5f),
+                    end = Offset(right - 2f, cy - trackH * 0.5f),
+                    strokeWidth = 1.dp.toPx()
+                )
+                drawLine(
+                    color = Color.White.copy(alpha = 0.08f),
+                    start = Offset(left + 2f, cy + trackH * 0.5f),
+                    end = Offset(right - 2f, cy + trackH * 0.5f),
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            // Glowing active accent fill
+            val activeW = (knobX - left).coerceAtLeast(trackH)
+            if (tactile.tactileShadows && t > 0.01f) {
+                drawRoundRect(
+                    color = palette.accent.copy(alpha = 0.22f),
+                    topLeft = Offset(left - 1.dp.toPx(), cy - trackH * 0.5f - 1.5.dp.toPx()),
+                    size = Size(activeW + 2.dp.toPx(), trackH + 3.dp.toPx()),
+                    cornerRadius = CornerRadius(trackH, trackH)
+                )
+            }
+            drawRoundRect(
+                color = palette.accent,
+                topLeft = Offset(left, cy - trackH * 0.5f),
+                size = Size(activeW, trackH),
+                cornerRadius = tr
+            )
+
+            // Tactile machined circular knob
+            val center = Offset(knobX, cy)
+            if (tactile.tactileShadows) {
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.52f),
+                    radius = knobR + 1.dp.toPx(),
+                    center = center + Offset(1.5.dp.toPx(), 2.5.dp.toPx())
+                )
+            }
+            drawCircle(color = palette.elevated, radius = knobR, center = center)
+            drawCircle(
+                color = if (modified) palette.accent else palette.border,
+                radius = knobR,
+                center = center,
+                style = Stroke(width = 1.1.dp.toPx())
+            )
+            if (tactile.tactileShadows) {
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.18f),
+                    radius = 2.2.dp.toPx(),
+                    center = center + Offset(-2.4.dp.toPx(), -2.4.dp.toPx())
+                )
+            }
+            drawCircle(
+                color = if (modified) palette.accent else palette.textMuted,
+                radius = 2.dp.toPx(),
+                center = center
+            )
+        }
     }
 }
 
@@ -197,7 +373,12 @@ fun PillChip(
     enabled: Boolean = true
 ) {
     val palette = LocalDarkroomPalette.current
-    val bg = if (selected) palette.accent.copy(alpha = 0.20f) else palette.elevated
+    val tactile = LocalTactileOptions.current
+    val bg = when {
+        selected && tactile.tactileShadows -> palette.recessed
+        selected -> palette.accent.copy(alpha = 0.18f)
+        else -> palette.elevated
+    }
     val border = if (selected) palette.accent else palette.border
     val textColor = when {
         !enabled -> palette.textMuted.copy(alpha = 0.4f)
@@ -206,18 +387,81 @@ fun PillChip(
     }
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .tactileSurface(
+                enabled = tactile.tactileShadows && !selected && enabled,
+                cornerRadius = 9.dp,
+                offsetX = 1.5.dp,
+                offsetY = 2.5.dp,
+                shadowAlpha = 0.44f,
+                bevelAlpha = 0.08f
+            )
+            .clip(RoundedCornerShape(9.dp))
             .clickable(enabled = enabled, onClick = onClick),
         color = bg,
-        shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, border)
+        shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(if (selected) 1.2.dp else 1.dp, border)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .background(palette.accent, CircleShape)
+                )
+            }
+            Text(
+                text = label,
+                color = textColor,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            )
+        }
+    }
+}
+
+@Composable
+fun TactileAccentButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val palette = LocalDarkroomPalette.current
+    val tactile = LocalTactileOptions.current
+    Surface(
+        modifier = modifier
+            .drawBehind {
+                if (enabled && tactile.tactileShadows) {
+                    val r = 11.dp.toPx()
+                    drawRoundRect(
+                        color = palette.accent.copy(alpha = 0.24f),
+                        topLeft = Offset(-1.dp.toPx(), 1.5.dp.toPx()),
+                        size = Size(size.width + 2.dp.toPx(), size.height + 2.dp.toPx()),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = 0.45f),
+                        topLeft = Offset(1.5.dp.toPx(), 3.dp.toPx()),
+                        size = size,
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                }
+            }
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        color = if (enabled) palette.accent else palette.accent.copy(alpha = 0.35f),
+        shape = RoundedCornerShape(10.dp)
     ) {
         Text(
             text = label,
-            color = textColor,
+            color = if (enabled) Color(0xFF12110F) else Color(0x8812110F),
             fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
         )
     }
 }
@@ -226,6 +470,7 @@ fun PillChip(
 fun FilmBadge(text: String) {
     val palette = LocalDarkroomPalette.current
     val tint = when (text) {
+        "ORIG" -> Color(0xFFA4AAB6)
         "DIA" -> Color(0xFF68C6E8)
         "S/W", "S/W DIA" -> Color(0xFFC4C6CE)
         "KINO", "KINO-PRINT" -> Color(0xFFF08E5C)
@@ -234,8 +479,8 @@ fun FilmBadge(text: String) {
     }
     Box(
         modifier = Modifier
-            .background(tint.copy(alpha = 0.16f), RoundedCornerShape(4.dp))
-            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+            .background(tint.copy(alpha = 0.16f), RoundedCornerShape(5.dp))
+            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
@@ -248,10 +493,11 @@ fun FilmBadge(text: String) {
 }
 
 /**
- * Interactive Darkroom preview canvas:
- * - Pinch-to-zoom & pan
- * - Double-tap resets zoom
- * - Press & hold displays Original (unprocessed) photo instantly
+ * Interactive Laterna Magica darkroom preview canvas:
+ * - Pinch-to-zoom & pan, double-tap resets zoom, press & hold shows Original
+ * - Toggleable tactile print-card shadow around the image
+ * - Letterbox-clamped focus-point tap picking (taps in dark margins are ignored)
+ * - Handcrafted ASCII Laterna Magica lantern logo in empty state
  */
 @Composable
 fun ZoomableCompareCanvas(
@@ -261,6 +507,7 @@ fun ZoomableCompareCanvas(
     hudText: String,
     onPickImageClick: () -> Unit,
     modifier: Modifier = Modifier,
+    paperFrameActive: Boolean = false,
     bokehActive: Boolean = false,
     focusPickMode: Boolean = false,
     showFocusOverlay: Boolean = true,
@@ -273,6 +520,7 @@ fun ZoomableCompareCanvas(
     onPickFocusPoint: (Float, Float) -> Unit = { _, _ -> }
 ) {
     val palette = LocalDarkroomPalette.current
+    val tactile = LocalTactileOptions.current
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var holdingOriginal by remember { mutableStateOf(false) }
@@ -301,7 +549,7 @@ fun ZoomableCompareCanvas(
                 detectTapGestures(
                     onTap = { tapPos ->
                         if (focusPickMode && processed != null && boxSize.width > 0 && boxSize.height > 0) {
-                            val padPx = 10.dp.toPx()
+                            val padPx = 12.dp.toPx()
                             val availW = (boxSize.width - padPx * 2f).coerceAtLeast(1f)
                             val availH = (boxSize.height - padPx * 2f).coerceAtLeast(1f)
                             val fit = min(availW / processed.width, availH / processed.height)
@@ -311,9 +559,14 @@ fun ZoomableCompareCanvas(
                             val cy = boxSize.height * 0.5f + offset.y
                             val left = cx - dispW * 0.5f
                             val top = cy - dispH * 0.5f
-                            val u = ((tapPos.x - left) / dispW.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            val v = ((tapPos.y - top) / dispH.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                            onPickFocusPoint(u, v)
+                            // Ignore taps in dark letterbox margins outside the actual image rect
+                            if (tapPos.x >= left && tapPos.x <= left + dispW &&
+                                tapPos.y >= top && tapPos.y <= top + dispH
+                            ) {
+                                val u = ((tapPos.x - left) / dispW.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                val v = ((tapPos.y - top) / dispH.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                onPickFocusPoint(u, v)
+                            }
                         }
                     },
                     onDoubleTap = {
@@ -336,13 +589,43 @@ fun ZoomableCompareCanvas(
         val activeBmp = if (holdingOriginal && original != null) original else processed
         if (activeBmp != null) {
             val imgBmp = remember(activeBmp) { activeBmp.asImageBitmap() }
+
+            // Toggleable tactile print-card shadow behind the rendered photograph
+            if (tactile.canvasCardShadow) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp)
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y
+                        )
+                ) {
+                    val fit = min(size.width / activeBmp.width, size.height / activeBmp.height)
+                    val dispW = activeBmp.width * fit
+                    val dispH = activeBmp.height * fit
+                    val left = (size.width - dispW) * 0.5f
+                    val top = (size.height - dispH) * 0.5f
+                    val dx = if (paperFrameActive) 5.dp.toPx() else 2.dp.toPx()
+                    val dy = if (paperFrameActive) 9.dp.toPx() else 5.dp.toPx()
+                    drawRoundRect(
+                        color = Color.Black.copy(alpha = if (paperFrameActive) 0.48f else 0.38f),
+                        topLeft = Offset(left + dx, top + dy),
+                        size = Size(dispW, dispH),
+                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    )
+                }
+            }
+
             Image(
                 bitmap = imgBmp,
-                contentDescription = "Analogfilm Vorschau",
+                contentDescription = "Laterna Magica Vorschau",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(10.dp)
+                    .padding(12.dp)
                     .graphicsLayer(
                         scaleX = scale,
                         scaleY = scale,
@@ -351,13 +634,13 @@ fun ZoomableCompareCanvas(
                     )
             )
 
-            // Subtle amber focus crosshair & dashed zone ellipse overlay when Vintage Bokeh is active
+            // Focus crosshair & dashed zone ellipse overlay when Vintage Bokeh is active
             if (bokehActive && showFocusOverlay && !holdingOriginal) {
                 val accentColor = palette.accent
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(10.dp)
+                        .padding(12.dp)
                         .graphicsLayer(
                             scaleX = scale,
                             scaleY = scale,
@@ -382,7 +665,7 @@ fun ZoomableCompareCanvas(
                         color = crossColor,
                         radius = 4.dp.toPx(),
                         center = Offset(fx, fy),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4.dp.toPx())
+                        style = Stroke(width = 1.4.dp.toPx())
                     )
 
                     if (!isExternalDepth) {
@@ -416,8 +699,8 @@ fun ZoomableCompareCanvas(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(10.dp)
-                    .background(Color(0xD80E0E12), RoundedCornerShape(7.dp))
-                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(7.dp))
+                    .background(Color(0xDC111316), RoundedCornerShape(8.dp))
+                    .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 val txt = when {
@@ -434,35 +717,50 @@ fun ZoomableCompareCanvas(
                 )
             }
         } else {
-            // Inviting empty-state darkroom card
+            // Laterna Magica ASCII Hero Welcome Card
             Surface(
                 color = palette.card,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, palette.border),
                 modifier = Modifier
-                    .padding(24.dp)
+                    .padding(20.dp)
+                    .tactileSurface(
+                        enabled = tactile.tactileShadows,
+                        cornerRadius = 16.dp,
+                        offsetX = 4.dp,
+                        offsetY = 6.dp
+                    )
                     .clickable(onClick = onPickImageClick)
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .background(palette.recessed, RoundedCornerShape(10.dp))
+                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = ASCII_LOGO_HERO,
+                            color = palette.accent,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            lineHeight = 12.5.sp
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "SPEKTRAFILM STUDIO",
-                        color = palette.accent,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.4.sp
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Tippen, um ein S24-JPG, Lumix-RAW (.RW2) oder PNG zu öffnen",
+                        text = "LATERNA MAGICA",
                         color = palette.textPrimary,
-                        fontSize = 13.sp
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.0.sp
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "8mm bis 8×10\" · Lumix LUTs · 100% Originalauflösung",
+                        text = "Tippen, um S24-JPG, Lumix-RAW (.RW2) oder PNG zu öffnen",
                         color = palette.textMuted,
                         fontSize = 11.5.sp
                     )

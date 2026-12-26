@@ -1,5 +1,5 @@
 param(
-    [string]$OutDir = "dist\SpektrafilmStudio-win64"
+    [string]$OutDir = "dist\LaternaMagica-win64"
 )
 
 $ErrorActionPreference = 'Continue'
@@ -15,8 +15,8 @@ if ($mingwBin) {
 }
 
 Write-Host "=== Building release binaries ==="
-cargo build --release -p spektrafilm-gui --bin SpektrafilmStudio
-if ($LASTEXITCODE -ne 0) { throw "Release build of SpektrafilmStudio failed ($LASTEXITCODE)" }
+cargo build --release -p spektrafilm-gui --bin LaternaMagica
+if ($LASTEXITCODE -ne 0) { throw "Release build of LaternaMagica failed ($LASTEXITCODE)" }
 
 cargo build --release -p spektrafilm-cli --bin spektrafilm
 if ($LASTEXITCODE -ne 0) { throw "Release build of spektrafilm CLI failed ($LASTEXITCODE)" }
@@ -28,7 +28,7 @@ Write-Host "=== Assembling portable bundle: $OutDir ==="
 if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
 New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\user\presets", "$OutDir\user\luts" | Out-Null
 
-Copy-Item "target\release\SpektrafilmStudio.exe" "$OutDir\SpektrafilmStudio.exe" -Force
+Copy-Item "target\release\LaternaMagica.exe" "$OutDir\LaternaMagica.exe" -Force
 Copy-Item "target\release\spektrafilm.exe" "$OutDir\spektrafilm-cli.exe" -Force
 Copy-Item "target\release\spektrafilm-f64.exe" "$OutDir\spektrafilm-f64.exe" -Force
 Copy-Item "data" "$OutDir\data" -Recurse -Force

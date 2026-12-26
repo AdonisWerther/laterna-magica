@@ -91,6 +91,13 @@ fun DefectsTab(state: StudioUiState, vm: StudioViewModel) {
                     selected = false,
                     onClick = { vm.randomizeLightLeakSeed() }
                 )
+                StudioToggleRow(
+                    label = "Zufällig je Bild (Auto-Seed)",
+                    checked = ed.getBool("analog_defects", "light_leaks", "auto_randomize_seed", default = true),
+                    onCheckedChange = { b ->
+                        vm.editRecipe { it.setBool(b, "analog_defects", "light_leaks", "auto_randomize_seed") }
+                    }
+                )
                 Spacer(Modifier.height(6.dp))
 
                 Text("Kameradichtung / Position", color = palette.textMuted, fontSize = 11.5.sp)
@@ -231,6 +238,13 @@ fun DefectsTab(state: StudioUiState, vm: StudioViewModel) {
                     label = "Neu würfeln (Verteilung)",
                     selected = false,
                     onClick = { vm.randomizeScratchSeed() }
+                )
+                StudioToggleRow(
+                    label = "Zufällig je Bild (Auto-Seed)",
+                    checked = ed.getBool("analog_defects", "scratches", "auto_randomize_seed", default = true),
+                    onCheckedChange = { b ->
+                        vm.editRecipe { it.setBool(b, "analog_defects", "scratches", "auto_randomize_seed") }
+                    }
                 )
                 Spacer(Modifier.height(6.dp))
 

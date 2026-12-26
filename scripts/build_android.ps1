@@ -47,7 +47,7 @@ Write-Host "[2/4] Synchronisiere Spektrafilm data/ (Profile, LUTs, ICC, Lizenzen
 $AssetDst = Join-Path $RepoRoot "android\app\src\main\assets\spektrafilm_data"
 if (Test-Path $AssetDst) { Remove-Item -Recurse -Force $AssetDst }
 New-Item -ItemType Directory -Force -Path $AssetDst | Out-Null
-foreach ($sub in @("profiles", "luts", "filters", "icc", "license")) {
+foreach ($sub in @("profiles", "presets", "luts", "filters", "icc", "license")) {
     $src = Join-Path $RepoRoot "data\$sub"
     if (Test-Path $src) {
         Copy-Item -Recurse -Force $src (Join-Path $AssetDst $sub)
@@ -79,10 +79,10 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-Write-Host "[4/4] Kopiere fertige APK nach dist/SpektrafilmStudio-android-arm64.apk..."
+Write-Host "[4/4] Kopiere fertige APK nach dist/LaternaMagica-android-arm64.apk..."
 $ApkSrc = Join-Path $RepoRoot "android\app\build\outputs\apk\debug\app-debug.apk"
 $DistDir = Join-Path $RepoRoot "dist"
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
-$ApkDst = Join-Path $DistDir "SpektrafilmStudio-android-arm64.apk"
+$ApkDst = Join-Path $DistDir "LaternaMagica-android-arm64.apk"
 Copy-Item -Force $ApkSrc $ApkDst
 Write-Host "FERTIG: $ApkDst"
