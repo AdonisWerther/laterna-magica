@@ -343,7 +343,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val ctx = getApplication<Application>()
                 val cached = MediaExporter.copyUriToCache(ctx, uri, "depth_in", "depth.png")
                 val resp = JSONObject(NativeBridge.nativeLoadDepthMap(cached.absolutePath))
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Tiefenkarte fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.depth_failed")))
                 cached.name
             }.onSuccess { name ->
                 _state.update { it.copy(depthMapName = name, statusMessage = sFmt("status.depth_loaded", "name" to name)) }
@@ -703,7 +703,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 val root = JSONObject(respJson)
                 if (!root.optBoolean("ok", false)) {
-                    error(root.optString("error", "Export fehlgeschlagen"))
+                    error(root.optString("error", s("error.export_failed")))
                 }
                 val data = root.getJSONObject("data")
                 MediaExporter.saveToGalleryPictures(ctx, tmpOut, outName, mime, _state.value.resolvedLanguage)
@@ -748,7 +748,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val ctx = getApplication<Application>()
                 val cached = MediaExporter.copyUriToCache(ctx, uri, "luts_in", "lumix.cube")
                 val resp = JSONObject(NativeBridge.nativeImportLut(cached.absolutePath))
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "LUT-Import fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.lut_import_failed")))
                 val entry = resp.getJSONObject("data")
                 val id = entry.getString("id")
                 val name = entry.getString("display_name")
@@ -775,7 +775,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val resp = JSONObject(NativeBridge.nativeSavePreset(_state.value.recipeJson))
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Save failed"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.save_failed")))
                 refreshCatalogSync()
             }.onSuccess {
                 _state.update { it.copy(statusMessage = s("status.preset_saved_short")) }
@@ -789,7 +789,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val resp = JSONObject(NativeBridge.nativeLoadPreset(id))
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Load failed"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.load_failed")))
                 resp.getJSONObject("data").toString()
             }.onSuccess { json ->
                 val ed = RecipeEditor(json)
@@ -814,7 +814,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val ctx = getApplication<Application>()
                 val cached = MediaExporter.copyUriToCache(ctx, uri, "presets_in", "look.sfpreset.zip")
                 val resp = JSONObject(NativeBridge.nativeImportPresetBundle(cached.absolutePath))
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Import failed"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.import_failed")))
                 refreshCatalogSync()
                 resp.getJSONObject("data").toString()
             }.onSuccess { json ->
@@ -846,7 +846,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     NativeBridge.nativeImportSpektrafilmArchive(cached.absolutePath, cached.name)
                 }
                 val resp = JSONObject(respStr)
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Import failed"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.import_failed")))
                 refreshCatalogSync()
                 cached.name
             }.onSuccess { name ->
@@ -913,7 +913,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
                 tmpZip.delete()
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Install failed"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.install_failed")))
                 val data = resp.getJSONObject("data")
                 refreshCatalogSync()
                 data.optInt("profiles_imported").toString()
@@ -940,7 +940,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val resp = JSONObject(NativeBridge.nativeRollbackSpektrafilmOverlay())
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Rollback failed"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.rollback_failed")))
                 refreshCatalogSync()
             }.onSuccess {
                 _state.update { it.copy(statusMessage = s("status.overlay_rollback")) }
@@ -955,7 +955,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val resp = JSONObject(NativeBridge.nativeResetSpektrafilmOverlay())
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Reset failed"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", s("error.reset_failed")))
                 refreshCatalogSync()
             }.onSuccess {
                 _state.update { it.copy(statusMessage = s("status.overlay_reset")) }

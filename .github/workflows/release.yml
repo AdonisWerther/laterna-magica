@@ -17,7 +17,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows-x64:
@@ -33,17 +33,18 @@ jobs:
 
       - name: Run Rust workspace tests
         shell: pwsh
-        run: cargo test --workspace --exclude spektrafilm-gui --lib
+        run: cargo test --workspace --exclude spektrafilm-gui
 
-      - name: Run GUI state & 5-language layout tests
+      - name: Run GUI state, 5-language layout & f64 subprocess tests
         shell: pwsh
-        run: cargo test -p spektrafilm-gui --test v03_gui_state --test layout_scaling
+        run: cargo test -p spektrafilm-gui
 
       - name: Package Windows portable ZIP
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.version || '1.0.0' }}
         run: |
-          $ver = "${{ github.event.inputs.version || '1.0.0' }}"
-          powershell.exe -ExecutionPolicy Bypass -File .\scripts\package_windows.ps1 -Version $ver
+          & .\scripts\package_windows.ps1 -Version $env:RELEASE_VERSION
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -73,8 +74,8 @@ jobs:
       - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
 
-      - name: Install NDK 27.3
-        run: sdkmanager --install "ndk;27.3.13750724"
+      - name: Install NDK 27.3 & Build-Tools 35.0.1
+        run: sdkmanager --install "ndk;27.3.13750724" "build-tools;35.0.1"
 
       - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
@@ -93,7 +94,12 @@ jobs:
           cargo build --release -p spektrafilm-ffi --target aarch64-linux-android
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp target/aarch64-linux-android/release/libspektrafilm_ffi.so android/app/src/main/jniLibs/arm64-v8a/
-          cp "$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/ || true
+          CPP_SO="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+          if [ ! -f "$CPP_SO" ]; then
+            echo "ERROR: libc++_shared.so missing at $CPP_SO" >&2
+            exit 1
+          fi
+          cp "$CPP_SO" android/app/src/main/jniLibs/arm64-v8a/
 
       - name: Sync Spektrafilm data & i18n assets
         shell: bash
@@ -108,12 +114,13 @@ jobs:
       - name: Run Android unit tests & build APK
         shell: bash
         env:
+          RELEASE_VERSION: ${{ github.event.inputs.version || '1.0.0' }}
+          PUBLISH_RELEASE: ${{ github.event.inputs.publish_release || false }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           LATERNA_KEYSTORE_PASSWORD: ${{ secrets.LATERNA_KEYSTORE_PASSWORD }}
           LATERNA_KEY_ALIAS: ${{ secrets.LATERNA_KEY_ALIAS }}
           LATERNA_KEY_PASSWORD: ${{ secrets.LATERNA_KEY_PASSWORD }}
         run: |
-          VER="${{ github.event.inputs.version || '1.0.0' }}"
           cd android
           gradle testDebugUnitTest --no-daemon
           if [ -n "$ANDROID_KEYSTORE_B64" ]; then
@@ -121,12 +128,22 @@ jobs:
             export LATERNA_KEYSTORE_PATH="$RUNNER_TEMP/release.jks"
             gradle assembleRelease --no-daemon
             mkdir -p ../dist
-            cp app/build/outputs/apk/release/app-release.apk "../dist/LaternaMagica-v${VER}-android-arm64.apk"
+            APK="../dist/LaternaMagica-v${RELEASE_VERSION}-android-arm64.apk"
+            cp app/build/outputs/apk/release/app-release.apk "$APK"
+            "$ANDROID_HOME/build-tools/35.0.1/apksigner" verify --print-certs "$APK"
+          elif [ "$PUBLISH_RELEASE" = "true" ]; then
+            echo "ERROR: publish_release=true requires ANDROID_KEYSTORE_B64 and signing secrets!" >&2
+            exit 1
           else
             gradle assembleDebug --no-daemon
             mkdir -p ../dist
-            cp app/build/outputs/apk/debug/app-debug.apk "../dist/LaternaMagica-v${VER}-android-arm64-debug.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "../dist/LaternaMagica-v${RELEASE_VERSION}-android-arm64-debug.apk"
           fi
+
+      - name: Cleanup temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/release.jks"
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
@@ -138,6 +155,8 @@ jobs:
     name: Publish GitHub Release (manual opt-in)
     needs: [windows-x64, android-arm64]
     if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == true
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -150,6 +169,8 @@ jobs:
           sha256sum * > SHA256SUMS.txt
       - name: Publish Release
         uses: softprops/action-gh-release@v2
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.version || '1.0.0' }}
         with:
           tag_name: v${{ github.event.inputs.version || '1.0.0' }}
           files: release-assets/*

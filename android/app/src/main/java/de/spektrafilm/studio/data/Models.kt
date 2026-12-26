@@ -1,5 +1,6 @@
 package de.spektrafilm.studio.data
 
+import de.spektrafilm.studio.ui.i18n.StudioI18n
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -124,7 +125,7 @@ object CatalogParser {
     fun parseCatalog(envelopeJson: String): Result<StudioCatalog> = runCatching {
         val root = JSONObject(envelopeJson)
         if (!root.optBoolean("ok", false)) {
-            error(root.optString("error", "Unbekannter Engine-Fehler"))
+            error(root.optString("error", StudioI18n.tr(StudioI18n.detectOsLanguage(), "error.unknown_engine")))
         }
         val d = root.getJSONObject("data")
         val films = parseProfiles(d.optJSONArray("films"))

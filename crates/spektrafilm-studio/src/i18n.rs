@@ -414,4 +414,46 @@ mod tests {
         assert_eq!(tr(ResolvedLanguage::En, "nonexistent.key.xyz"), "nonexistent.key.xyz");
         assert_eq!(tr_catalog(ResolvedLanguage::Fr, "nonexistent.catalog.xyz", "Fallback"), "Fallback");
     }
+
+    #[test]
+    fn test_neutral_original_recipe_name_is_language_neutral() {
+        let r = crate::recipe::StudioRecipe::neutral_original();
+        assert_eq!(r.name, "Original");
+    }
+
+    #[test]
+    fn test_v1_review_fix_i18n_keys_exist_in_all_languages() {
+        let required = [
+            "status.err_preview",
+            "status.err_preview_panic",
+            "status.profile_imported",
+            "status.profile_active",
+            "status.archive_imported",
+            "status.folder_imported",
+            "status.export_cancelled",
+            "status.err_f64_exit",
+            "dialog.filter_photos_raw",
+            "dialog.filter_lumix_lut",
+            "dialog.filter_preset_bundle",
+            "dialog.filter_preset_bundle_zip",
+            "dialog.filter_spektra_profile",
+            "dialog.filter_spektra_archive",
+            "dialog.filter_depth_map",
+            "error.unknown_engine",
+            "error.depth_failed",
+            "error.export_failed",
+            "error.lut_import_failed",
+            "error.save_failed",
+            "error.load_failed",
+            "error.import_failed",
+            "error.install_failed",
+            "error.rollback_failed",
+            "error.reset_failed",
+        ];
+        for &lang in ResolvedLanguage::ALL {
+            for k in required {
+                assert_ne!(tr(lang, k), k, "Missing key {k} for {}", lang.code());
+            }
+        }
+    }
 }

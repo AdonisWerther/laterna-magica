@@ -645,7 +645,7 @@ impl StudioRecipe {
     /// Output pixels are bit-identical to the imported original until the user chooses a film or effect.
     pub fn neutral_original() -> Self {
         let mut r = Self::default();
-        r.name = "Original (Kein Film)".to_string();
+        r.name = "Original".to_string();
         r.mode = WorkflowMode::Spektrafilm;
         r.film_active = false;
         r.vintage_bokeh.active = false;

@@ -2,6 +2,7 @@ package de.spektrafilm.studio.ui.i18n
 
 import android.content.Context
 import android.os.LocaleList
+import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import org.json.JSONObject
@@ -26,6 +27,7 @@ enum class AppLanguage(val code: String, val autonym: String) {
 val LocalAppLang = staticCompositionLocalOf { "en" }
 
 object StudioI18n {
+    private const val TAG = "StudioI18n"
     private val supported = setOf("de", "en", "fr", "es", "it")
 
     @Volatile
@@ -34,16 +36,31 @@ object StudioI18n {
     @Volatile
     private var loaded: Boolean = false
 
+    fun isLoaded(): Boolean = loaded
+
+    internal fun resetForTest() {
+        synchronized(this) {
+            catalogs = emptyMap()
+            loaded = false
+        }
+    }
+
     fun init(context: Context) {
+        loadFromProvider { code ->
+            context.assets.open("spektrafilm_data/i18n/$code.json")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+        }
+    }
+
+    internal fun loadFromProvider(reader: (String) -> String) {
         if (loaded) return
         synchronized(this) {
             if (loaded) return
             val map = mutableMapOf<String, Map<String, String>>()
             for (code in supported) {
                 runCatching {
-                    val raw = context.assets.open("spektrafilm_data/i18n/$code.json")
-                        .bufferedReader(Charsets.UTF_8)
-                        .use { it.readText() }
+                    val raw = reader(code)
                     val obj = JSONObject(raw)
                     val inner = HashMap<String, String>(obj.length())
                     val keys = obj.keys()
@@ -51,11 +68,19 @@ object StudioI18n {
                         val k = keys.next()
                         inner[k] = obj.optString(k, k)
                     }
-                    map[code] = inner
+                    if (inner.isNotEmpty()) {
+                        map[code] = inner
+                    }
+                }.onFailure { err ->
+                    runCatching { Log.e(TAG, "Failed to load i18n catalog '$code'", err) }
                 }
             }
-            catalogs = map
-            loaded = true
+            if (map.isNotEmpty()) {
+                catalogs = map
+            }
+            if (map["en"]?.isNotEmpty() == true) {
+                loaded = true
+            }
         }
     }
 

@@ -26,7 +26,8 @@ use spektrafilm_lut::sanitize_lumix_filename;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
     DepthMapBuf, DepthSource, ExportBackend, ExportFormat, LoadedImage, RemoteReleaseInfo,
-    StudioEngine, StudioRecipe, UserStore, WorkingColorSpace, check_github_latest_release,
+    ResolvedLanguage, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
+    check_github_latest_release,
     download_and_install_release, encode_linear_rec2020_to_space, import_profile_json,
     import_spektrafilm_archive, import_spektrafilm_directory, is_raw_extension, load_image,
     render_image_tiled_with_depth, reset_overlay, rollback_overlay, save_image, tr, tr_fmt,
@@ -62,6 +63,7 @@ struct PreviewRequest {
     store: UserStore,
     depth_map: Option<Arc<DepthMapBuf>>,
     cancel: Arc<AtomicBool>,
+    lang: ResolvedLanguage,
     ctx: egui::Context,
 }
 
@@ -92,7 +94,7 @@ impl SpektrafilmStudioApp {
         let store = UserStore::default_portable_near_exe();
         let engine = Arc::new(StudioEngine::new(&data_dir).unwrap_or_else(|e| {
             panic!(
-                "Spektrafilm data/ nicht gefunden ({}): {e:#}",
+                "Laterna Magica data/ directory not found ({}): {e:#}",
                 data_dir.display()
             )
         }));
@@ -174,15 +176,17 @@ impl SpektrafilmStudioApp {
                                 // Cancelled by a newer request; loop immediately to pick it up.
                             }
                             Ok(Err(e)) => {
-                                let _ = worker_tx.send(WorkerMsg::Error(format!(
-                                    "Vorschau-Fehler: {e:#}"
+                                let es = format!("{e:#}");
+                                let _ = worker_tx.send(WorkerMsg::Error(tr_fmt(
+                                    req.lang,
+                                    "status.err_preview",
+                                    &[("error", &es)],
                                 )));
                                 req.ctx.request_repaint();
                             }
                             Err(_) => {
                                 let _ = worker_tx.send(WorkerMsg::Error(
-                                    "Unerwarteter Fehler im Vorschau-Renderer (Worker bleibt aktiv)."
-                                        .to_string(),
+                                    tr(req.lang, "status.err_preview_panic").to_string(),
                                 ));
                                 req.ctx.request_repaint();
                             }
@@ -357,6 +361,7 @@ impl SpektrafilmStudioApp {
         let recipe = self.state.recipe.clone();
         let store = self.state.store.clone();
         let depth_map = self.depth_map.as_ref().map(|(_, dm)| dm.clone());
+        let lang = self.state.lang();
         self.state.preview_dirty = false;
         self.state.preview_rendering = true;
 
@@ -372,6 +377,7 @@ impl SpektrafilmStudioApp {
             store,
             depth_map,
             cancel,
+            lang,
             ctx,
         });
         cvar.notify_one();
@@ -408,6 +414,7 @@ impl SpektrafilmStudioApp {
                         store.root(),
                         depth_path.as_deref(),
                         &cancel,
+                        lang,
                     ) {
                         Ok(_) => {
                             let ps = out_path.display().to_string();
@@ -741,7 +748,7 @@ impl SpektrafilmStudioApp {
             if pill_button(ui, theme_cfg, tr(lang, "app.open"), false).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter(
-                        "Fotos & RAW",
+                        tr(lang, "dialog.filter_photos_raw"),
                         &[
                             "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw",
                             "cr2", "cr3", "nef", "orf",
@@ -917,11 +924,12 @@ impl SpektrafilmStudioApp {
     }
 
     fn handle_panel_action(&mut self, action: PanelAction, ctx: &egui::Context) {
+        let lang = self.state.lang();
         match action {
             PanelAction::None => {}
             PanelAction::ImportLutDialog => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Lumix LUT (.cube, .vlt)", &["cube", "vlt"])
+                    .add_filter(tr(lang, "dialog.filter_lumix_lut"), &["cube", "vlt"])
                     .pick_file()
                 {
                     self.handle_file_path(&path, ctx);
@@ -929,7 +937,7 @@ impl SpektrafilmStudioApp {
             }
             PanelAction::ImportPresetBundleDialog => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Spektrafilm Preset Bundle", &["zip", "json"])
+                    .add_filter(tr(lang, "dialog.filter_preset_bundle"), &["zip", "json"])
                     .pick_file()
                 {
                     self.handle_file_path(&path, ctx);
@@ -942,7 +950,7 @@ impl SpektrafilmStudioApp {
                 );
                 if let Some(out) = rfd::FileDialog::new()
                     .set_file_name(&default_name)
-                    .add_filter("Preset Bundle (.sfpreset.zip)", &["zip"])
+                    .add_filter(tr(lang, "dialog.filter_preset_bundle_zip"), &["zip"])
                     .save_file()
                 {
                     match self.state.store.export_preset_bundle(&self.state.recipe, &out) {
@@ -962,17 +970,21 @@ impl SpektrafilmStudioApp {
             }
             PanelAction::ImportSpektrafilmJsonDialog => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Spektrafilm Profil (.json)", &["json"])
+                    .add_filter(tr(lang, "dialog.filter_spektra_profile"), &["json"])
                     .pick_file()
                 {
                     let overlay = self.state.store.spektrafilm_overlay_dir();
                     match import_profile_json(&path, &overlay) {
                         Ok(summary) => {
                             self.reload_profile_catalogs();
-                            self.state.updater_status =
-                                Some(format!("Profil importiert: {}", summary.display_name));
-                            self.state.status_message =
-                                format!("Neues Profil aktiv: {}", summary.display_name);
+                            self.state.updater_status = Some(self.state.tr_fmt(
+                                "status.profile_imported",
+                                &[("name", &summary.display_name)],
+                            ));
+                            self.state.status_message = self.state.tr_fmt(
+                                "status.profile_active",
+                                &[("name", &summary.display_name)],
+                            );
                             self.state.mark_dirty();
                         }
                         Err(e) => {
@@ -983,16 +995,22 @@ impl SpektrafilmStudioApp {
             }
             PanelAction::ImportSpektrafilmZipDialog => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Spektrafilm Archiv (.zip)", &["zip"])
+                    .add_filter(tr(lang, "dialog.filter_spektra_archive"), &["zip"])
                     .pick_file()
                 {
                     let overlay = self.state.store.spektrafilm_overlay_dir();
                     match import_spektrafilm_archive(&path, &overlay, None) {
                         Ok(rep) => {
                             self.reload_profile_catalogs();
-                            let msg = format!(
-                                "Archiv importiert: {} Profile, {} Assets ({})",
-                                rep.profiles_imported, rep.assets_imported, rep.source_label
+                            let p_cnt = rep.profiles_imported.to_string();
+                            let a_cnt = rep.assets_imported.to_string();
+                            let msg = self.state.tr_fmt(
+                                "status.archive_imported",
+                                &[
+                                    ("profiles", &p_cnt),
+                                    ("assets", &a_cnt),
+                                    ("source", &rep.source_label),
+                                ],
                             );
                             self.state.updater_status = Some(msg.clone());
                             self.state.status_message = msg;
@@ -1010,9 +1028,11 @@ impl SpektrafilmStudioApp {
                     match import_spektrafilm_directory(&dir, &overlay) {
                         Ok(rep) => {
                             self.reload_profile_catalogs();
-                            let msg = format!(
-                                "Ordner importiert: {} Profile, {} Assets",
-                                rep.profiles_imported, rep.assets_imported
+                            let p_cnt = rep.profiles_imported.to_string();
+                            let a_cnt = rep.assets_imported.to_string();
+                            let msg = self.state.tr_fmt(
+                                "status.folder_imported",
+                                &[("profiles", &p_cnt), ("assets", &a_cnt)],
                             );
                             self.state.updater_status = Some(msg.clone());
                             self.state.status_message = msg;
@@ -1054,7 +1074,7 @@ impl SpektrafilmStudioApp {
             }
             PanelAction::LoadDepthMapDialog => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Depth Map (.png, .jpg, .tif)", &["png", "jpg", "jpeg", "tif", "tiff"])
+                    .add_filter(tr(lang, "dialog.filter_depth_map"), &["png", "jpg", "jpeg", "tif", "tiff"])
                     .pick_file()
                 {
                     match DepthMapBuf::from_image_file(&path) {
@@ -1423,6 +1443,7 @@ fn os_flag_path(flag: &str, path: &Path) -> OsString {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn run_f64_subprocess(
     f64_bin: &Path,
     input: &Path,
@@ -1432,7 +1453,8 @@ fn run_f64_subprocess(
     user_dir: &Path,
     depth_map: Option<&Path>,
     cancel: &AtomicBool,
-) -> anyhow::Result<String> {
+    lang: ResolvedLanguage,
+) -> anyhow::Result<()> {
     let tmp_recipe = std::env::temp_dir().join(format!(
         "sf_f64_recipe_{}.sfrecipe.json",
         std::process::id()
@@ -1488,7 +1510,7 @@ fn run_f64_subprocess(
             let _ = child.kill();
             let _ = child.wait();
             let _ = std::fs::remove_file(&tmp_recipe);
-            anyhow::bail!("Export vom Nutzer abgebrochen");
+            anyhow::bail!("{}", tr(lang, "status.export_cancelled"));
         }
         if let Some(status) = child.try_wait()? {
             let _ = std::fs::remove_file(&tmp_recipe);
@@ -1500,11 +1522,7 @@ fn run_f64_subprocess(
                 .unwrap_or_default();
 
             if status.success() {
-                return Ok(format!(
-                    "f64 Referenz-Export abgeschlossen ({}): {}",
-                    recipe.export.output_color_space.display_name(),
-                    output.display()
-                ));
+                return Ok(());
             } else {
                 // Persist full diagnostics so any rare edge case can be inspected
                 let log_path = user_dir.join("last_f64_export_error.log");
@@ -1523,7 +1541,8 @@ fn run_f64_subprocess(
                     .collect::<Vec<_>>()
                     .join(" | ");
                 if detail.is_empty() {
-                    anyhow::bail!("spektrafilm-f64 beendet mit Status {status}");
+                    let st = status.to_string();
+                    anyhow::bail!("{}", tr_fmt(lang, "status.err_f64_exit", &[("status", &st)]));
                 } else {
                     anyhow::bail!("spektrafilm-f64 ({status}): {detail}");
                 }
