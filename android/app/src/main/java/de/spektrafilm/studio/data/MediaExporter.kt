@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import de.spektrafilm.studio.ui.i18n.StudioI18n
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -35,36 +36,37 @@ object MediaExporter {
         val target = File(dir, safeName)
         context.contentResolver.openInputStream(uri)?.use { input ->
             target.outputStream().use { output -> input.copyTo(output) }
-        } ?: error("Datei konnte nicht gelesen werden")
+        } ?: error(StudioI18n.tr(StudioI18n.detectOsLanguage(), "status.err_file_read"))
         return target
     }
 
     /**
-     * Save a 100% full-resolution exported image file into Android Gallery (`Pictures/SpektrafilmStudio/`)
+     * Save a 100% full-resolution exported image file into Android Gallery (`Pictures/LaternaMagica/`)
      * via MediaStore without any re-encoding or downscaling.
      */
     fun saveToGalleryPictures(
         context: Context,
         sourceFile: File,
         displayName: String,
-        mimeType: String
+        mimeType: String,
+        lang: String = StudioI18n.detectOsLanguage()
     ): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Images.Media.MIME_TYPE, mimeType)
             put(
                 MediaStore.Images.Media.RELATIVE_PATH,
-                "${Environment.DIRECTORY_PICTURES}/SpektrafilmStudio"
+                "${Environment.DIRECTORY_PICTURES}/LaternaMagica"
             )
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: error("MediaStore-Eintrag konnte nicht erstellt werden")
+            ?: error(StudioI18n.tr(lang, "status.err_mediastore"))
         try {
             resolver.openOutputStream(uri)?.use { out ->
                 sourceFile.inputStream().use { inp -> inp.copyTo(out) }
-            } ?: error("Ziel-Stream konnte nicht geöffnet werden")
+            } ?: error(StudioI18n.tr(lang, "status.err_output_stream"))
 
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)

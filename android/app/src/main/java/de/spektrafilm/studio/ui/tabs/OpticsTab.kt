@@ -23,6 +23,9 @@ import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
 import de.spektrafilm.studio.ui.components.StudioToggleRow
+import de.spektrafilm.studio.ui.i18n.tr
+import de.spektrafilm.studio.ui.i18n.trCatalog
+import de.spektrafilm.studio.ui.i18n.trFmt
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 
 private val DIFFUSION_FAMILIES = listOf(
@@ -44,9 +47,9 @@ fun OpticsTab(
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (ed.getString("mode", default = "spektrafilm") == "lut_plus_analog_optics") {
-            StudioCard(title = "Belichtung (LUT + Optik)") {
+            StudioCard(title = tr("optics.exp_card_title")) {
                 StudioSlider(
-                    label = "Belichtung",
+                    label = tr("optics.exp_label"),
                     value = ed.getFloat("runtime", "camera", "exposure_compensation_ev", default = 0f),
                     valueRange = -3f..3f,
                     defaultValue = 0f,
@@ -60,8 +63,8 @@ fun OpticsTab(
 
         // 1. Halation & Emulsion Scatter
         StudioCard(
-            title = "Halation (Lichthof) & Streuung",
-            subtitle = "Physikalische Lichthof-Reflexion & innere Emulsionsstreuung."
+            title = tr("optics.hal_card_title"),
+            subtitle = tr("optics.hal_card_sub")
         ) {
             val halActive = ed.getBool("runtime", "film_render", "halation", "active", default = true)
             val halAmt = ed.getFloat("runtime", "film_render", "halation", "halation_amount", default = 1f)
@@ -81,7 +84,7 @@ fun OpticsTab(
                             !halActive
                         }
                         PillChip(
-                            label = preset.label,
+                            label = trCatalog("catalog.halation.${preset.id}.label", preset.label),
                             selected = sel,
                             onClick = { vm.applyHalationPreset(preset) }
                         )
@@ -90,7 +93,7 @@ fun OpticsTab(
                 Spacer(Modifier.height(6.dp))
             }
             StudioToggleRow(
-                label = "Halation & Streuung aktiv",
+                label = tr("optics.hal_active"),
                 checked = halActive,
                 onCheckedChange = { b ->
                     vm.editRecipe { it.setBool(b, "runtime", "film_render", "halation", "active") }
@@ -98,7 +101,7 @@ fun OpticsTab(
             )
             if (halActive) {
                 StudioSlider(
-                    label = "Halation-Stärke",
+                    label = tr("optics.hal_amount"),
                     value = halAmt,
                     valueRange = 0f..4f,
                     defaultValue = 1.5f,
@@ -108,7 +111,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Halation-Radius",
+                    label = tr("optics.hal_radius"),
                     value = halScale,
                     valueRange = 0.2f..6f,
                     defaultValue = 2.2f,
@@ -118,7 +121,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Spitzlicht-Boost (JPG/PNG)",
+                    label = tr("optics.hal_boost"),
                     value = ed.getFloat("runtime", "film_render", "halation", "boost_ev", default = 0f),
                     valueRange = 0f..4f,
                     defaultValue = 1.2f,
@@ -128,7 +131,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Spitzlicht-Schwelle",
+                    label = tr("optics.hal_protect"),
                     value = ed.getFloat("runtime", "film_render", "halation", "protect_ev", default = 2.2f),
                     valueRange = 0.5f..5f,
                     defaultValue = 2.2f,
@@ -138,7 +141,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Emulsions-Streuung (Scatter)",
+                    label = tr("optics.hal_scatter"),
                     value = ed.getFloat("runtime", "film_render", "halation", "scatter_amount", default = 1f),
                     valueRange = 0f..2.5f,
                     defaultValue = 1f,
@@ -152,12 +155,12 @@ fun OpticsTab(
 
         // 2. Camera Diffusion Filters
         StudioCard(
-            title = "Kamera-Diffusionsfilter (Mist / Glow)",
-            subtitle = "4 reale Filter-Familien mit 2D-PSF-Simulation."
+            title = tr("optics.diff_card_title"),
+            subtitle = tr("optics.diff_card_sub")
         ) {
             val dfActive = ed.getBool("runtime", "camera", "diffusion_filter", "active", default = false)
             StudioToggleRow(
-                label = "Diffusionsfilter aktiv",
+                label = tr("optics.diff_active"),
                 checked = dfActive,
                 onCheckedChange = { b ->
                     vm.editRecipe { it.setBool(b, "runtime", "camera", "diffusion_filter", "active") }
@@ -181,7 +184,7 @@ fun OpticsTab(
                 }
                 Spacer(Modifier.height(6.dp))
                 StudioSlider(
-                    label = "Filterstärke (Stop)",
+                    label = tr("optics.diff_strength"),
                     value = ed.getFloat("runtime", "camera", "diffusion_filter", "strength", default = 0.5f),
                     valueRange = 0.05f..2f,
                     defaultValue = 0.5f,
@@ -190,7 +193,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Halo-Wärme",
+                    label = tr("optics.diff_warmth"),
                     value = ed.getFloat("runtime", "camera", "diffusion_filter", "halo_warmth", default = 0f),
                     valueRange = -1f..1.5f,
                     defaultValue = 0f,
@@ -201,13 +204,13 @@ fun OpticsTab(
             }
         }
 
-        // 3. Lens Optics & S24 JPG / AI Art Softening
+        // 3. Lens Optics & Smartphone / AI Art Softening
         StudioCard(
-            title = "Objektiv-Optik & S24 / KI-Kunst Glättung",
-            subtitle = "Nimmt Smartphone-JPGs und KI-Kunst die überschärfte digitale Kante."
+            title = tr("optics.lens_card_title"),
+            subtitle = tr("optics.lens_card_sub")
         ) {
             StudioSlider(
-                label = "Objektiv-Weichheit (Filmebene)",
+                label = tr("optics.lens_blur"),
                 value = ed.getFloat("runtime", "camera", "lens_blur_um", default = 0f),
                 valueRange = 0f..25f,
                 defaultValue = 0f,
@@ -218,7 +221,7 @@ fun OpticsTab(
                 }
             )
             StudioSlider(
-                label = "Digitale Entschärfung",
+                label = tr("optics.pre_blur"),
                 value = ed.getFloat("preconditioning", "softening_sigma", default = 0f),
                 valueRange = 0f..2.5f,
                 defaultValue = 0f,
@@ -228,7 +231,7 @@ fun OpticsTab(
                 }
             )
             StudioSlider(
-                label = "Spitzlicht-Schutz (Headroom)",
+                label = tr("optics.headroom"),
                 value = ed.getFloat("preconditioning", "highlight_headroom", default = 0f),
                 valueRange = 0f..1f,
                 defaultValue = 0f,
@@ -240,8 +243,8 @@ fun OpticsTab(
 
         // 4. Vintage & Swirly Bokeh
         StudioCard(
-            title = "Vintage & Swirly Bokeh",
-            subtitle = "Helios 44-2 Katzenaugen-Swirl, Petzval, Trioplan Seifenblasen & Anamorph."
+            title = tr("optics.bokeh_card_title"),
+            subtitle = tr("optics.bokeh_card_sub")
         ) {
             val bkActive = ed.getBool("vintage_bokeh", "active", default = false)
             val curStyle = ed.getString("vintage_bokeh", "style", default = "helios_swirl")
@@ -260,7 +263,7 @@ fun OpticsTab(
                         !bkActive
                     }
                     PillChip(
-                        label = preset.label,
+                        label = trCatalog("catalog.bokeh.${preset.id}.label", preset.label),
                         selected = isSelected,
                         onClick = { vm.applyBokehPreset(preset) }
                     )
@@ -269,7 +272,7 @@ fun OpticsTab(
             Spacer(Modifier.height(6.dp))
 
             StudioToggleRow(
-                label = "Vintage Bokeh aktiv",
+                label = tr("optics.bokeh_active"),
                 checked = bkActive,
                 onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "vintage_bokeh", "active") } }
             )
@@ -277,12 +280,12 @@ fun OpticsTab(
             if (bkActive) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillChip(
-                        label = if (state.focusPickMode) "Tippe im Bild…" else "Fokuspunkt tippen",
+                        label = if (state.focusPickMode) tr("optics.focus_tap_active") else tr("optics.focus_tap_btn"),
                         selected = state.focusPickMode,
                         onClick = { vm.toggleFocusPickMode() }
                     )
                     PillChip(
-                        label = if (state.showFocusOverlay) "Fokus-Ring an" else "Fokus-Ring aus",
+                        label = if (state.showFocusOverlay) tr("optics.focus_ring_on") else tr("optics.focus_ring_off"),
                         selected = state.showFocusOverlay,
                         onClick = { vm.setShowFocusOverlay(!state.showFocusOverlay) }
                     )
@@ -290,7 +293,7 @@ fun OpticsTab(
                 Spacer(Modifier.height(6.dp))
 
                 StudioSlider(
-                    label = "Bokeh-Stärke (Radius)",
+                    label = tr("optics.bokeh_strength"),
                     value = ed.getFloat("vintage_bokeh", "blur_strength", default = 0.016f),
                     valueRange = 0f..0.04f,
                     defaultValue = 0.016f,
@@ -298,35 +301,35 @@ fun OpticsTab(
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "blur_strength") } }
                 )
                 StudioSlider(
-                    label = "Swirl / Katzenauge",
+                    label = tr("optics.bokeh_swirl"),
                     value = ed.getFloat("vintage_bokeh", "swirl_amount", default = 0.78f),
                     valueRange = 0f..1f,
                     defaultValue = 0.78f,
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "swirl_amount") } }
                 )
                 StudioSlider(
-                    label = "Ring / Seifenblase",
+                    label = tr("optics.bokeh_ring"),
                     value = ed.getFloat("vintage_bokeh", "ring_strength", default = 0.15f),
                     valueRange = -0.5f..1f,
                     defaultValue = 0.15f,
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "ring_strength") } }
                 )
                 StudioSlider(
-                    label = "Highlight-Glanz",
+                    label = tr("optics.bokeh_highlight"),
                     value = ed.getFloat("vintage_bokeh", "highlight_boost", default = 0.65f),
                     valueRange = 0f..2f,
                     defaultValue = 0.65f,
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "highlight_boost") } }
                 )
                 StudioSlider(
-                    label = "Scharfer Kern (Radius)",
+                    label = tr("optics.bokeh_focus_radius"),
                     value = ed.getFloat("vintage_bokeh", "focus_radius", default = 0.24f),
                     valueRange = 0f..0.85f,
                     defaultValue = 0.24f,
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "focus_radius") } }
                 )
                 StudioSlider(
-                    label = "Übergang (Falloff)",
+                    label = tr("optics.bokeh_falloff"),
                     value = ed.getFloat("vintage_bokeh", "falloff", default = 0.32f),
                     valueRange = 0.05f..0.90f,
                     defaultValue = 0.32f,
@@ -335,27 +338,27 @@ fun OpticsTab(
 
                 if (depthSrc == "external_map") {
                     StudioSlider(
-                        label = "Fokus-Tiefe (Depth Map)",
+                        label = tr("optics.bokeh_focus_depth"),
                         value = ed.getFloat("vintage_bokeh", "focus_depth", default = 0.35f),
                         valueRange = 0f..1f,
                         defaultValue = 0.35f,
                         onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "focus_depth") } }
                     )
                     StudioToggleRow(
-                        label = "Tiefenkarte invertieren (Portrait/Disparity)",
+                        label = tr("optics.bokeh_invert_depth"),
                         checked = ed.getBool("vintage_bokeh", "invert_depth", default = false),
                         onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "vintage_bokeh", "invert_depth") } }
                     )
                 } else {
                     StudioSlider(
-                        label = "Fokuspunkt X",
+                        label = tr("optics.bokeh_focus_x"),
                         value = ed.getFloat("vintage_bokeh", "focus_x", default = 0.5f),
                         valueRange = 0f..1f,
                         defaultValue = 0.5f,
                         onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "focus_x") } }
                     )
                     StudioSlider(
-                        label = "Fokuspunkt Y",
+                        label = tr("optics.bokeh_focus_y"),
                         value = ed.getFloat("vintage_bokeh", "focus_y", default = 0.5f),
                         valueRange = 0f..1f,
                         defaultValue = 0.5f,
@@ -364,14 +367,14 @@ fun OpticsTab(
                 }
 
                 StudioSlider(
-                    label = "Zonen-Form (Aspect)",
+                    label = tr("optics.bokeh_zone_aspect"),
                     value = ed.getFloat("vintage_bokeh", "zone_aspect", default = 1.0f),
                     valueRange = 0.3f..3.0f,
                     defaultValue = 1.0f,
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "zone_aspect") } }
                 )
                 StudioSlider(
-                    label = "Zonen-Neigung",
+                    label = tr("optics.bokeh_zone_angle"),
                     value = ed.getFloat("vintage_bokeh", "zone_angle_deg", default = 0f),
                     valueRange = -90f..90f,
                     defaultValue = 0f,
@@ -380,7 +383,7 @@ fun OpticsTab(
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "zone_angle_deg") } }
                 )
                 StudioSlider(
-                    label = "Anamorph-Stretch",
+                    label = tr("optics.bokeh_anamorphic"),
                     value = ed.getFloat("vintage_bokeh", "anamorphic_squeeze", default = 1.0f),
                     valueRange = 1.0f..2.2f,
                     defaultValue = 1.0f,
@@ -388,7 +391,7 @@ fun OpticsTab(
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "vintage_bokeh", "anamorphic_squeeze") } }
                 )
                 StudioSlider(
-                    label = "Optische Vignette",
+                    label = tr("optics.bokeh_vignette"),
                     value = ed.getFloat("vintage_bokeh", "optical_vignette", default = 0.12f),
                     valueRange = 0f..0.6f,
                     defaultValue = 0.12f,
@@ -398,13 +401,13 @@ fun OpticsTab(
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillChip(
-                        label = "Tiefenkarte laden…",
+                        label = tr("optics.depth_load_btn"),
                         selected = false,
                         onClick = onPickDepthMapClick
                     )
                     if (state.depthMapName != null) {
                         PillChip(
-                            label = "Entfernen",
+                            label = tr("optics.depth_clear_btn"),
                             selected = false,
                             onClick = { vm.clearDepthMap() }
                         )
@@ -412,18 +415,18 @@ fun OpticsTab(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = state.depthMapName?.let { "Aktive Tiefenkarte: $it" }
-                        ?: "Optional: Graustufen-Tiefenkarte (.png/.jpg). Schnittstelle für spätere KI-Tiefenkarte vorbereitet.",
+                    text = state.depthMapName?.let { trFmt("optics.depth_active_label", "name" to it) }
+                        ?: tr("optics.depth_hint"),
                     color = if (state.depthMapName != null) palette.accent else palette.textMuted,
                     fontSize = 11.sp
                 )
             }
         }
 
-        // 5. Realistic Chromatic Aberration (7-Tap Spectral Lateral + Longitudinal LoCA)
+        // 5. Realistic Chromatic Aberration
         StudioCard(
-            title = "Chromatic Aberration (Spektral & LoCA)",
-            subtitle = "7-Tap spektrale Lateral-Dispersion & kantenabhängige Purple/Green-Fringes."
+            title = tr("optics.ca_card_title"),
+            subtitle = tr("optics.ca_card_sub")
         ) {
             val caActive = ed.getBool("chromatic_aberration", "active", default = false)
             val caPresetId = ed.getString("chromatic_aberration", "preset_id", default = "neutral")
@@ -435,7 +438,7 @@ fun OpticsTab(
                 for (preset in state.catalog.caPresets) {
                     val pAct = preset.paramsJson.optBoolean("active", false)
                     PillChip(
-                        label = preset.label,
+                        label = trCatalog("catalog.ca.${preset.id}.label", preset.label),
                         selected = caPresetId == preset.id && caActive == pAct,
                         onClick = { vm.applyCaPreset(preset) }
                     )
@@ -444,7 +447,7 @@ fun OpticsTab(
             Spacer(Modifier.height(6.dp))
 
             StudioToggleRow(
-                label = "Chromatic Aberration aktiv",
+                label = tr("optics.ca_active"),
                 checked = caActive,
                 onCheckedChange = { b ->
                     vm.editRecipe {
@@ -455,7 +458,7 @@ fun OpticsTab(
             )
             if (caActive) {
                 StudioSlider(
-                    label = "Laterale Stärke (Spektral)",
+                    label = tr("optics.ca_lateral"),
                     value = ed.getFloat("chromatic_aberration", "lateral_strength", default = 0.35f),
                     valueRange = 0f..1f,
                     defaultValue = 0.35f,
@@ -467,7 +470,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Rot / Cyan Versatz",
+                    label = tr("optics.ca_red_cyan"),
                     value = ed.getFloat("chromatic_aberration", "red_cyan", default = 0.85f),
                     valueRange = -1f..1f,
                     defaultValue = 0.85f,
@@ -479,7 +482,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Blau / Gelb Versatz",
+                    label = tr("optics.ca_blue_yellow"),
                     value = ed.getFloat("chromatic_aberration", "blue_yellow", default = -0.95f),
                     valueRange = -1f..1f,
                     defaultValue = -0.95f,
@@ -491,7 +494,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Randabfall (Exponent)",
+                    label = tr("optics.ca_radial_power"),
                     value = ed.getFloat("chromatic_aberration", "radial_power", default = 2.0f),
                     valueRange = 1f..3f,
                     defaultValue = 2.0f,
@@ -503,7 +506,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Longitudinale Fringes (LoCA)",
+                    label = tr("optics.ca_axial"),
                     value = ed.getFloat("chromatic_aberration", "axial_strength", default = 0.25f),
                     valueRange = 0f..1f,
                     defaultValue = 0.25f,
@@ -515,7 +518,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Kanten-Schwellwert",
+                    label = tr("optics.ca_threshold"),
                     value = ed.getFloat("chromatic_aberration", "axial_threshold", default = 0.45f),
                     valueRange = 0.15f..0.95f,
                     defaultValue = 0.45f,
@@ -527,7 +530,7 @@ fun OpticsTab(
                     }
                 )
                 StudioSlider(
-                    label = "Purple ↔ Grün Balance",
+                    label = tr("optics.ca_balance"),
                     value = ed.getFloat("chromatic_aberration", "axial_purple_green", default = -0.25f),
                     valueRange = -1f..1f,
                     defaultValue = -0.25f,
@@ -541,15 +544,16 @@ fun OpticsTab(
 
                 var showOpticalCenter by remember { mutableStateOf(false) }
                 Spacer(Modifier.height(4.dp))
+                val oc = tr("optics.ca_center_short")
                 PillChip(
-                    label = if (showOpticalCenter) "Optisches Zentrum ▲" else "Optisches Zentrum ▼",
+                    label = if (showOpticalCenter) "$oc ▲" else "$oc ▼",
                     selected = showOpticalCenter,
                     onClick = { showOpticalCenter = !showOpticalCenter }
                 )
                 if (showOpticalCenter) {
                     Spacer(Modifier.height(4.dp))
                     StudioSlider(
-                        label = "Optisches Zentrum X",
+                        label = tr("optics.ca_center_x"),
                         value = ed.getFloat("chromatic_aberration", "center_x", default = 0.5f),
                         valueRange = 0.3f..0.7f,
                         defaultValue = 0.5f,
@@ -561,7 +565,7 @@ fun OpticsTab(
                         }
                     )
                     StudioSlider(
-                        label = "Optisches Zentrum Y",
+                        label = tr("optics.ca_center_y"),
                         value = ed.getFloat("chromatic_aberration", "center_y", default = 0.5f),
                         valueRange = 0.3f..0.7f,
                         defaultValue = 0.5f,

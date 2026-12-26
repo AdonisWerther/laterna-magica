@@ -51,6 +51,7 @@ import de.spektrafilm.studio.ui.components.EngravedDivider
 import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.TactileAccentButton
 import de.spektrafilm.studio.ui.components.ZoomableCompareCanvas
+import de.spektrafilm.studio.ui.i18n.tr
 import de.spektrafilm.studio.ui.tabs.DarkroomTab
 import de.spektrafilm.studio.ui.tabs.DefectsTab
 import de.spektrafilm.studio.ui.tabs.FilmTab
@@ -83,7 +84,8 @@ class MainActivity : ComponentActivity() {
                     canvasCardShadow = state.canvasCardShadow,
                     glassUi = state.glassUi,
                     glassOpacity = state.glassOpacity
-                )
+                ),
+                appLang = state.resolvedLanguage
             ) {
                 SpektrafilmStudioScreen(state = state, vm = vm)
             }
@@ -125,7 +127,7 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
     val filmActive = ed?.getBool("film_active", default = true) ?: false
     val activeFilmId = ed?.getString("film_profile", default = "kodak_portra_400") ?: "kodak_portra_400"
     val activeFilmName = if (!filmActive) {
-        "Original"
+        tr("app.original")
     } else {
         state.catalog.films.firstOrNull { it.id == activeFilmId }?.displayName ?: activeFilmId
     }
@@ -200,9 +202,9 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PillChip(label = "Foto", selected = false, onClick = openPhoto)
+                PillChip(label = tr("app.photo"), selected = false, onClick = openPhoto)
                 PillChip(
-                    label = "RAW",
+                    label = tr("app.raw"),
                     selected = false,
                     onClick = { rawOrAnyImagePicker.launch(arrayOf("*/*")) }
                 )
@@ -232,7 +234,7 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(10.dp))
-                PillChip(label = "Abbrechen", selected = false, onClick = { vm.cancelExport() })
+                PillChip(label = tr("app.cancel"), selected = false, onClick = { vm.cancelExport() })
             }
         }
         state.errorMessage?.let { err ->
@@ -246,7 +248,7 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
             ) {
                 Text(text = err, color = Color(0xFFFFB0B0), fontSize = 11.5.sp, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
-                PillChip(label = "OK", selected = false, onClick = { vm.clearError() })
+                PillChip(label = tr("app.ok"), selected = false, onClick = { vm.clearError() })
             }
         }
     }
@@ -263,7 +265,7 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
         ) {
             if (showCollapseToggle) {
                 PillChip(
-                    label = if (state.inspectorCollapsed) "⌃ Panel" else "⌄",
+                    label = if (state.inspectorCollapsed) tr("app.panel_show_mobile") else "⌄",
                     selected = !state.inspectorCollapsed,
                     onClick = { vm.toggleInspectorCollapsed() }
                 )
@@ -278,7 +280,7 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 val disabled = activeMode == "lut_plus_analog_optics" &&
                     (tab == AndroidStudioTab.Film || tab == AndroidStudioTab.Darkroom)
                 PillChip(
-                    label = tab.label,
+                    label = tr(tab.key),
                     selected = state.activeTab == tab,
                     enabled = !disabled,
                     onClick = {

@@ -47,7 +47,7 @@ Write-Host "[2/4] Synchronisiere Spektrafilm data/ (Profile, LUTs, ICC, Lizenzen
 $AssetDst = Join-Path $RepoRoot "android\app\src\main\assets\spektrafilm_data"
 if (Test-Path $AssetDst) { Remove-Item -Recurse -Force $AssetDst }
 New-Item -ItemType Directory -Force -Path $AssetDst | Out-Null
-foreach ($sub in @("profiles", "presets", "luts", "filters", "icc", "license")) {
+foreach ($sub in @("profiles", "presets", "luts", "filters", "icc", "license", "i18n")) {
     $src = Join-Path $RepoRoot "data\$sub"
     if (Test-Path $src) {
         Copy-Item -Recurse -Force $src (Join-Path $AssetDst $sub)

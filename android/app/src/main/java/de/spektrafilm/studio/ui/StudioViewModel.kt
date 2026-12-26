@@ -14,6 +14,8 @@ import de.spektrafilm.studio.data.RecipeEditor
 import de.spektrafilm.studio.data.ScannerPresetDto
 import de.spektrafilm.studio.data.StarterLookDto
 import de.spektrafilm.studio.data.StudioCatalog
+import de.spektrafilm.studio.ui.i18n.AppLanguage
+import de.spektrafilm.studio.ui.i18n.StudioI18n
 import de.spektrafilm.studio.ui.theme.DarkroomPalette
 import de.spektrafilm.studio.ui.theme.StudioPalettes
 import kotlinx.coroutines.Dispatchers
@@ -28,16 +30,16 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 
-enum class AndroidStudioTab(val label: String) {
-    Film("Film"),
-    Optics("Optik"),
-    Grain("Korn"),
-    Darkroom("Labor"),
-    Frame("Rahmen"),
-    Scanner("Scan"),
-    Defects("Defekte"),
-    Lut("LUT"),
-    Setup("Setup")
+enum class AndroidStudioTab(val key: String) {
+    Film("tab.film"),
+    Optics("tab.optics"),
+    Grain("tab.grain"),
+    Darkroom("tab.darkroom"),
+    Frame("tab.frame"),
+    Scanner("tab.scanner"),
+    Defects("tab.defects"),
+    Lut("tab.lut"),
+    Setup("tab.setup")
 }
 
 data class StudioUiState(
@@ -46,8 +48,10 @@ data class StudioUiState(
     val recipeJson: String = "{}",
     val recipeRevision: Long = 0L,
     val activeTab: AndroidStudioTab = AndroidStudioTab.Film,
-    val filmCategoryFilter: String = "Alle",
+    val filmCategoryFilter: String = "all",
     val showApproximateFilms: Boolean = true,
+    val languagePref: AppLanguage = AppLanguage.AUTO,
+    val resolvedLanguage: String = "en",
     val palette: DarkroomPalette = StudioPalettes.LaternaTactile,
     val tactileShadows: Boolean = false,
     val canvasCardShadow: Boolean = false,
@@ -87,6 +91,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val uiPrefs = application.getSharedPreferences("laterna_magica_ui", android.content.Context.MODE_PRIVATE)
 
     init {
+        StudioI18n.init(application)
+        val savedLangPref = AppLanguage.fromCode(uiPrefs.getString("app_language", AppLanguage.AUTO.code))
+        val resolvedLang = StudioI18n.resolve(savedLangPref)
         val savedPalette = StudioPalettes.byId(uiPrefs.getString("palette_id", StudioPalettes.LaternaTactile.id) ?: "")
         val savedTactile = uiPrefs.getBoolean("tactile_shadows", false)
         val savedCardShadow = uiPrefs.getBoolean("canvas_card_shadow", false)
@@ -94,11 +101,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val savedGlassOpacity = uiPrefs.getFloat("glass_opacity", 0.78f).coerceIn(0.45f, 1.0f)
         _state.update {
             it.copy(
+                languagePref = savedLangPref,
+                resolvedLanguage = resolvedLang,
                 palette = savedPalette,
                 tactileShadows = savedTactile,
                 canvasCardShadow = savedCardShadow,
                 glassUi = savedGlassUi,
-                glassOpacity = savedGlassOpacity
+                glassOpacity = savedGlassOpacity,
+                statusMessage = StudioI18n.tr(resolvedLang, "status.init_mobile")
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -111,19 +121,53 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 randomizeDefectSeedsInPlace(defaultEd)
                 catalog to defaultEd.toJson()
             }.onSuccess { (catalog, defaultRecipe) ->
+                val lang = _state.value.resolvedLanguage
                 _state.update {
                     it.copy(
                         initialized = true,
                         catalog = catalog,
                         recipeJson = defaultRecipe,
-                        statusMessage = "Laterna Magica bereit (${catalog.films.size} Filme · ${catalog.prints.size} Papiere)"
+                        statusMessage = StudioI18n.trFmt(
+                            lang,
+                            "status.ready_mobile",
+                            "films" to catalog.films.size.toString(),
+                            "papers" to catalog.prints.size.toString()
+                        )
                     )
                 }
             }.onFailure { err ->
+                val lang = _state.value.resolvedLanguage
                 _state.update {
-                    it.copy(errorMessage = "Engine-Start fehlgeschlagen: ${err.message}")
+                    it.copy(
+                        errorMessage = StudioI18n.trFmt(
+                            lang,
+                            "status.err_engine_start",
+                            "error" to (err.message ?: "")
+                        )
+                    )
                 }
             }
+        }
+    }
+
+    private fun s(key: String): String = StudioI18n.tr(_state.value.resolvedLanguage, key)
+    private fun sFmt(key: String, vararg args: Pair<String, String>): String =
+        StudioI18n.trFmt(_state.value.resolvedLanguage, key, *args)
+
+    fun selectLanguage(pref: AppLanguage) {
+        uiPrefs.edit().putString("app_language", pref.code).apply()
+        val resolved = StudioI18n.resolve(pref)
+        _state.update {
+            it.copy(
+                languagePref = pref,
+                resolvedLanguage = resolved,
+                statusMessage = StudioI18n.trFmt(
+                    resolved,
+                    "status.ready_mobile",
+                    "films" to it.catalog.films.size.toString(),
+                    "papers" to it.catalog.prints.size.toString()
+                )
+            )
         }
     }
 
@@ -225,7 +269,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 r.setFloat(if (invert) 1f - sampled else sampled, "vintage_bokeh", "focus_depth")
             }
         }
-        _state.update { it.copy(focusPickMode = false, statusMessage = "Fokuspunkt gesetzt (%.2f, %.2f)".format(nu, nv)) }
+        _state.update {
+            it.copy(
+                focusPickMode = false,
+                statusMessage = sFmt("status.focus_set", "x" to "%.2f".format(nu), "y" to "%.2f".format(nv))
+            )
+        }
     }
 
     fun applyBokehPreset(preset: RawPresetDto) {
@@ -297,13 +346,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Tiefenkarte fehlgeschlagen"))
                 cached.name
             }.onSuccess { name ->
-                _state.update { it.copy(depthMapName = name, statusMessage = "Tiefenkarte geladen: $name") }
+                _state.update { it.copy(depthMapName = name, statusMessage = sFmt("status.depth_loaded", "name" to name)) }
                 editRecipe { ed ->
                     ed.setBool(true, "vintage_bokeh", "active")
                     ed.setString("external_map", "vintage_bokeh", "depth_source")
                 }
             }.onFailure { err ->
-                _state.update { it.copy(errorMessage = "Tiefenkarte konnte nicht geladen werden: ${err.message}") }
+                _state.update { it.copy(errorMessage = sFmt("status.err_depth_load", "error" to (err.message ?: ""))) }
             }
         }
     }
@@ -311,7 +360,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun clearDepthMap() {
         viewModelScope.launch(Dispatchers.IO) {
             NativeBridge.nativeClearDepthMap()
-            _state.update { it.copy(depthMapName = null, statusMessage = "Tiefenkarte entfernt") }
+            _state.update { it.copy(depthMapName = null, statusMessage = s("status.depth_cleared")) }
             editRecipe { ed ->
                 ed.setString("radial_zone", "vintage_bokeh", "depth_source")
             }
@@ -332,7 +381,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 focusPickMode = false,
-                statusMessage = "Schritt rückgängig gemacht"
+                statusMessage = s("status.undo")
             )
         }
         schedulePreviewRender(immediate = true)
@@ -352,7 +401,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 focusPickMode = false,
-                statusMessage = "Schritt wiederhergestellt"
+                statusMessage = s("status.redo")
             )
         }
         schedulePreviewRender(immediate = true)
@@ -510,6 +559,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             setString(currentCs, "export", "output_color_space")
             randomizeDefectSeedsInPlace(this)
         }
+        val lookName = StudioI18n.trCatalog(_state.value.resolvedLanguage, "catalog.starter.${look.id}.label", look.label)
         _state.update {
             it.copy(
                 recipeJson = next.toJson(),
@@ -517,7 +567,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 focusPickMode = false,
-                statusMessage = "Starter-Look geladen: ${look.label}",
+                statusMessage = sFmt("status.starter_loaded", "name" to lookName),
                 errorMessage = null
             )
         }
@@ -526,7 +576,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadImageUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isRendering = true, statusMessage = "Lade Foto…", errorMessage = null) }
+            _state.update { it.copy(isRendering = true, statusMessage = s("status.loading_photo"), errorMessage = null) }
             runCatching {
                 val ctx = getApplication<Application>()
                 val cached = MediaExporter.copyUriToCache(ctx, uri, "input", "photo.jpg")
@@ -563,7 +613,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         canRedo = false,
                         depthMapName = null,
                         focusPickMode = false,
-                        statusMessage = "Original geladen: $name (${dims.first}×${dims.second} px)"
+                        statusMessage = sFmt(
+                            "status.original_loaded_mobile",
+                            "name" to name,
+                            "w" to dims.first.toString(),
+                            "h" to dims.second.toString()
+                        )
                     )
                 }
                 schedulePreviewRender(immediate = true)
@@ -571,7 +626,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _state.update {
                     it.copy(
                         isRendering = false,
-                        errorMessage = "Bild konnte nicht geladen werden: ${err.message}"
+                        errorMessage = sFmt("status.err_load_image", "error" to (err.message ?: ""))
                     )
                 }
             }
@@ -611,7 +666,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isExporting = true,
                     exportProgress = 0.02f,
-                    statusMessage = "Exportiere 100% Originalauflösung (${s.imageWidth}×${s.imageHeight} px)…",
+                    statusMessage = sFmt(
+                        "status.exporting_mobile",
+                        "w" to s.imageWidth.toString(),
+                        "h" to s.imageHeight.toString()
+                    ),
                     errorMessage = null
                 )
             }
@@ -647,9 +706,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     error(root.optString("error", "Export fehlgeschlagen"))
                 }
                 val data = root.getJSONObject("data")
-                MediaExporter.saveToGalleryPictures(ctx, tmpOut, outName, mime)
+                MediaExporter.saveToGalleryPictures(ctx, tmpOut, outName, mime, _state.value.resolvedLanguage)
                 tmpOut.delete()
-                "${data.getInt("width")}×${data.getInt("height")} px (${data.optString("color_space")}) in Pictures/SpektrafilmStudio gespeichert"
+                sFmt(
+                    "status.exported_mobile_ok",
+                    "w" to data.getInt("width").toString(),
+                    "h" to data.getInt("height").toString(),
+                    "cs" to data.optString("color_space")
+                )
             }
 
             poller.cancel()
@@ -658,7 +722,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isExporting = false,
                         exportProgress = 1f,
-                        statusMessage = "✓ Exportiert: $msg"
+                        statusMessage = msg
                     )
                 }
             }.onFailure { err ->
@@ -666,7 +730,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isExporting = false,
                         exportProgress = 0f,
-                        errorMessage = "Export fehlgeschlagen: ${err.message}"
+                        errorMessage = sFmt("status.err_export", "error" to (err.message ?: ""))
                     )
                 }
             }
@@ -675,7 +739,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun cancelExport() {
         NativeBridge.nativeCancelExport()
-        _state.update { it.copy(statusMessage = "Export-Abbruch angefordert…") }
+        _state.update { it.copy(statusMessage = s("status.cancel_requested")) }
     }
 
     fun importLutUri(uri: Uri) {
@@ -700,9 +764,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         ed.setString("spektrafilm_plus_lut", "mode")
                     }
                 }
-                _state.update { it.copy(statusMessage = "Lumix LUT importiert: $name") }
+                _state.update { it.copy(statusMessage = sFmt("status.lut_imported", "name" to name)) }
             }.onFailure { err ->
-                _state.update { it.copy(errorMessage = "LUT-Import fehlgeschlagen: ${err.message}") }
+                _state.update { it.copy(errorMessage = sFmt("status.err_lut_import", "error" to (err.message ?: ""))) }
             }
         }
     }
@@ -711,10 +775,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val resp = JSONObject(NativeBridge.nativeSavePreset(_state.value.recipeJson))
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Speichern fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Save failed"))
                 refreshCatalogSync()
             }.onSuccess {
-                _state.update { it.copy(statusMessage = "Preset gespeichert") }
+                _state.update { it.copy(statusMessage = s("status.preset_saved_short")) }
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message) }
             }
@@ -725,7 +789,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val resp = JSONObject(NativeBridge.nativeLoadPreset(id))
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Laden fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Load failed"))
                 resp.getJSONObject("data").toString()
             }.onSuccess { json ->
                 val ed = RecipeEditor(json)
@@ -734,7 +798,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         recipeJson = ed.toJson(),
                         recipeRevision = it.recipeRevision + 1,
-                        statusMessage = "Preset geladen"
+                        statusMessage = s("status.preset_loaded_short")
                     )
                 }
                 schedulePreviewRender(immediate = true)
@@ -750,7 +814,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val ctx = getApplication<Application>()
                 val cached = MediaExporter.copyUriToCache(ctx, uri, "presets_in", "look.sfpreset.zip")
                 val resp = JSONObject(NativeBridge.nativeImportPresetBundle(cached.absolutePath))
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Bundle-Import fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Import failed"))
                 refreshCatalogSync()
                 resp.getJSONObject("data").toString()
             }.onSuccess { json ->
@@ -760,7 +824,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         recipeJson = ed.toJson(),
                         recipeRevision = it.recipeRevision + 1,
-                        statusMessage = "Preset-Bundle importiert"
+                        statusMessage = s("status.bundle_imported")
                     )
                 }
                 schedulePreviewRender(immediate = true)
@@ -782,14 +846,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     NativeBridge.nativeImportSpektrafilmArchive(cached.absolutePath, cached.name)
                 }
                 val resp = JSONObject(respStr)
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Import fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Import failed"))
                 refreshCatalogSync()
                 cached.name
             }.onSuccess { name ->
                 _state.update {
                     it.copy(
                         isUpdatingSpektra = false,
-                        statusMessage = "✓ Spektrafilm-Daten aktualisiert aus $name"
+                        statusMessage = sFmt("status.overlay_updated", "name" to name)
                     )
                 }
                 schedulePreviewRender(immediate = true)
@@ -797,7 +861,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _state.update {
                     it.copy(
                         isUpdatingSpektra = false,
-                        errorMessage = "Spektrafilm-Update fehlgeschlagen: ${err.message}"
+                        errorMessage = err.message
                     )
                 }
             }
@@ -806,7 +870,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun checkGithubSpektrafilmRelease(repo: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isUpdatingSpektra = true, errorMessage = null, statusMessage = "Prüfe GitHub ($repo)…") }
+            _state.update { it.copy(isUpdatingSpektra = true, errorMessage = null, statusMessage = sFmt("status.gh_checking", "repo" to repo)) }
             runCatching {
                 MediaExporter.checkLatestGithubRelease(repo)
             }.onSuccess { rel ->
@@ -814,14 +878,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         isUpdatingSpektra = false,
                         remoteRelease = rel,
-                        statusMessage = "Gefunden: ${rel.name} (${rel.tagName})"
+                        statusMessage = sFmt("status.gh_found", "name" to rel.name, "tag" to rel.tagName)
                     )
                 }
             }.onFailure { err ->
                 _state.update {
                     it.copy(
                         isUpdatingSpektra = false,
-                        errorMessage = "GitHub-Check fehlgeschlagen: ${err.message}"
+                        errorMessage = err.message
                     )
                 }
             }
@@ -835,7 +899,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isUpdatingSpektra = true,
                     errorMessage = null,
-                    statusMessage = "Lade ${rel.repo} (${rel.tagName})…"
+                    statusMessage = sFmt("status.gh_downloading", "repo" to rel.repo, "tag" to rel.tagName)
                 )
             }
             runCatching {
@@ -849,15 +913,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
                 tmpZip.delete()
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Installation fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Install failed"))
                 val data = resp.getJSONObject("data")
                 refreshCatalogSync()
-                "${data.optInt("profiles_imported")} Profile aus ${rel.tagName} installiert"
-            }.onSuccess { msg ->
+                data.optInt("profiles_imported").toString()
+            }.onSuccess { count ->
                 _state.update {
                     it.copy(
                         isUpdatingSpektra = false,
-                        statusMessage = "✓ $msg"
+                        statusMessage = sFmt("status.gh_installed_mobile", "count" to count, "tag" to rel.tagName)
                     )
                 }
                 schedulePreviewRender(immediate = true)
@@ -865,7 +929,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _state.update {
                     it.copy(
                         isUpdatingSpektra = false,
-                        errorMessage = "Download/Import fehlgeschlagen: ${err.message}"
+                        errorMessage = err.message
                     )
                 }
             }
@@ -876,10 +940,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val resp = JSONObject(NativeBridge.nativeRollbackSpektrafilmOverlay())
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Rollback fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Rollback failed"))
                 refreshCatalogSync()
             }.onSuccess {
-                _state.update { it.copy(statusMessage = "Vorheriger Spektrafilm-Stand wiederhergestellt") }
+                _state.update { it.copy(statusMessage = s("status.overlay_rollback")) }
                 schedulePreviewRender(immediate = true)
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message) }
@@ -891,10 +955,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val resp = JSONObject(NativeBridge.nativeResetSpektrafilmOverlay())
-                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Reset fehlgeschlagen"))
+                if (!resp.optBoolean("ok", false)) error(resp.optString("error", "Reset failed"))
                 refreshCatalogSync()
             }.onSuccess {
-                _state.update { it.copy(statusMessage = "Auf gebündelte Standard-Profile zurückgesetzt") }
+                _state.update { it.copy(statusMessage = s("status.overlay_reset")) }
                 schedulePreviewRender(immediate = true)
             }.onFailure { err ->
                 _state.update { it.copy(errorMessage = err.message) }

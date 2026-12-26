@@ -18,6 +18,8 @@ import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
 import de.spektrafilm.studio.ui.components.StudioToggleRow
+import de.spektrafilm.studio.ui.i18n.tr
+import de.spektrafilm.studio.ui.i18n.trFmt
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -33,23 +35,23 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioCard(
-            title = "Dunkelkammer-Papier & Vergrößerer",
-            subtitle = "Farbvergrößerer mit dichroischen CMY-Filtern und echten Fotopapier-Profilen."
+            title = tr("darkroom.card_print_title"),
+            subtitle = tr("darkroom.card_print_sub")
         ) {
             if (isPositive) {
                 Text(
-                    text = "Aktiver Film ist ein Diafilm (Positiv) — wird direkt positiv gescannt.",
+                    text = tr("darkroom.slide_hint"),
                     color = palette.secondary,
                     fontSize = 11.5.sp
                 )
                 StudioToggleRow(
-                    label = "Experten Cross-Process (auf Negativpapier abziehen)",
+                    label = tr("darkroom.force_print_positive"),
                     checked = forcePrintPos,
                     onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "force_print_positive") } }
                 )
             } else {
                 StudioToggleRow(
-                    label = "Negativ direkt scannen (ohne Fotopapier)",
+                    label = tr("darkroom.scan_direct"),
                     checked = scanFilm,
                     onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "scan_film") } }
                 )
@@ -63,7 +65,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     PillChip(
-                        label = "Auto (Standard)",
+                        label = tr("darkroom.paper_auto_short"),
                         selected = curPaper.isBlank(),
                         onClick = { vm.editRecipe { it.setString(null, "print_profile") } }
                     )
@@ -84,7 +86,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                 ) {
                     for (illu in listOf("TH-KG3", "D50", "D55", "D65")) {
                         PillChip(
-                            label = "Licht: $illu",
+                            label = trFmt("darkroom.illuminant_short", "id" to illu),
                             selected = curIllu == illu,
                             onClick = { vm.editRecipe { it.setString(illu, "runtime", "enlarger", "illuminant") } }
                         )
@@ -93,7 +95,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
 
                 Spacer(Modifier.height(8.dp))
                 StudioSlider(
-                    label = "Print-Belichtung",
+                    label = tr("darkroom.print_exp"),
                     value = ed.getFloat("runtime", "enlarger", "print_exposure", default = 1f),
                     valueRange = 0.3f..2.5f,
                     defaultValue = 1f,
@@ -101,7 +103,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "runtime", "enlarger", "print_exposure") } }
                 )
                 StudioSlider(
-                    label = "Wärme (Y-Filter)",
+                    label = tr("darkroom.y_filter"),
                     value = ed.getFloat("runtime", "enlarger", "y_filter_shift", default = 0f),
                     valueRange = -40f..40f,
                     defaultValue = 0f,
@@ -110,7 +112,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "runtime", "enlarger", "y_filter_shift") } }
                 )
                 StudioSlider(
-                    label = "Tint (M-Filter)",
+                    label = tr("darkroom.m_filter"),
                     value = ed.getFloat("runtime", "enlarger", "m_filter_shift", default = 0f),
                     valueRange = -40f..40f,
                     defaultValue = 0f,
@@ -119,7 +121,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                     onValueChange = { v -> vm.editRecipe { it.setFloat(v, "runtime", "enlarger", "m_filter_shift") } }
                 )
                 StudioSlider(
-                    label = "Vergrößerer-Objektiv Blur",
+                    label = tr("darkroom.enlarger_blur"),
                     value = ed.getFloat("runtime", "enlarger", "lens_blur", default = 0f),
                     valueRange = 0f..3f,
                     defaultValue = 0f,
@@ -131,11 +133,11 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
 
         if (printingActive) {
             StudioCard(
-                title = "Vorbelichtung (Preflash) & Gradation",
-                subtitle = "Papier-Preflash, Black-Blooming & Entwickler-Erschöpfung."
+                title = tr("darkroom.card_preflash_title"),
+                subtitle = tr("darkroom.card_preflash_sub")
             ) {
                 StudioSlider(
-                    label = "Papier-Vorbelichtung (Preflash)",
+                    label = tr("darkroom.preflash"),
                     value = ed.getFloat("runtime", "enlarger", "preflash_exposure", default = 0f),
                     valueRange = 0f..0.25f,
                     defaultValue = 0f,
@@ -144,7 +146,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                 )
                 val edfActive = ed.getBool("runtime", "enlarger", "diffusion_filter", "active", default = false)
                 StudioToggleRow(
-                    label = "Vergrößerer-Diffusion (Black-Blooming)",
+                    label = tr("darkroom.enlarger_diff"),
                     checked = edfActive,
                     onCheckedChange = { b ->
                         vm.editRecipe { it.setBool(b, "runtime", "enlarger", "diffusion_filter", "active") }
@@ -152,7 +154,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                 )
                 if (edfActive) {
                     StudioSlider(
-                        label = "Black-Bloom Stärke",
+                        label = tr("darkroom.black_bloom"),
                         value = ed.getFloat("runtime", "enlarger", "diffusion_filter", "strength", default = 0.5f),
                         valueRange = 0.05f..2f,
                         defaultValue = 0.5f,
@@ -164,7 +166,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
 
                 val morphActive = ed.getBool("runtime", "print_render", "density_curves_morph", "active", default = false)
                 StudioToggleRow(
-                    label = "Papier-Gradations-Morphing aktiv",
+                    label = tr("darkroom.morph_active"),
                     checked = morphActive,
                     onCheckedChange = { b ->
                         vm.editRecipe { it.setBool(b, "runtime", "print_render", "density_curves_morph", "active") }
@@ -172,7 +174,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                 )
                 if (morphActive) {
                     StudioSlider(
-                        label = "Kontrast-Gradation",
+                        label = tr("darkroom.morph_contrast"),
                         value = ed.getFloat("runtime", "print_render", "density_curves_morph", "gamma_factor", default = 1f),
                         valueRange = 0.5f..1.8f,
                         defaultValue = 1f,
@@ -182,7 +184,7 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                         }
                     )
                     StudioSlider(
-                        label = "Entwickler-Erschöpfung",
+                        label = tr("darkroom.exhaustion"),
                         value = ed.getFloat("runtime", "print_render", "density_curves_morph", "developer_exhaustion", default = 0f),
                         valueRange = 0f..1f,
                         defaultValue = 0f,

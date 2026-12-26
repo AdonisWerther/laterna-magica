@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.spektrafilm.studio.ui.i18n.tr
+import de.spektrafilm.studio.ui.i18n.trFmt
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 import de.spektrafilm.studio.ui.theme.LocalTactileOptions
 import de.spektrafilm.studio.ui.theme.cardSurface
@@ -472,14 +474,14 @@ fun TactileAccentButton(
 }
 
 @Composable
-fun FilmBadge(text: String) {
+fun FilmBadge(text: String, badgeKey: String = text) {
     val palette = LocalDarkroomPalette.current
-    val tint = when (text) {
-        "ORIG" -> Color(0xFFA4AAB6)
-        "DIA" -> Color(0xFF68C6E8)
-        "S/W", "S/W DIA" -> Color(0xFFC4C6CE)
-        "KINO", "KINO-PRINT" -> Color(0xFFF08E5C)
-        "PAPIER" -> Color(0xFF8ACC9C)
+    val tint = when (badgeKey) {
+        "orig", "ORIG" -> Color(0xFFA4AAB6)
+        "slide", "DIA" -> Color(0xFF68C6E8)
+        "bw", "bw_slide", "S/W", "S/W DIA" -> Color(0xFFC4C6CE)
+        "cinema", "cine_print", "KINO", "KINO-PRINT" -> Color(0xFFF08E5C)
+        "paper", "PAPIER" -> Color(0xFF8ACC9C)
         else -> palette.accent
     }
     Box(
@@ -635,7 +637,7 @@ fun ZoomableCompareCanvas(
 
             Image(
                 bitmap = imgBmp,
-                contentDescription = "Laterna Magica Vorschau",
+                contentDescription = tr("canvas.preview_desc"),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
@@ -728,9 +730,9 @@ fun ZoomableCompareCanvas(
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 val txt = when {
-                    focusPickMode -> "TIPPE INS BILD FÜR FOKUSPUNKT"
-                    holdingOriginal -> "ORIGINAL (gedrückt halten)"
-                    isRendering -> "● Rendert Vorschau…  ·  $hudText"
+                    focusPickMode -> tr("canvas.tap_focus_hint")
+                    holdingOriginal -> tr("canvas.original_hold")
+                    isRendering -> trFmt("canvas.rendering_mobile", "hud" to hudText)
                     else -> hudText
                 }
                 Text(
@@ -789,7 +791,7 @@ fun ZoomableCompareCanvas(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Tippen, um S24-JPG, Lumix-RAW (.RW2) oder PNG zu öffnen",
+                        text = tr("canvas.welcome_mobile_tap"),
                         color = palette.textMuted,
                         fontSize = 11.5.sp
                     )

@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.spektrafilm.studio.ui.i18n.LocalAppLang
 
 /**
  * Centralized Laterna Magica Tactile Analog Hardware design tokens (synchronized with Windows egui).
@@ -124,6 +125,7 @@ val LocalTactileOptions = staticCompositionLocalOf { TactileDisplayOptions() }
 fun SpektrafilmStudioTheme(
     palette: DarkroomPalette = StudioPalettes.LaternaTactile,
     tactileOptions: TactileDisplayOptions = TactileDisplayOptions(),
+    appLang: String = "en",
     content: @Composable () -> Unit
 ) {
     val colorScheme = darkColorScheme(
@@ -173,7 +175,8 @@ fun SpektrafilmStudioTheme(
 
     CompositionLocalProvider(
         LocalDarkroomPalette provides palette,
-        LocalTactileOptions provides tactileOptions
+        LocalTactileOptions provides tactileOptions,
+        LocalAppLang provides appLang
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

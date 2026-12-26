@@ -20,6 +20,7 @@ import de.spektrafilm.studio.ui.StudioViewModel
 import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
+import de.spektrafilm.studio.ui.i18n.tr
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -36,20 +37,20 @@ fun LutTab(
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioCard(
-            title = "Workflow-Modus",
-            subtitle = "Kombiniere deine Lumix S9 / LUMIX Lab LUT ohne Qualitätsverlust in 100% Originalauflösung."
+            title = tr("lut.card_mode_title"),
+            subtitle = tr("lut.card_mode_sub")
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                for ((id, label) in listOf(
-                    "spektrafilm" to "Nur Spektrafilm",
-                    "spektrafilm_plus_lut" to "Film + LUT",
-                    "lut_plus_analog_optics" to "LUT + Analog-Optik"
+                for ((id, key) in listOf(
+                    "spektrafilm" to "app.mode_spektrafilm_only",
+                    "spektrafilm_plus_lut" to "app.mode_film_lut",
+                    "lut_plus_analog_optics" to "app.mode_lut_optics_full"
                 )) {
                     PillChip(
-                        label = label,
+                        label = tr(key),
                         selected = mode == id,
                         onClick = { vm.editRecipe { it.setString(id, "mode") } }
                     )
@@ -58,8 +59,8 @@ fun LutTab(
         }
 
         StudioCard(
-            title = "Lumix LUT (.cube / .vlt)",
-            subtitle = "Unterstützt 33³ Lumix S9 .cube-Dateien und 17³ .vlt-Dateien."
+            title = tr("lut.card_main_title"),
+            subtitle = tr("lut.card_main_sub")
         ) {
             Button(
                 onClick = onImportLutClick,
@@ -68,7 +69,7 @@ fun LutTab(
                     contentColor = Color(0xFF100F0D)
                 )
             ) {
-                Text(".cube / .vlt vom Handy laden…")
+                Text(tr("lut.import_mobile_btn"))
             }
 
             if (state.catalog.luts.isNotEmpty()) {
@@ -78,7 +79,7 @@ fun LutTab(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     PillChip(
-                        label = "Keine LUT",
+                        label = tr("lut.none_short"),
                         selected = lutId.isBlank(),
                         onClick = {
                             vm.editRecipe {
@@ -107,7 +108,7 @@ fun LutTab(
             } else {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Noch keine LUT importiert — lade deine .cube oder .vlt aus Downloads / LUMIX Lab.",
+                    text = tr("lut.empty_mobile_hint"),
                     color = palette.textMuted,
                     fontSize = 11.5.sp
                 )
@@ -116,7 +117,7 @@ fun LutTab(
             if (mode != "spektrafilm") {
                 Spacer(Modifier.height(8.dp))
                 StudioSlider(
-                    label = "LUT-Stärke",
+                    label = tr("lut.strength"),
                     value = ed.getFloat("lut", "strength", default = 1f) * 100f,
                     valueRange = 0f..100f,
                     defaultValue = 100f,
@@ -130,13 +131,13 @@ fun LutTab(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    for ((id, label) in listOf(
-                        "Srgb" to "sRGB / Standard",
-                        "AdobeRgb" to "Adobe RGB",
-                        "VLog" to "Panasonic V-Log"
+                    for ((id, key) in listOf(
+                        "Srgb" to "lut.space_srgb",
+                        "AdobeRgb" to "lut.space_adobe_rgb",
+                        "VLog" to "lut.space_vlog"
                     )) {
                         PillChip(
-                            label = label,
+                            label = tr(key),
                             selected = curSpace.equals(id, ignoreCase = true),
                             onClick = { vm.editRecipe { it.setString(id, "lut", "input_space") } }
                         )
@@ -148,12 +149,12 @@ fun LutTab(
                     val placement = ed.getString("lut", "placement", default = "post_film")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PillChip(
-                            label = "Position: Nach Film",
+                            label = tr("lut.pos_post"),
                             selected = placement == "post_film",
                             onClick = { vm.editRecipe { it.setString("post_film", "lut", "placement") } }
                         )
                         PillChip(
-                            label = "Position: Vor Film",
+                            label = tr("lut.pos_pre"),
                             selected = placement == "pre_film",
                             onClick = { vm.editRecipe { it.setString("pre_film", "lut", "placement") } }
                         )

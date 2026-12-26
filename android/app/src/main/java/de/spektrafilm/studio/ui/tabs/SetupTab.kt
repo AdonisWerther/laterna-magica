@@ -22,6 +22,11 @@ import de.spektrafilm.studio.ui.StudioViewModel
 import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
+import de.spektrafilm.studio.ui.i18n.AppLanguage
+import de.spektrafilm.studio.ui.i18n.StudioI18n
+import de.spektrafilm.studio.ui.i18n.tr
+import de.spektrafilm.studio.ui.i18n.trCatalog
+import de.spektrafilm.studio.ui.i18n.trFmt
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 import de.spektrafilm.studio.ui.theme.StudioPalettes
 import kotlin.math.roundToInt
@@ -38,10 +43,35 @@ fun SetupTab(
     val ed = RecipeEditor(state.recipeJson)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 0. Language Selector (Auto OS Language + DE / EN / FR / ES / IT)
+        StudioCard(
+            title = tr("setup.lang_card_title"),
+            subtitle = tr("setup.lang_card_sub")
+        ) {
+            val osUpper = StudioI18n.detectOsLanguage().uppercase()
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PillChip(
+                    label = trFmt("setup.lang_auto", "code" to osUpper),
+                    selected = state.languagePref == AppLanguage.AUTO,
+                    onClick = { vm.selectLanguage(AppLanguage.AUTO) }
+                )
+                for (lang in AppLanguage.EXPLICIT) {
+                    PillChip(
+                        label = lang.autonym,
+                        selected = state.languagePref == lang,
+                        onClick = { vm.selectLanguage(lang) }
+                    )
+                }
+            }
+        }
+
         // 1. Export Settings (100% Original Resolution, Adobe RGB / sRGB + ICC)
         StudioCard(
-            title = "Export & Farbraum (100% Originalauflösung)",
-            subtitle = "Kein Downscaling — speichert mit eingebettetem Adobe RGB (1998) oder sRGB ICC-Profil in Pictures/SpektrafilmStudio."
+            title = tr("setup.export_mobile_title"),
+            subtitle = tr("setup.export_mobile_sub")
         ) {
             val cs = ed.getString("export", "output_color_space", default = "adobe_rgb")
             FlowRow(
@@ -81,7 +111,7 @@ fun SetupTab(
             if (fmt == "jpeg") {
                 Spacer(Modifier.height(6.dp))
                 StudioSlider(
-                    label = "JPEG-Qualität",
+                    label = tr("export.jpeg_quality"),
                     value = ed.getInt("export", "jpeg_quality", default = 95).toFloat(),
                     valueRange = 75f..100f,
                     defaultValue = 95f,
@@ -96,8 +126,8 @@ fun SetupTab(
 
         // 2. Built-in Curated Starter Looks
         StudioCard(
-            title = "Starter-Looks (1-Tap Vorlagen)",
-            subtitle = "Polaroid 600 & SX-70, Instax Mini/Square/Wide, Super 8, 16mm, Provia Dia, KI-Kunst → Analog & mehr."
+            title = tr("setup.starter_title"),
+            subtitle = tr("setup.starter_sub")
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -105,7 +135,7 @@ fun SetupTab(
             ) {
                 for (look in state.catalog.starterLooks) {
                     PillChip(
-                        label = look.label,
+                        label = trCatalog("catalog.starter.${look.id}.label", look.label),
                         selected = false,
                         onClick = { vm.applyStarterLook(look) }
                     )
@@ -115,14 +145,14 @@ fun SetupTab(
 
         // 3. User Presets & Windows <-> Android Transfer
         StudioCard(
-            title = "Eigene Presets & PC-Austausch",
-            subtitle = "Kompatibel mit Laterna Magica für Windows (.sfpreset.zip)."
+            title = tr("setup.presets_title"),
+            subtitle = tr("setup.presets_sub")
         ) {
-            val currentName = ed.getString("name", default = "Mein Analog-Look")
+            val currentName = ed.getString("name", default = tr("setup.look_name_default"))
             OutlinedTextField(
                 value = currentName,
                 onValueChange = { txt -> vm.editRecipe { it.setString(txt, "name") } },
-                label = { Text("Look-Name") },
+                label = { Text(tr("setup.look_name")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -131,8 +161,8 @@ fun SetupTab(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                PillChip(label = "Preset speichern", selected = true, onClick = { vm.saveCurrentPreset() })
-                PillChip(label = ".sfpreset.zip importieren…", selected = false, onClick = onImportPresetBundleClick)
+                PillChip(label = tr("setup.preset_save"), selected = true, onClick = { vm.saveCurrentPreset() })
+                PillChip(label = tr("setup.bundle_import_mobile"), selected = false, onClick = onImportPresetBundleClick)
             }
             if (state.catalog.presets.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
@@ -149,12 +179,15 @@ fun SetupTab(
 
         // 4. Spektrafilm Version & Profile Updater
         StudioCard(
-            title = "Spektrafilm-Updates & Neue Profile",
-            subtitle = "Neue Film-/Papierprofile (.json) oder Release-Archive (.zip) sicher per Overlay einpflegen."
+            title = tr("setup.updater_title"),
+            subtitle = tr("setup.updater_sub")
         ) {
             Text(
-                text = "Aktiv: ${state.catalog.films.size} Filme · ${state.catalog.prints.size} Papiere" +
-                    (state.catalog.overlaySourceLabel?.let { "\nOverlay: $it" } ?: ""),
+                text = trFmt(
+                    "setup.updater_counts_mobile",
+                    "films" to state.catalog.films.size.toString(),
+                    "papers" to state.catalog.prints.size.toString()
+                ) + (state.catalog.overlaySourceLabel?.let { "\n" + trFmt("setup.updater_last", "source" to it) } ?: ""),
                 color = palette.textPrimary,
                 fontSize = 12.sp
             )
@@ -164,19 +197,19 @@ fun SetupTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PillChip(
-                    label = ".json / .zip laden…",
+                    label = tr("setup.updater_file_mobile"),
                     selected = false,
                     enabled = !state.isUpdatingSpektra,
                     onClick = onImportSpektrafilmUpdateClick
                 )
                 PillChip(
-                    label = "GitHub prüfen (spektrafilm)",
+                    label = tr("setup.updater_check_spektra"),
                     selected = false,
                     enabled = !state.isUpdatingSpektra,
                     onClick = { vm.checkGithubSpektrafilmRelease("andreavolpato/spektrafilm") }
                 )
                 PillChip(
-                    label = "GitHub prüfen (darktable)",
+                    label = tr("setup.updater_check_dt"),
                     selected = false,
                     enabled = !state.isUpdatingSpektra,
                     onClick = { vm.checkGithubSpektrafilmRelease("darktable-org/darktable-spektrafilm") }
@@ -193,23 +226,23 @@ fun SetupTab(
                         contentColor = Color(0xFF100F0D)
                     )
                 ) {
-                    Text("${rel.repo} (${rel.tagName}) installieren")
+                    Text(trFmt("setup.updater_install_repo", "repo" to rel.repo, "tag" to rel.tagName))
                 }
             }
 
             if (state.catalog.overlaySourceLabel != null) {
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PillChip(label = "Rollback", selected = false, onClick = { vm.rollbackSpektrafilmOverlay() })
-                    PillChip(label = "Standard wiederherstellen", selected = false, onClick = { vm.resetSpektrafilmOverlay() })
+                    PillChip(label = tr("setup.updater_rollback"), selected = false, onClick = { vm.rollbackSpektrafilmOverlay() })
+                    PillChip(label = tr("setup.updater_reset"), selected = false, onClick = { vm.resetSpektrafilmOverlay() })
                 }
             }
         }
 
         // 5. Switchable Laterna Magica Glass & Shadow Design Options
         StudioCard(
-            title = "Laterna Magica Design, Glas & Schatten",
-            subtitle = "Standard: Semi-transparenter Glas-Modus ohne Schatten — alle Optionen jederzeit umschaltbar."
+            title = tr("setup.design_mobile_title"),
+            subtitle = tr("setup.design_mobile_sub")
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -229,17 +262,17 @@ fun SetupTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PillChip(
-                    label = if (state.glassUi) "Glas-Modus: AN" else "Glas-Modus: AUS",
+                    label = if (state.glassUi) tr("setup.glass_mode_on") else tr("setup.glass_mode_off"),
                     selected = state.glassUi,
                     onClick = { vm.toggleGlassUi() }
                 )
                 PillChip(
-                    label = if (state.tactileShadows) "Plastische Schatten: AN" else "Plastische Schatten: AUS",
+                    label = if (state.tactileShadows) tr("setup.tactile_shadows_on") else tr("setup.tactile_shadows_off"),
                     selected = state.tactileShadows,
                     onClick = { vm.toggleTactileShadows() }
                 )
                 PillChip(
-                    label = if (state.canvasCardShadow) "Bild-Kartenschatten: AN" else "Bild-Kartenschatten: AUS",
+                    label = if (state.canvasCardShadow) tr("setup.card_shadow_on") else tr("setup.card_shadow_off"),
                     selected = state.canvasCardShadow,
                     onClick = { vm.toggleCanvasCardShadow() }
                 )
@@ -247,7 +280,7 @@ fun SetupTab(
             if (state.glassUi) {
                 Spacer(Modifier.height(8.dp))
                 StudioSlider(
-                    label = "Glas-Deckkraft",
+                    label = tr("setup.glass_opacity"),
                     value = state.glassOpacity * 100f,
                     valueRange = 45f..100f,
                     defaultValue = 78f,

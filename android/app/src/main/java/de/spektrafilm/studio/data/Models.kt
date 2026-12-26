@@ -20,6 +20,25 @@ data class ProfileSummaryDto(
     val isApproximate: Boolean = false,
     val antihalation: String = "weak"
 ) {
+    val badgeKey: String
+        get() = when {
+            isPaperOrPrint -> if (support.equals("paper", true)) "paper" else "cine_print"
+            isBw && isPositive -> "bw_slide"
+            isBw -> "bw"
+            isPositive -> "slide"
+            usage.equals("cinema", true) || usage.equals("cine", true) || id.contains("vision3") || id.contains("verita") || id.contains("eterna") || id.contains("exr_") || id.contains("f64d") || id.contains("reala_500d") -> "cinema"
+            else -> "negative"
+        }
+
+    val categoryKey: String
+        get() = when {
+            isPaperOrPrint -> "paper_print"
+            isBw -> "bw"
+            isPositive -> "slide"
+            usage.equals("cinema", true) || usage.equals("cine", true) || id.contains("vision3") || id.contains("verita") || id.contains("eterna") || id.contains("exr_") || id.contains("f64d") || id.contains("reala_500d") -> "cinema"
+            else -> "color_negative"
+        }
+
     val badge: String
         get() = when {
             isPaperOrPrint -> if (support.equals("paper", true)) "PAPIER" else "KINO-PRINT"

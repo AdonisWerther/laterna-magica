@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
@@ -24,6 +23,8 @@ import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
 import de.spektrafilm.studio.ui.components.StudioToggleRow
+import de.spektrafilm.studio.ui.i18n.tr
+import de.spektrafilm.studio.ui.i18n.trCatalog
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 import kotlin.math.abs
 
@@ -39,24 +40,24 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 1. Film stock catalog with category chips & badges
         StudioCard(
-            title = "Filmmaterial (Emulsion)",
-            subtitle = "Gemessene spektrale Filmprofile — Diafilme scannen automatisch positiv."
+            title = tr("film.card_stock_title"),
+            subtitle = tr("film.card_stock_sub")
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                for (cat in listOf("Alle", "Farbnegativ", "Dia", "Kino", "S/W")) {
+                for (catKey in listOf("all", "color_negative", "slide", "cinema", "bw")) {
                     PillChip(
-                        label = cat,
-                        selected = state.filmCategoryFilter == cat,
-                        onClick = { vm.selectFilmCategory(cat) }
+                        label = tr("catalog.category.$catKey"),
+                        selected = state.filmCategoryFilter == catKey,
+                        onClick = { vm.selectFilmCategory(catKey) }
                     )
                 }
             }
             Spacer(Modifier.height(4.dp))
             StudioToggleRow(
-                label = "Sample-Profile ([APPROX], z. B. CineStill / LomoChrome) anzeigen",
+                label = tr("film.show_approx"),
                 checked = state.showApproximateFilms,
                 onCheckedChange = { vm.setShowApproximateFilms(it) }
             )
@@ -64,14 +65,14 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
 
             val filtered = state.catalog.films.filter {
                 (state.showApproximateFilms || !it.isApproximate) &&
-                    (state.filmCategoryFilter == "Alle" || it.category == state.filmCategoryFilter)
+                    (state.filmCategoryFilter == "all" || it.categoryKey == state.filmCategoryFilter)
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PillChip(
-                    label = "Kein Film (Original)",
+                    label = tr("app.no_film_original"),
                     selected = !filmActive,
                     onClick = { vm.selectFilmStock("none") }
                 )
@@ -90,11 +91,14 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
             if (activeFilm != null) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilmBadge(activeFilm.badge)
+                    FilmBadge(
+                        text = tr("catalog.badge.${activeFilm.badgeKey}"),
+                        badgeKey = activeFilm.badgeKey
+                    )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (activeFilm.isPositive) {
-                            "Diafilm aktiv — direkter Positiv-Scan (keine Invertierung)"
+                            tr("film.slide_detected")
                         } else {
                             activeFilm.displayName
                         },
@@ -107,8 +111,8 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
 
         // 2. All 12 Physical Film Formats (8mm to 8x10") + continuous mm slider
         StudioCard(
-            title = "Filmformat (8mm bis 8×10\")",
-            subtitle = "Skaliert Korn, Halation, Streuung & Optik physikalisch nach Bildbreite in mm."
+            title = tr("film.card_format_title"),
+            subtitle = tr("film.card_format_sub")
         ) {
             val currentMm = ed.getFloat("runtime", "camera", "film_format_mm", default = 36f)
             FlowRow(
@@ -117,7 +121,7 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
             ) {
                 for (fmt in state.catalog.formats) {
                     PillChip(
-                        label = fmt.shortLabel,
+                        label = trCatalog("catalog.format.${fmt.id}.short", fmt.shortLabel),
                         selected = abs(currentMm - fmt.widthMm) < 0.35f,
                         onClick = {
                             vm.editRecipe {
@@ -134,7 +138,7 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
             }
             Spacer(Modifier.height(8.dp))
             StudioSlider(
-                label = "Bildbreite (stufenlos)",
+                label = tr("film.frame_width"),
                 value = currentMm,
                 valueRange = 4.5f..240f,
                 defaultValue = 36f,
@@ -147,9 +151,9 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
         }
 
         // 3. Camera Exposure, Auto-EV & Push/Pull Gamma
-        StudioCard(title = "Belichtung & Push/Pull") {
+        StudioCard(title = tr("film.card_exposure_title")) {
             StudioSlider(
-                label = "Belichtungskorrektur",
+                label = tr("film.exposure_ev"),
                 value = ed.getFloat("runtime", "camera", "exposure_compensation_ev", default = 0f),
                 valueRange = -4f..4f,
                 defaultValue = 0f,
@@ -159,14 +163,14 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
                 }
             )
             StudioToggleRow(
-                label = "Auto-Belichtung (Kamera-Messung)",
+                label = tr("film.auto_exposure"),
                 checked = ed.getBool("runtime", "camera", "auto_exposure", default = true),
                 onCheckedChange = { b ->
                     vm.editRecipe { it.setBool(b, "runtime", "camera", "auto_exposure") }
                 }
             )
             StudioSlider(
-                label = "Push / Pull Gamma",
+                label = tr("film.push_pull"),
                 value = ed.getFloat("runtime", "film_render", "density_curve_gamma", default = 1f),
                 valueRange = 0.5f..1.8f,
                 defaultValue = 1f,
@@ -179,12 +183,12 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
 
         // 4. Chemical DIR Couplers
         StudioCard(
-            title = "DIR-Koppler (Chemie & Acutance)",
-            subtitle = "Farbreinheit (Interlayer) und chemische Kantenschärfe (Same-Layer)."
+            title = tr("film.card_dir_title"),
+            subtitle = tr("film.card_dir_sub")
         ) {
             val dirActive = ed.getBool("runtime", "film_render", "dir_couplers", "active", default = true)
             StudioToggleRow(
-                label = "DIR-Koppler aktiv",
+                label = tr("film.dir_active"),
                 checked = dirActive,
                 onCheckedChange = { b ->
                     vm.editRecipe { it.setBool(b, "runtime", "film_render", "dir_couplers", "active") }
@@ -192,7 +196,7 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
             )
             if (dirActive) {
                 StudioSlider(
-                    label = "Gesamtstärke",
+                    label = tr("film.dir_amount"),
                     value = ed.getFloat("runtime", "film_render", "dir_couplers", "amount", default = 1f),
                     valueRange = 0f..2.5f,
                     defaultValue = 1f,
@@ -202,7 +206,7 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Interlayer (Farbtrennung)",
+                    label = tr("film.dir_interlayer"),
                     value = ed.getFloat("runtime", "film_render", "dir_couplers", "inhibition_interlayer", default = 1f),
                     valueRange = 0f..2.5f,
                     defaultValue = 1f,
@@ -212,7 +216,7 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Same-Layer (Mikrokontrast)",
+                    label = tr("film.dir_samelayer"),
                     value = ed.getFloat("runtime", "film_render", "dir_couplers", "inhibition_samelayer", default = 1f),
                     valueRange = 0f..2.5f,
                     defaultValue = 1f,

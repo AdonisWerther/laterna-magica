@@ -13,6 +13,8 @@ import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
 import de.spektrafilm.studio.ui.components.StudioToggleRow
+import de.spektrafilm.studio.ui.i18n.tr
+import de.spektrafilm.studio.ui.i18n.trCatalog
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -23,25 +25,16 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 1. Lab Scanner Presets
         StudioCard(
-            title = "Labor-Scanner Simulation",
-            subtitle = "Noritsu, Frontier, Flextight, Flachbett & 8/16mm Telecine."
+            title = tr("scanner.card_preset_title"),
+            subtitle = tr("scanner.card_preset_sub")
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 for (preset in state.catalog.scannerPresets) {
-                    val short = when (preset.id) {
-                        "neutral" -> "Neutral"
-                        "noritsu" -> "Noritsu HS-1800"
-                        "frontier" -> "Frontier SP-3000"
-                        "flextight" -> "Flextight X5"
-                        "flatbed" -> "Epson Flachbett"
-                        "telecine" -> "8/16mm Telecine"
-                        else -> preset.label
-                    }
                     PillChip(
-                        label = short,
+                        label = trCatalog("catalog.scanner.${preset.id}.short", preset.label),
                         selected = curPreset == preset.id,
                         onClick = { vm.applyScannerPreset(preset) }
                     )
@@ -51,11 +44,11 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
 
         // 2. Scan Blur & USM
         StudioCard(
-            title = "Scan-Unschärfe & Scanner-USM",
-            subtitle = "Optische Scanner-Weichheit und charakteristische Minilab-Schärfung."
+            title = tr("scanner.card_optics_title"),
+            subtitle = tr("scanner.card_optics_sub")
         ) {
             StudioSlider(
-                label = "Scan-Unschärfe (Optik-Blur)",
+                label = tr("scanner.lens_blur"),
                 value = ed.getFloat("runtime", "scanner", "lens_blur", default = 0f),
                 valueRange = 0f..3f,
                 defaultValue = 0f,
@@ -63,7 +56,7 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
                 onValueChange = { v -> vm.editRecipe { it.setFloat(v, "runtime", "scanner", "lens_blur") } }
             )
             StudioSlider(
-                label = "Scanner-USM Radius",
+                label = tr("scanner.usm_radius"),
                 value = ed.getArrayFloat(0, "runtime", "scanner", "unsharp_mask", default = 0.7f),
                 valueRange = 0f..2.5f,
                 defaultValue = 0.7f,
@@ -71,7 +64,7 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
                 onValueChange = { v -> vm.editRecipe { it.setArrayFloat(0, v, "runtime", "scanner", "unsharp_mask") } }
             )
             StudioSlider(
-                label = "Scanner-USM Stärke",
+                label = tr("scanner.usm_amount"),
                 value = ed.getArrayFloat(1, "runtime", "scanner", "unsharp_mask", default = 0.7f),
                 valueRange = 0f..2f,
                 defaultValue = 0.7f,
@@ -81,11 +74,11 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
 
         // 3. Scanner Photonic Light Noise & Glare
         StudioCard(
-            title = "Scan-Lichtrauschen & Streulicht (Glare)",
-            subtitle = "Photonen-Lichtrauschen, Schatten-CCD-Rauschen & stochastisches Streulicht."
+            title = tr("scanner.card_noise_title"),
+            subtitle = tr("scanner.card_noise_sub")
         ) {
             StudioSlider(
-                label = "Scan-Lichtrauschen (Photon-Shot)",
+                label = tr("scanner.light_noise"),
                 value = ed.getFloat("scanner_fx", "light_noise_amount", default = 0f) * 100f,
                 valueRange = 0f..100f,
                 defaultValue = 0f,
@@ -99,7 +92,7 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
                 }
             )
             StudioSlider(
-                label = "Scan-Schattenrauschen (CCD/PMT)",
+                label = tr("scanner.shadow_noise"),
                 value = ed.getFloat("scanner_fx", "shadow_noise_amount", default = 0f) * 100f,
                 valueRange = 0f..100f,
                 defaultValue = 0f,
@@ -113,7 +106,7 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
                 }
             )
             StudioSlider(
-                label = "Farbrausch-Anteil",
+                label = tr("scanner.chroma_noise"),
                 value = ed.getFloat("scanner_fx", "chroma_noise_ratio", default = 0.3f) * 100f,
                 valueRange = 0f..100f,
                 defaultValue = 30f,
@@ -126,7 +119,7 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
 
             val glareActive = ed.getBool("runtime", "print_render", "glare", "active", default = true)
             StudioToggleRow(
-                label = "Scan-/Betrachtungs-Streulicht (Glare)",
+                label = tr("scanner.glare_active"),
                 checked = glareActive,
                 onCheckedChange = { b ->
                     vm.editRecipe {
@@ -137,7 +130,7 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
             )
             if (glareActive) {
                 StudioSlider(
-                    label = "Streulicht-Anteil",
+                    label = tr("scanner.glare_pct"),
                     value = ed.getFloat("runtime", "print_render", "glare", "percent", default = 0.03f),
                     valueRange = 0f..0.5f,
                     defaultValue = 0.03f,
@@ -151,7 +144,7 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Streulicht-Rauheit (Lichtrauschen)",
+                    label = tr("scanner.glare_rough"),
                     value = ed.getFloat("runtime", "print_render", "glare", "roughness", default = 0.7f),
                     valueRange = 0f..2f,
                     defaultValue = 0.7f,
@@ -163,7 +156,7 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Streulicht-Weichheit (Blur)",
+                    label = tr("scanner.glare_blur"),
                     value = ed.getFloat("runtime", "print_render", "glare", "blur", default = 0.5f),
                     valueRange = 0f..5f,
                     defaultValue = 0.5f,
@@ -179,14 +172,14 @@ fun ScannerTab(state: StudioUiState, vm: StudioViewModel) {
         }
 
         // 4. White & Black Calibration
-        StudioCard(title = "Scanner Weiß- & Schwarzpunkt") {
+        StudioCard(title = tr("scanner.card_cal_title")) {
             StudioToggleRow(
-                label = "Weißpunkt-Kalibrierung (Dia / S/W)",
+                label = tr("scanner.white_cal"),
                 checked = ed.getBool("runtime", "scanner", "white_correction", default = false),
                 onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "runtime", "scanner", "white_correction") } }
             )
             StudioToggleRow(
-                label = "Schwarzpunkt-Kalibrierung (Dia / S/W)",
+                label = tr("scanner.black_cal"),
                 checked = ed.getBool("runtime", "scanner", "black_correction", default = false),
                 onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "runtime", "scanner", "black_correction") } }
             )

@@ -10,6 +10,7 @@ import de.spektrafilm.studio.ui.StudioViewModel
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
 import de.spektrafilm.studio.ui.components.StudioToggleRow
+import de.spektrafilm.studio.ui.i18n.tr
 import kotlin.math.roundToInt
 
 @Composable
@@ -19,11 +20,11 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioCard(
-            title = "Physikalisches AgX-Filmkorn",
-            subtitle = "Skaliert automatisch mit dem gewählten Filmformat (8mm–8×10\")."
+            title = tr("grain.card_main_title"),
+            subtitle = tr("grain.card_main_sub")
         ) {
             StudioToggleRow(
-                label = "Filmkorn aktiv",
+                label = tr("grain.active"),
                 checked = grainActive,
                 onCheckedChange = { b ->
                     vm.editRecipe { it.setBool(b, "runtime", "film_render", "grain", "active") }
@@ -32,7 +33,7 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
 
             if (grainActive) {
                 StudioSlider(
-                    label = "AgX-Kristallgröße",
+                    label = tr("grain.agx_area"),
                     value = ed.getFloat("runtime", "film_render", "grain", "agx_particle_area_um2", default = 0.2f),
                     valueRange = 0.04f..1.5f,
                     defaultValue = 0.2f,
@@ -42,7 +43,7 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Korn-Farbsättigung (Chroma)",
+                    label = tr("grain.chroma"),
                     value = ed.getFloat("grain_style", "color_saturation", default = 1f) * 100f,
                     valueRange = 0f..150f,
                     defaultValue = 100f,
@@ -53,7 +54,7 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Korn-Weichheit (Blur)",
+                    label = tr("grain.blur"),
                     value = ed.getFloat("runtime", "film_render", "grain", "blur", default = 0.65f),
                     valueRange = 0f..2f,
                     defaultValue = 0.65f,
@@ -63,7 +64,7 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Farbwolken-Weichheit (8mm/16mm)",
+                    label = tr("grain.dye_clouds"),
                     value = ed.getFloat("runtime", "film_render", "grain", "blur_dye_clouds_um", default = 1.6f),
                     valueRange = 0f..4f,
                     defaultValue = 1.6f,
@@ -73,7 +74,7 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Acutance-Schärfung (Mult-USM)",
+                    label = tr("grain.mult_usm"),
                     value = ed.getArrayFloat(1, "runtime", "film_render", "grain", "mult_usm", default = 1.1f),
                     valueRange = 0f..2.5f,
                     defaultValue = 1.1f,
@@ -83,14 +84,14 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioToggleRow(
-                    label = "Emulsions-Sublayers (Fein/Mittel/Grob)",
+                    label = tr("grain.sublayers"),
                     checked = ed.getBool("runtime", "film_render", "grain", "sublayers_active", default = true),
                     onCheckedChange = { b ->
                         vm.editRecipe { it.setBool(b, "runtime", "film_render", "grain", "sublayers_active") }
                     }
                 )
                 StudioSlider(
-                    label = "Sublayer-Anzahl",
+                    label = tr("grain.sublayer_count"),
                     value = ed.getInt("runtime", "film_render", "grain", "n_sub_layers", default = 1).toFloat(),
                     valueRange = 1f..3f,
                     defaultValue = 1f,
@@ -106,12 +107,12 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
 
         if (grainActive) {
             StudioCard(
-                title = "Verteilung & Mikrostruktur",
-                subtitle = "Schatten-/Lichter-Ruhe und organisches Clumping."
+                title = tr("grain.card_dist_title"),
+                subtitle = tr("grain.card_dist_sub")
             ) {
                 val u0 = ed.getArrayFloat(0, "runtime", "film_render", "grain", "uniformity", default = 0.97f)
                 StudioSlider(
-                    label = "Uniformität (Lichter-Ruhe)",
+                    label = tr("grain.uniformity"),
                     value = u0,
                     valueRange = 0.5f..1f,
                     defaultValue = 0.97f,
@@ -125,7 +126,7 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Mikrostruktur-Stärke",
+                    label = tr("grain.micro_strength"),
                     value = ed.getArrayFloat(0, "runtime", "film_render", "grain", "micro_structure", default = 0.2f),
                     valueRange = 0f..1f,
                     defaultValue = 0.2f,
@@ -134,7 +135,7 @@ fun GrainTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Mikrostruktur-Größe",
+                    label = tr("grain.micro_size"),
                     value = ed.getArrayFloat(1, "runtime", "film_render", "grain", "micro_structure", default = 30f),
                     valueRange = 5f..100f,
                     defaultValue = 30f,

@@ -28,10 +28,12 @@ import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.StudioCard
 import de.spektrafilm.studio.ui.components.StudioSlider
 import de.spektrafilm.studio.ui.components.StudioToggleRow
+import de.spektrafilm.studio.ui.i18n.tr
+import de.spektrafilm.studio.ui.i18n.trCatalog
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 
 private val FRAME_ASPECTS = listOf(
-    "original" to "Original",
+    "original" to "app.original",
     "ratio1x1" to "1:1",
     "ratio4x5" to "4:5",
     "ratio5x4" to "5:4",
@@ -46,12 +48,12 @@ private val FRAME_ASPECTS = listOf(
 )
 
 private val QUICK_FRAME_COLORS = listOf(
-    "Warmweiß" to Triple(247, 244, 236),
-    "Reinweiß" to Triple(250, 250, 248),
-    "Creme" to Triple(242, 235, 220),
-    "Elfenbein" to Triple(238, 234, 225),
-    "Schiefer" to Triple(42, 44, 48),
-    "Schwarz" to Triple(20, 21, 23)
+    "frame.color_warm_white" to Triple(247, 244, 236),
+    "frame.color_pure_white" to Triple(250, 250, 248),
+    "frame.color_cream" to Triple(242, 235, 220),
+    "frame.color_ivory" to Triple(238, 234, 225),
+    "frame.color_slate" to Triple(42, 44, 48),
+    "frame.color_black" to Triple(20, 21, 23)
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -68,8 +70,8 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioCard(
-            title = "Fotopapier-Rahmen & Sofortbild",
-            subtitle = "Echter Fotopapier-Rand aus dem gewählten Papier oder Polaroid / Instax Format (100% Fotoauflösung)."
+            title = tr("frame.card_preset_title"),
+            subtitle = tr("frame.card_preset_sub")
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -78,7 +80,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                 for (preset in state.catalog.framePresets) {
                     val pAct = preset.paramsJson.optBoolean("active", false)
                     PillChip(
-                        label = preset.label,
+                        label = trCatalog("catalog.frame.${preset.id}.label", preset.label),
                         selected = presetId == preset.id && active == pAct,
                         onClick = { vm.applyFramePreset(preset) }
                     )
@@ -86,7 +88,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
             }
             Spacer(Modifier.height(6.dp))
             StudioToggleRow(
-                label = "Fotopapier-Rahmen aktiv",
+                label = tr("frame.active"),
                 checked = active,
                 onCheckedChange = { b ->
                     vm.editRecipe {
@@ -98,7 +100,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                 }
             )
             PillChip(
-                label = if (state.canvasCardShadow) "Vorschau-Schatten an" else "Vorschau-Schatten aus",
+                label = if (state.canvasCardShadow) tr("frame.preview_shadow_on") else tr("frame.preview_shadow_off"),
                 selected = state.canvasCardShadow,
                 onClick = { vm.toggleCanvasCardShadow() }
             )
@@ -106,16 +108,17 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
 
         if (active) {
             StudioCard(
-                title = "Seitenformat & Randdicke",
-                subtitle = "Foto wird nie herunterskaliert — Zuschneiden (Cover) oder Einpassen (Contain)."
+                title = tr("frame.card_geom_title"),
+                subtitle = tr("frame.card_geom_sub")
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    for ((id, label) in FRAME_ASPECTS) {
+                    for ((id, lblOrKey) in FRAME_ASPECTS) {
+                        val lbl = if (lblOrKey.startsWith("app.")) tr(lblOrKey) else lblOrKey
                         PillChip(
-                            label = label,
+                            label = lbl,
                             selected = aspect == id,
                             onClick = {
                                 vm.editRecipe {
@@ -155,7 +158,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PillChip(
-                        label = "Einpassen (Ganz)",
+                        label = tr("frame.fit_contain"),
                         selected = fitMode == "contain",
                         onClick = {
                             vm.editRecipe {
@@ -165,7 +168,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                         }
                     )
                     PillChip(
-                        label = "Zuschneiden (Fenster)",
+                        label = tr("frame.fit_cover"),
                         selected = fitMode == "cover",
                         onClick = {
                             vm.editRecipe {
@@ -178,7 +181,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                 Spacer(Modifier.height(6.dp))
 
                 StudioSlider(
-                    label = "Randdicke (Seite & Oben)",
+                    label = tr("frame.thickness"),
                     value = ed.getFloat("paper_frame", "border_thickness", default = 0.055f) * 100f,
                     valueRange = 0f..35f,
                     defaultValue = 5.5f,
@@ -192,7 +195,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Unterer Zusatzrand",
+                    label = tr("frame.bottom_chin"),
                     value = ed.getFloat("paper_frame", "bottom_chin_extra", default = 0f) * 100f,
                     valueRange = 0f..35f,
                     defaultValue = 0f,
@@ -208,20 +211,20 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
             }
 
             StudioCard(
-                title = "Papier-Farbe & Oberfläche",
-                subtitle = "Nutzt den gemessenen Papierweiß-Ton des aktiven Fotopapiers oder eine freie Rahmenfarbe."
+                title = tr("frame.card_mat_title"),
+                subtitle = tr("frame.card_mat_sub")
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    for ((id, label) in listOf(
-                        "selected_paper" to "Gewähltes Papier",
-                        "paper_tinted" to "Papier getönt",
-                        "custom_color" to "Freie Farbe"
+                    for ((id, key) in listOf(
+                        "selected_paper" to "frame.color_selected_paper",
+                        "paper_tinted" to "frame.color_tinted",
+                        "custom_color" to "frame.color_custom"
                     )) {
                         PillChip(
-                            label = label,
+                            label = tr(key),
                             selected = colorMode == id,
                             onClick = {
                                 vm.editRecipe {
@@ -243,7 +246,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        for ((name, rgb) in QUICK_FRAME_COLORS) {
+                        for ((key, rgb) in QUICK_FRAME_COLORS) {
                             val sel = cr == rgb.first && cg == rgb.second && cb == rgb.third
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -266,7 +269,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                                         .border(1.5.dp, if (sel) palette.accent else palette.border, CircleShape)
                                 )
                                 PillChip(
-                                    label = name,
+                                    label = tr(key),
                                     selected = sel,
                                     onClick = {
                                         vm.editRecipe {
@@ -282,7 +285,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                     Spacer(Modifier.height(6.dp))
                     StudioSlider(
-                        label = "Farbe Rot (R)",
+                        label = tr("frame.color_r"),
                         value = cr.toFloat(),
                         valueRange = 0f..255f,
                         defaultValue = 246f,
@@ -295,7 +298,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                         }
                     )
                     StudioSlider(
-                        label = "Farbe Grün (G)",
+                        label = tr("frame.color_g"),
                         value = cg.toFloat(),
                         valueRange = 0f..255f,
                         defaultValue = 243f,
@@ -308,7 +311,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                         }
                     )
                     StudioSlider(
-                        label = "Farbe Blau (B)",
+                        label = tr("frame.color_b"),
                         value = cb.toFloat(),
                         valueRange = 0f..255f,
                         defaultValue = 236f,
@@ -323,20 +326,20 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                 }
 
                 Spacer(Modifier.height(8.dp))
-                Text("Papier-Oberfläche", color = palette.textMuted, fontSize = 11.5.sp)
+                Text(tr("frame.surface_label"), color = palette.textMuted, fontSize = 11.5.sp)
                 Spacer(Modifier.height(4.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    for ((id, label) in listOf(
-                        "baryta_fiber" to "Baryt-Faser",
-                        "rc_pearl" to "PE-Perle",
-                        "instant_gloss" to "Sofortbild-Glanz",
-                        "matte_cotton" to "Baumwoll-Matt"
+                    for ((id, key) in listOf(
+                        "baryta_fiber" to "frame.finish_baryta",
+                        "rc_pearl" to "frame.finish_rc_pearl",
+                        "instant_gloss" to "frame.finish_instant_gloss",
+                        "matte_cotton" to "frame.finish_matte_cotton"
                     )) {
                         PillChip(
-                            label = label,
+                            label = tr(key),
                             selected = finish == id,
                             onClick = {
                                 vm.editRecipe {
@@ -349,7 +352,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                 }
                 Spacer(Modifier.height(6.dp))
                 StudioSlider(
-                    label = "Papierstruktur / Faser",
+                    label = tr("frame.texture"),
                     value = ed.getFloat("paper_frame", "paper_texture", default = 0.35f),
                     valueRange = 0f..1f,
                     defaultValue = 0.35f,
@@ -361,7 +364,7 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                     }
                 )
                 StudioSlider(
-                    label = "Vertiefte Bildfenster-Kante",
+                    label = tr("frame.inner_bevel"),
                     value = ed.getFloat("paper_frame", "inner_bevel", default = 0.35f),
                     valueRange = 0f..1f,
                     defaultValue = 0.35f,
