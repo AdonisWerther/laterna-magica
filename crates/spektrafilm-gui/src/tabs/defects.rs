@@ -1,5 +1,7 @@
 use egui::{RichText, Ui};
-use spektrafilm_studio::{DefectPolarity, LightLeakEdge, light_leak_presets, scratch_presets};
+use spektrafilm_studio::{
+    DefectPolarity, LightLeakEdge, fresh_random_seed, light_leak_presets, scratch_presets,
+};
 
 use crate::components::{pill_button, section_card, studio_slider_f32};
 use crate::state::StudioAppState;
@@ -51,19 +53,28 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
 
             ui.add_space(6.0);
             let ll = &mut state.recipe.analog_defects.light_leaks;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.checkbox(&mut ll.active, "Light Leaks aktiv").changed() {
                     if ll.active && ll.preset_id == "off" {
                         ll.preset_id = "custom".to_string();
                     }
                     changed = true;
                 }
-                if ll.active && pill_button(ui, &theme, "Neu würfeln", false)
-                    .on_hover_text("Erzeugt eine neue zufällige Wolken- & Neigungs-Variation")
-                    .clicked()
-                {
-                    ll.seed = ll.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    changed = true;
+                if ll.active {
+                    if pill_button(ui, &theme, "Neu würfeln", false)
+                        .on_hover_text("Erzeugt eine neue zufällige Wolken- & Neigungs-Variation")
+                        .clicked()
+                    {
+                        ll.seed = fresh_random_seed();
+                        changed = true;
+                    }
+                    if ui
+                        .checkbox(&mut ll.auto_randomize_seed, "Zufällig je Bild")
+                        .on_hover_text("Würfelt für jedes neue Foto und jeden Batch-Export automatisch einen neuen Seed")
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 }
             });
 
@@ -195,19 +206,28 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
 
             ui.add_space(6.0);
             let sc = &mut state.recipe.analog_defects.scratches;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.checkbox(&mut sc.active, "Kratzer & Staub aktiv").changed() {
                     if sc.active && sc.preset_id == "off" {
                         sc.preset_id = "custom".to_string();
                     }
                     changed = true;
                 }
-                if sc.active && pill_button(ui, &theme, "Neu würfeln", false)
-                    .on_hover_text("Erzeugt eine neue zufällige Verteilung von Kratzern, Staub und Fusseln")
-                    .clicked()
-                {
-                    sc.seed = sc.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                    changed = true;
+                if sc.active {
+                    if pill_button(ui, &theme, "Neu würfeln", false)
+                        .on_hover_text("Erzeugt eine neue zufällige Verteilung von Kratzern, Staub und Fusseln")
+                        .clicked()
+                    {
+                        sc.seed = fresh_random_seed();
+                        changed = true;
+                    }
+                    if ui
+                        .checkbox(&mut sc.auto_randomize_seed, "Zufällig je Bild")
+                        .on_hover_text("Jedes neu geladene Foto / Preset / Batch-Bild bekommt individuelle Kratzer & Staub")
+                        .changed()
+                    {
+                        changed = true;
+                    }
                 }
             });
 

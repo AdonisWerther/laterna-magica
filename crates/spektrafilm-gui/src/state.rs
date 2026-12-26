@@ -61,6 +61,7 @@ pub enum InspectorTab {
     Optics,
     Grain,
     Darkroom,
+    Frame,
     Scanner,
     Defects,
     Lut,
@@ -73,6 +74,7 @@ impl InspectorTab {
         InspectorTab::Optics,
         InspectorTab::Grain,
         InspectorTab::Darkroom,
+        InspectorTab::Frame,
         InspectorTab::Scanner,
         InspectorTab::Defects,
         InspectorTab::Lut,
@@ -85,6 +87,7 @@ impl InspectorTab {
             Self::Optics => "Optik",
             Self::Grain => "Korn",
             Self::Darkroom => "Labor",
+            Self::Frame => "Rahmen",
             Self::Scanner => "Scan",
             Self::Defects => "Defekte",
             Self::Lut => "LUT",
@@ -159,11 +162,13 @@ impl StudioAppState {
         let luts = store.list_luts().unwrap_or_default();
         let theme = StudioThemeConfig::load_or_default(&store.ui_theme_path());
         let overlay_manifest = read_overlay_manifest(&store.spektrafilm_overlay_dir());
+        let mut initial_recipe = StudioRecipe::neutral_original();
+        initial_recipe.randomize_defect_seeds();
         Self {
             store,
             theme,
             theme_dirty: false,
-            recipe: StudioRecipe::neutral_original(),
+            recipe: initial_recipe.clone(),
             active_tab: InspectorTab::Film,
             film_category_filter: "Alle".to_string(),
             show_approximate_films: true,
@@ -209,7 +214,7 @@ impl StudioAppState {
             error_message: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            undo_baseline: StudioRecipe::neutral_original(),
+            undo_baseline: initial_recipe,
             pending_undo_commit: false,
         }
     }
@@ -270,6 +275,7 @@ impl StudioAppState {
         let mut neutral = StudioRecipe::neutral_original();
         neutral.export = keep_export;
         neutral.input_color_space_override = keep_input_override;
+        neutral.randomize_defect_seeds();
         self.recipe = neutral.clone();
         self.undo_baseline = neutral;
         self.undo_stack.clear();
@@ -424,7 +430,8 @@ impl StudioAppState {
     }
 
     pub fn load_preset_by_id(&mut self, id: &str) -> Result<()> {
-        let rec = self.store.load_preset(id)?;
+        let mut rec = self.store.load_preset(id)?;
+        rec.randomize_defect_seeds();
         self.recipe = rec;
         self.selected_preset_id = Some(id.to_string());
         self.mark_dirty();

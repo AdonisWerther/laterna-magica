@@ -1,10 +1,11 @@
-use egui::{Color32, ColorImage, CornerRadius, Painter, Pos2, Rect, Stroke, Vec2};
+use egui::{Color32, ColorImage, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
 use crate::theme::StudioThemeConfig;
 
 pub const HIST_BINS: usize = 64;
 
-/// 64-bin normalized RGB + Luminance histogram computed from the preview image.
+/// 64-bin smoothed RGB + Luminance histogram rendered as sleek glowing thin curves
+/// inside a recessed obsidian instrument well.
 #[derive(Debug, Clone)]
 pub struct PreviewHistogram {
     pub r: [f32; HIST_BINS],
@@ -33,88 +34,97 @@ impl PreviewHistogram {
             luma[li] += 1;
         }
 
-        // Normalize ignoring extreme 0/63 clip spikes so midtones stay readable
         let max_val = (1..HIST_BINS - 1)
             .map(|i| r[i].max(g[i]).max(b[i]).max(luma[i]))
             .max()
             .unwrap_or(1)
             .max(1) as f32;
 
-        let norm = |arr: &[u32; HIST_BINS]| -> [f32; HIST_BINS] {
-            let mut out = [0.0f32; HIST_BINS];
+        // 3-tap light smoothing gives organic continuous curves (Screenshot 2 curve elegance)
+        let norm_smooth = |arr: &[u32; HIST_BINS]| -> [f32; HIST_BINS] {
+            let mut raw = [0.0f32; HIST_BINS];
             for i in 0..HIST_BINS {
-                out[i] = (arr[i] as f32 / max_val).min(1.0);
+                raw[i] = (arr[i] as f32 / max_val).min(1.0);
+            }
+            let mut out = raw;
+            for i in 1..HIST_BINS - 1 {
+                out[i] = 0.22 * raw[i - 1] + 0.56 * raw[i] + 0.22 * raw[i + 1];
             }
             out
         };
 
         Self {
-            r: norm(&r),
-            g: norm(&g),
-            b: norm(&b),
-            luma: norm(&luma),
+            r: norm_smooth(&r),
+            g: norm_smooth(&g),
+            b: norm_smooth(&b),
+            luma: norm_smooth(&luma),
         }
     }
 
     pub fn paint(&self, painter: &Painter, rect: Rect, theme: &StudioThemeConfig) {
+        let cr = CornerRadius::same(theme.corner_radius.saturating_add(1));
+        if theme.tactile_shadows {
+            painter.rect_filled(
+                rect.translate(Vec2::new(2.0, 4.0)),
+                cr,
+                Color32::from_black_alpha(120),
+            );
+        }
         painter.rect_filled(
             rect,
-            CornerRadius::same(theme.corner_radius),
-            Color32::from_rgba_unmultiplied(16, 16, 20, 210),
+            cr,
+            Color32::from_rgba_unmultiplied(18, 20, 23, 228),
         );
         painter.rect_stroke(
             rect,
-            CornerRadius::same(theme.corner_radius),
+            cr,
             Stroke::new(1.0_f32, theme.c_border()),
             egui::StrokeKind::Inside,
         );
 
-        let inner = rect.shrink2(Vec2::new(6.0, 6.0));
-        let bin_w = inner.width() / HIST_BINS as f32;
+        let inner = rect.shrink2(Vec2::new(8.0, 8.0));
+        let step_x = inner.width() / (HIST_BINS - 1) as f32;
 
-        // Subtle vertical quarter grid lines
+        // Subtle vertical quarter ticks
         for q in 1..4 {
             let x = inner.left() + inner.width() * (q as f32 * 0.25);
             painter.line_segment(
                 [Pos2::new(x, inner.top()), Pos2::new(x, inner.bottom())],
-                Stroke::new(0.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+                Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 14)),
             );
         }
 
-        let draw_curve = |bins: &[f32; HIST_BINS], fill: Color32, line: Color32| {
+        let draw_glow_curve = |bins: &[f32; HIST_BINS], glow: Color32, line: Color32| {
             let mut pts = Vec::with_capacity(HIST_BINS);
             for (i, &v) in bins.iter().enumerate() {
-                let x = inner.left() + (i as f32 + 0.5) * bin_w;
+                let x = inner.left() + i as f32 * step_x;
                 let y = inner.bottom() - v * inner.height();
                 pts.push(Pos2::new(x, y));
-                let bar = Rect::from_min_max(
-                    Pos2::new(inner.left() + i as f32 * bin_w, y),
-                    Pos2::new(inner.left() + (i as f32 + 1.0) * bin_w, inner.bottom()),
-                );
-                painter.rect_filled(bar, 0.0, fill);
             }
-            painter.add(egui::Shape::line(pts, Stroke::new(1.1_f32, line)));
+            // Soft outer glow stroke + crisp luminous thin core line
+            painter.add(Shape::line(pts.clone(), Stroke::new(3.2_f32, glow)));
+            painter.add(Shape::line(pts, Stroke::new(1.3_f32, line)));
         };
 
-        draw_curve(
+        draw_glow_curve(
             &self.r,
-            Color32::from_rgba_unmultiplied(235, 86, 86, 38),
-            Color32::from_rgba_unmultiplied(240, 102, 102, 175),
+            Color32::from_rgba_unmultiplied(240, 96, 96, 44),
+            Color32::from_rgba_unmultiplied(245, 114, 114, 210),
         );
-        draw_curve(
+        draw_glow_curve(
             &self.g,
-            Color32::from_rgba_unmultiplied(88, 210, 128, 36),
-            Color32::from_rgba_unmultiplied(100, 220, 140, 170),
+            Color32::from_rgba_unmultiplied(92, 212, 134, 40),
+            Color32::from_rgba_unmultiplied(106, 224, 148, 205),
         );
-        draw_curve(
+        draw_glow_curve(
             &self.b,
-            Color32::from_rgba_unmultiplied(86, 152, 240, 42),
-            Color32::from_rgba_unmultiplied(104, 170, 248, 180),
+            Color32::from_rgba_unmultiplied(94, 160, 245, 46),
+            Color32::from_rgba_unmultiplied(114, 178, 252, 215),
         );
-        draw_curve(
+        draw_glow_curve(
             &self.luma,
-            Color32::from_rgba_unmultiplied(240, 236, 226, 22),
-            Color32::from_rgba_unmultiplied(240, 236, 226, 150),
+            Color32::from_rgba_unmultiplied(238, 234, 224, 26),
+            Color32::from_rgba_unmultiplied(238, 234, 224, 165),
         );
     }
 }

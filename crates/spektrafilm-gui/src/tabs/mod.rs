@@ -1,6 +1,7 @@
 pub mod darkroom;
 pub mod defects;
 pub mod film;
+pub mod frame;
 pub mod grain;
 pub mod lut;
 pub mod optics;
@@ -10,11 +11,11 @@ pub mod setup;
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use spektrafilm_studio::WorkflowMode;
 
-use crate::components::pill_button;
+use crate::components::{engraved_divider, pill_button};
 use crate::panels::PanelAction;
 use crate::state::{InspectorTab, StudioAppState};
 
-/// Render the sleek studio right inspector: workflow mode bar + 7 modular category tabs.
+/// Render the unified Laterna Magica right inspector: workflow mode bar + 9 modular tabs.
 pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
     let mut action = PanelAction::None;
     let theme = state.theme.clone();
@@ -23,8 +24,8 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
     Frame::new()
         .fill(theme.c_card())
         .stroke(Stroke::new(1.0_f32, theme.c_border()))
-        .corner_radius(CornerRadius::same(theme.corner_radius))
-        .inner_margin(Margin::symmetric(6, 5))
+        .corner_radius(CornerRadius::same(theme.corner_radius.saturating_add(1)))
+        .inner_margin(Margin::symmetric(7, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -56,11 +57,11 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
             });
         });
 
-    ui.add_space(6.0);
+    ui.add_space(7.0);
 
-    // 7 compact studio category tabs
+    // 9 tactile studio category tabs
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
         for &tab in InspectorTab::ALL {
             let disabled = state.recipe.mode == WorkflowMode::LutPlusAnalogOptics
                 && matches!(tab, InspectorTab::Film | InspectorTab::Darkroom);
@@ -73,9 +74,9 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
         }
     });
 
+    ui.add_space(5.0);
+    engraved_divider(ui);
     ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(4.0);
 
     // Scrollable active tab body
     egui::ScrollArea::vertical()
@@ -86,6 +87,7 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
                 InspectorTab::Optics => action = optics::show(ui, state),
                 InspectorTab::Grain => grain::show(ui, state),
                 InspectorTab::Darkroom => darkroom::show(ui, state),
+                InspectorTab::Frame => frame::show(ui, state),
                 InspectorTab::Scanner => scanner::show(ui, state),
                 InspectorTab::Defects => defects::show(ui, state),
                 InspectorTab::Lut => action = lut::show(ui, state),

@@ -1,6 +1,7 @@
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 use spektrafilm_studio::{DepthMapBuf, DepthSource};
 
+use crate::components::ASCII_LOGO_HERO;
 use crate::histogram::PreviewHistogram;
 use crate::state::{CompareMode, StudioAppState};
 
@@ -109,17 +110,27 @@ pub fn show_canvas(
         state.pan[1] += delta.y;
     }
 
-    // Subtle darkroom photo frame shadow & border
+    // Toggleable tactile print-card shadow & hairline frame around photograph
     let frame_rect = img_rect.expand(1.5);
-    painter.rect_filled(
-        frame_rect.translate(Vec2::new(0.0, 5.0)),
-        CornerRadius::same(3),
-        Color32::from_black_alpha(120),
-    );
+    if theme.canvas_card_shadow {
+        let is_framed = state.recipe.paper_frame.active;
+        let offset = if is_framed { Vec2::new(6.0, 12.0) } else { Vec2::new(2.0, 6.0) };
+        let alpha = if is_framed { 115 } else { 95 };
+        painter.rect_filled(
+            frame_rect.expand(if is_framed { 5.0 } else { 2.0 }).translate(offset),
+            CornerRadius::same(if is_framed { 6 } else { 4 }),
+            Color32::from_black_alpha(alpha / 2),
+        );
+        painter.rect_filled(
+            frame_rect.translate(offset * 0.55),
+            CornerRadius::same(3),
+            Color32::from_black_alpha(alpha),
+        );
+    }
     painter.rect_stroke(
         frame_rect,
         CornerRadius::same(2),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
         egui::StrokeKind::Outside,
     );
 
@@ -129,17 +140,20 @@ pub fn show_canvas(
 
     if hold_before {
         if let Some(orig) = original_tex {
-            painter.image(orig.id(), img_rect, full_uv, Color32::WHITE);
+            let orig_sz = orig.size_vec2();
+            let s = (img_rect.width() / orig_sz.x.max(1.0)).min(img_rect.height() / orig_sz.y.max(1.0));
+            let fit_orig = Rect::from_center_size(img_rect.center(), orig_sz * s);
+            painter.image(orig.id(), fit_orig, full_uv, Color32::WHITE);
             draw_hud_pill(
                 &painter,
-                img_rect.left_top() + Vec2::new(12.0, 12.0),
+                fit_orig.left_top() + Vec2::new(12.0, 12.0),
                 "ORIGINAL (Leertaste)",
                 accent,
             );
         } else {
             painter.image(proc_tex.id(), img_rect, full_uv, Color32::WHITE);
         }
-    } else if state.compare_mode == CompareMode::Split {
+    } else if state.compare_mode == CompareMode::Split && !state.recipe.paper_frame.active {
         if let Some(orig) = original_tex {
             let ratio = state.split_ratio.clamp(0.02, 0.98);
             let sx = img_rect.left() + img_rect.width() * ratio;
@@ -268,59 +282,72 @@ pub fn show_canvas(
 fn draw_empty_welcome(painter: &egui::Painter, rect: Rect, state: &StudioAppState) {
     let theme = &state.theme;
     let center = rect.center();
-    let card = Rect::from_center_size(center, Vec2::new(500.0, 230.0));
+    let card = Rect::from_center_size(center, Vec2::new(560.0, 310.0));
+    let r = CornerRadius::same(16);
 
-    painter.rect_filled(card, CornerRadius::same(12), theme.c_card());
+    if theme.tactile_shadows {
+        painter.rect_filled(
+            card.translate(Vec2::new(6.0, 10.0)),
+            r,
+            Color32::from_black_alpha(125),
+        );
+        painter.rect_filled(
+            card.translate(Vec2::new(-1.5, -1.5)),
+            r,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 12),
+        );
+    }
+    painter.rect_filled(card, r, theme.c_card());
     painter.rect_stroke(
         card,
-        CornerRadius::same(12),
-        Stroke::new(1.2_f32, theme.c_border()),
+        r,
+        Stroke::new(1.1_f32, theme.c_border()),
         egui::StrokeKind::Inside,
     );
 
-    // Subtle film-strip sprocket decoration along top & bottom of welcome card
-    let sprocket_color = Color32::from_rgba_unmultiplied(theme.accent[0], theme.accent[1], theme.accent[2], 70);
-    for i in 0..10 {
-        let sx = card.left() + 26.0 + i as f32 * 48.0;
-        let top_hole = Rect::from_min_size(Pos2::new(sx, card.top() + 10.0), Vec2::new(16.0, 8.0));
-        let bot_hole = Rect::from_min_size(Pos2::new(sx, card.bottom() - 18.0), Vec2::new(16.0, 8.0));
-        painter.rect_filled(top_hole, CornerRadius::same(2), sprocket_color);
-        painter.rect_filled(bot_hole, CornerRadius::same(2), sprocket_color);
-    }
-
+    // Recessed instrument well for the handcrafted ASCII Laterna Magica lantern logo
+    let logo_well = Rect::from_center_size(center - Vec2::new(0.0, 56.0), Vec2::new(430.0, 128.0));
+    painter.rect_filled(logo_well, CornerRadius::same(10), theme.c_recessed());
+    painter.rect_stroke(
+        logo_well,
+        CornerRadius::same(10),
+        Stroke::new(1.0_f32, theme.c_border()),
+        egui::StrokeKind::Inside,
+    );
     painter.text(
-        center - Vec2::new(0.0, 44.0),
+        logo_well.center(),
         Align2::CENTER_CENTER,
-        "SPEKTRAFILM STUDIO",
-        FontId::proportional(24.0),
+        ASCII_LOGO_HERO,
+        FontId::monospace(12.5),
         theme.c_accent(),
     );
+
     painter.text(
-        center - Vec2::new(0.0, 14.0),
+        center + Vec2::new(0.0, 32.0),
         Align2::CENTER_CENTER,
-        "Physikalische Analogfilm-Dunkelkammer & Lumix LUT Studio",
-        FontId::proportional(13.5),
-        theme.c_muted(),
-    );
-    painter.text(
-        center + Vec2::new(0.0, 20.0),
-        Align2::CENTER_CENTER,
-        "Foto (.RW2, .DNG, .JPG, .PNG) oder Lumix LUT (.cube / .vlt) hierher ziehen",
-        FontId::proportional(13.5),
+        "L A T E R N A   M A G I C A",
+        FontId::proportional(20.0),
         theme.c_text(),
     );
     painter.text(
-        center + Vec2::new(0.0, 46.0),
+        center + Vec2::new(0.0, 58.0),
         Align2::CENTER_CENTER,
-        "8mm · Super 8 · 16mm · Super 35 · 35mm · Mittel- & Großformat  •  100% Originalauflösung",
-        FontId::proportional(11.5),
+        "Physikalische Analogfilm-Dunkelkammer · Powered by Spektrafilm",
+        FontId::proportional(12.5),
         theme.c_muted(),
     );
     painter.text(
-        center + Vec2::new(0.0, 70.0),
+        center + Vec2::new(0.0, 90.0),
         Align2::CENTER_CENTER,
-        "Leertaste = Vorher/Nachher  ·  Strg+Z = Zurück  ·  Rechts = 8 Studio-Tabs",
-        FontId::proportional(11.0),
+        "Foto (.RW2, .DNG, .JPG, .PNG) oder Lumix LUT (.cube / .vlt) hierher ziehen",
+        FontId::proportional(13.0),
+        theme.c_text(),
+    );
+    painter.text(
+        center + Vec2::new(0.0, 116.0),
+        Align2::CENTER_CENTER,
+        "90 Film-/Papierprofile  ·  Polaroid & Instax Rahmen  ·  100% Originalauflösung",
+        FontId::proportional(11.2),
         theme.c_muted(),
     );
 }

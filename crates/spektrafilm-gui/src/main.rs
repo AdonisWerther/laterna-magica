@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui::{ColorImage, ComboBox, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions};
 use spektrafilm_gui::canvas;
-use spektrafilm_gui::components::{accent_button, pill_button};
+use spektrafilm_gui::components::{ASCII_LOGO_COMPACT, accent_button, pill_button};
 use spektrafilm_gui::export_dialog::{self, DialogAction};
 use spektrafilm_gui::histogram::PreviewHistogram;
 use spektrafilm_gui::panels::{self, PanelAction};
@@ -726,17 +726,19 @@ impl eframe::App for SpektrafilmStudioApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("SPEKTRAFILM")
+                        RichText::new(ASCII_LOGO_COMPACT)
+                            .monospace()
                             .strong()
-                            .size(14.5)
+                            .size(12.5)
                             .color(theme_cfg.c_accent()),
                     );
                     ui.label(
-                        RichText::new("STUDIO")
-                            .size(13.5)
-                            .color(theme_cfg.c_muted()),
+                        RichText::new("LATERNA MAGICA")
+                            .strong()
+                            .size(13.8)
+                            .color(theme_cfg.c_text()),
                     );
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
 
                     if pill_button(ui, &theme_cfg, "Öffnen…", false).clicked() {
                         if let Some(path) = rfd::FileDialog::new()
@@ -814,6 +816,20 @@ impl eframe::App for SpektrafilmStudioApp {
                     {
                         self.state.show_histogram = !self.state.show_histogram;
                     }
+                    if pill_button(
+                        ui,
+                        &theme_cfg,
+                        "Schatten",
+                        self.state.theme.tactile_shadows,
+                    )
+                    .on_hover_text("Plastische Karten- & Tasten-Schatten (inkl. Vorschau-Schatten) ein-/ausschalten")
+                    .clicked()
+                    {
+                        let next = !self.state.theme.tactile_shadows;
+                        self.state.theme.tactile_shadows = next;
+                        self.state.theme.canvas_card_shadow = next;
+                        self.state.theme_dirty = true;
+                    }
 
                     ui.separator();
 
@@ -833,7 +849,7 @@ impl eframe::App for SpektrafilmStudioApp {
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if pill_button(ui, &theme_cfg, "?", false)
-                            .on_hover_text("Über Spektrafilm Studio & Lizenzen")
+                            .on_hover_text("Über Laterna Magica & Lizenzen")
                             .clicked()
                         {
                             self.state.show_about_dialog = true;
@@ -1303,8 +1319,10 @@ fn run_batch(
             return Ok((done, total, true));
         }
         let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("photo");
+        let file_name = file.file_name().and_then(|s| s.to_str()).unwrap_or(stem);
+        let file_recipe = recipe.with_batch_file_seed(file_name);
         let out_path = out_dir.join(format!("{stem}_analog.{ext}"));
-        engine.render_file_to_file(file, &out_path, recipe, store, None, None, true)?;
+        engine.render_file_to_file(file, &out_path, &file_recipe, store, None, None, true)?;
         done += 1;
     }
     Ok((done, total, false))
@@ -1343,7 +1361,7 @@ fn main() -> eframe::Result<()> {
     let initial_file = std::env::args().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Spektrafilm Studio")
+            .with_title("Laterna Magica")
             .with_inner_size([1380.0, 860.0])
             .with_min_inner_size([960.0, 620.0])
             .with_drag_and_drop(true),
@@ -1351,7 +1369,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Spektrafilm Studio",
+        "Laterna Magica",
         options,
         Box::new(move |cc| Ok(Box::new(SpektrafilmStudioApp::new(cc, initial_file)))),
     )

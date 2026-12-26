@@ -9,6 +9,10 @@ name = "spektrafilm_gui"
 path = "src/lib.rs"
 
 [[bin]]
+name = "LaternaMagica"
+path = "src/main.rs"
+
+[[bin]]
 name = "SpektrafilmStudio"
 path = "src/main.rs"
 

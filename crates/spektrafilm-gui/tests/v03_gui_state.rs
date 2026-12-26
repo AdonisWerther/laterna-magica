@@ -3,8 +3,9 @@ use spektrafilm_studio::{BokehStyle, UserStore, WorkflowMode, bokeh_presets};
 
 #[test]
 fn test_defects_tab_exists_and_stays_enabled_in_mode3() {
-    assert_eq!(InspectorTab::ALL.len(), 8);
+    assert_eq!(InspectorTab::ALL.len(), 9);
     assert_eq!(InspectorTab::Defects.label(), "Defekte");
+    assert_eq!(InspectorTab::Frame.label(), "Rahmen");
 
     let tmp = std::env::temp_dir().join(format!("sf_gui_v03_{}", std::process::id()));
     let store = UserStore::new(&tmp);
@@ -137,6 +138,59 @@ fn test_neutral_original_import_and_stock_selection() {
         spektrafilm_studio::WorkingColorSpace::Srgb
     );
     assert!(!state.can_undo());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_laterna_magica_tactile_theme_shadows_and_per_image_seed_randomization() {
+    use spektrafilm_gui::theme::StudioThemeConfig;
+
+    let tmp = std::env::temp_dir().join(format!("lm_gui_v05_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let store = UserStore::new(&tmp);
+    let mut state = StudioAppState::new(store, vec![], vec![]);
+
+    // Default Laterna Magica tactile theme enables shadows and can toggle & persist them
+    assert!(state.theme.tactile_shadows);
+    assert!(state.theme.canvas_card_shadow);
+    state.theme.tactile_shadows = false;
+    state.theme.canvas_card_shadow = false;
+    let theme_path = tmp.join("ui_theme.json");
+    state.theme.save(&theme_path).unwrap();
+    let reloaded = StudioThemeConfig::load_or_default(&theme_path);
+    assert!(!reloaded.tactile_shadows);
+    assert!(!reloaded.canvas_card_shadow);
+
+    // Every newly imported photo rolls fresh defect seeds
+    let s1 = state.recipe.analog_defects.scratches.seed;
+    state.reset_to_original_for_import();
+    let s2 = state.recipe.analog_defects.scratches.seed;
+    state.reset_to_original_for_import();
+    let s3 = state.recipe.analog_defects.scratches.seed;
+    assert_ne!(s1, s2);
+    assert_ne!(s2, s3);
+
+    // Saving a preset with auto_randomize_seed=true rolls fresh seeds on load; locked preserves seed
+    state.recipe.name = "Scratched Auto".into();
+    state.recipe.analog_defects.scratches.active = true;
+    state.recipe.analog_defects.scratches.auto_randomize_seed = true;
+    state.recipe.analog_defects.scratches.seed = 12345;
+    state.save_current_preset().unwrap();
+    let auto_id = state.selected_preset_id.clone().unwrap();
+    state.load_preset_by_id(&auto_id).unwrap();
+    let loaded_a = state.recipe.analog_defects.scratches.seed;
+    state.load_preset_by_id(&auto_id).unwrap();
+    let loaded_b = state.recipe.analog_defects.scratches.seed;
+    assert_ne!(loaded_a, loaded_b);
+
+    state.recipe.name = "Scratched Locked".into();
+    state.recipe.analog_defects.scratches.auto_randomize_seed = false;
+    state.recipe.analog_defects.scratches.seed = 54321;
+    state.save_current_preset().unwrap();
+    let lock_id = state.selected_preset_id.clone().unwrap();
+    state.load_preset_by_id(&lock_id).unwrap();
+    assert_eq!(state.recipe.analog_defects.scratches.seed, 54321);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -29,6 +29,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         state.recipe = look.recipe.clone();
                         state.recipe.export.output_color_space = keep_cs;
                         state.recipe.export.format = keep_fmt;
+                        state.recipe.randomize_defect_seeds();
                         state.mark_dirty();
                         state.status_message = format!("Starter-Look geladen: {}", look.label);
                     }
@@ -222,18 +223,48 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             }
 
             ui.add_space(6.0);
-            ui.label(RichText::new("Design-Theme:").small().color(theme.c_muted()));
+            ui.label(RichText::new("Laterna Magica Design-Theme:").small().color(theme.c_muted()));
             ui.horizontal_wrapped(|ui| {
-                if pill_button(ui, &theme, "Dunkelkammer", state.theme.preset_name == "Dunkelkammer Warm").clicked() {
-                    state.theme = StudioThemeConfig::darkroom_warm();
+                if pill_button(ui, &theme, "Laterna Tactile", state.theme.preset_name == "Laterna Tactile").clicked() {
+                    let keep_sh = state.theme.tactile_shadows;
+                    let keep_cs = state.theme.canvas_card_shadow;
+                    state.theme = StudioThemeConfig::laterna_tactile();
+                    state.theme.tactile_shadows = keep_sh;
+                    state.theme.canvas_card_shadow = keep_cs;
+                    state.theme_dirty = true;
+                }
+                if pill_button(ui, &theme, "Studio Mint", state.theme.preset_name == "Studio Mint").clicked() {
+                    let keep_sh = state.theme.tactile_shadows;
+                    let keep_cs = state.theme.canvas_card_shadow;
+                    state.theme = StudioThemeConfig::studio_mint();
+                    state.theme.tactile_shadows = keep_sh;
+                    state.theme.canvas_card_shadow = keep_cs;
                     state.theme_dirty = true;
                 }
                 if pill_button(ui, &theme, "Leica Graphit", state.theme.preset_name == "Leica Graphit").clicked() {
+                    let keep_sh = state.theme.tactile_shadows;
+                    let keep_cs = state.theme.canvas_card_shadow;
                     state.theme = StudioThemeConfig::leica_graphite();
+                    state.theme.tactile_shadows = keep_sh;
+                    state.theme.canvas_card_shadow = keep_cs;
                     state.theme_dirty = true;
                 }
-                if pill_button(ui, &theme, "Kino Midnight", state.theme.preset_name == "Kino Midnight").clicked() {
-                    state.theme = StudioThemeConfig::kino_midnight();
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if pill_button(ui, &theme, "Plastische Schatten", state.theme.tactile_shadows)
+                    .on_hover_text("Taktile 3D-Schatten und Lichtkanten auf Karten, Tasten und Reglern ein-/ausschalten")
+                    .clicked()
+                {
+                    state.theme.tactile_shadows = !state.theme.tactile_shadows;
+                    state.theme_dirty = true;
+                }
+                if pill_button(ui, &theme, "Bild-Kartenschatten", state.theme.canvas_card_shadow)
+                    .on_hover_text("Weichen Karten-Schatten um das Foto / Polaroid in der Vorschau ein-/ausschalten")
+                    .clicked()
+                {
+                    state.theme.canvas_card_shadow = !state.theme.canvas_card_shadow;
                     state.theme_dirty = true;
                 }
             });
@@ -248,14 +279,14 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             });
 
             let mut radius = state.theme.corner_radius as f32;
-            if studio_slider_f32(ui, &theme, "Ecken-Radius", &mut radius, 2.0..=14.0, 7.0, 0, " px", "") {
+            if studio_slider_f32(ui, &theme, "Ecken-Radius", &mut radius, 2.0..=14.0, 9.0, 0, " px", "") {
                 state.theme.corner_radius = radius.round() as u8;
                 state.theme_dirty = true;
             }
             if studio_slider_f32(ui, &theme, "Schriftgröße", &mut state.theme.font_scale, 0.85..=1.30, 1.0, 2, "×", "") {
                 state.theme_dirty = true;
             }
-            if studio_slider_f32(ui, &theme, "Panel-Breite", &mut state.theme.sidebar_width, 320.0..=460.0, 368.0, 0, " px", "") {
+            if studio_slider_f32(ui, &theme, "Panel-Breite", &mut state.theme.sidebar_width, 320.0..=460.0, 376.0, 0, " px", "") {
                 state.theme_dirty = true;
             }
 

@@ -2,6 +2,7 @@ use egui::{ComboBox, RichText, Slider};
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{ExportBackend, ExportFormat, WorkingColorSpace};
 
+use crate::components::ASCII_LOGO_HERO;
 use crate::state::StudioAppState;
 use crate::theme::{ACCENT_AMBER, TEXT_MUTED};
 
@@ -192,18 +193,38 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
 
     if state.show_about_dialog {
         let mut open = true;
-        egui::Window::new("Über Spektrafilm Studio")
+        egui::Window::new("Über Laterna Magica")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(RichText::new("Spektrafilm Studio").strong().size(18.0).color(ACCENT_AMBER));
-                ui.label("Physikalische Analogfilm-Simulation & Lumix-LUT-Studio (100% Originalauflösung)");
+                ui.label(
+                    RichText::new(ASCII_LOGO_HERO)
+                        .monospace()
+                        .size(11.5)
+                        .color(state.theme.c_accent()),
+                );
                 ui.add_space(6.0);
-                ui.label("Film modeling powered by spektrafilm (Andrea Volpato) & spektrafilm-rs.");
-                ui.label(RichText::new("Software: GNU GPL v3.0  •  Film-/Papierprofile & Spektral-LUTs: CC BY-SA 4.0").small().color(TEXT_MUTED));
-                ui.label(RichText::new("Tipp: Leertaste gedrückt halten = Originalbild vergleichen | Doppelklick = Zoom zurücksetzen").small().color(TEXT_MUTED));
+                ui.label(
+                    RichText::new("Laterna Magica")
+                        .strong()
+                        .size(18.0)
+                        .color(state.theme.c_text()),
+                );
+                ui.label("Physikalische Analogfilm-Dunkelkammer, Fotopapier-Rahmen & Lumix-LUT-Studio (100% Originalauflösung)");
+                ui.add_space(6.0);
+                ui.label("Film modeling powered by spektrafilm (Andrea Volpato), spektrafilm-rs & Negs (Noah Haasis).");
+                ui.label(
+                    RichText::new("Software: GNU GPL v3.0  •  Film-/Papierprofile & Spektral-LUTs: CC BY-SA 4.0")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
+                ui.label(
+                    RichText::new("Tipp: Leertaste = Original vergleichen | Strg+Z = Zurück | Doppelklick = Zoom zurücksetzen")
+                        .small()
+                        .color(TEXT_MUTED),
+                );
             });
         if !open {
             state.show_about_dialog = false;
