@@ -3972,7 +3972,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-cli"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3995,7 +3995,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-core"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "blas-src",
  "cblas",
@@ -4013,7 +4013,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-ffi"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "image 0.25.10",
@@ -4028,7 +4028,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-gpu"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "accelerate-src",
  "blas-src",
@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-gui"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "core-graphics 0.24.0",
@@ -4071,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-lut"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "rayon",
@@ -4081,7 +4081,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-math"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "byteorder",
  "half",
@@ -4096,7 +4096,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-model"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "rand",
  "rand_distr",
@@ -4110,7 +4110,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-studio"
-version = "0.1.2"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "image 0.25.10",

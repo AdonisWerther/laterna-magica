@@ -1,153 +1,94 @@
-# spektrafilm-rs
+<p align="center">
+  <img src="assets/icon/laterna_magica_256.png" width="128" height="128" alt="Laterna Magica Icon" />
+</p>
 
-![banner](docs/card.jpg)
+<h1 align="center">Laterna Magica</h1>
 
-A Rust port of [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm) — a spectral simulator for analogue colour film and the print-and-scan chain.
+<p align="center">
+  <strong>Spectral Analog Film Darkroom, Vintage Optics &amp; Lumix LUT Studio for Windows and Android</strong>
+</p>
 
-The same spectral integration the original Python project does (RGB → film dye density → enlarger illuminant → print paper → scanner RGB), reimplemented in Rust with a GPU preview and a parity-faithful CPU export. The point of the port is **bit-identical output to the Python reference** at f64 precision while running in a fraction of the wall time.
+<p align="center">
+  <em>100% Original Resolution &middot; 90 Spectral Film &amp; Paper Profiles &middot; Adobe RGB (1998) &amp; sRGB + ICC &middot; 5 Languages (DE / EN / FR / ES / IT)</em>
+</p>
 
 ---
 
-## What it does
+## Overview
 
-- **Spectral pipeline.** Hanatos2025 RGB→raw spectral upsampling, full 81-wavelength film/print/scanner spectral integration, density-curve interpolation, halation, DIR couplers, grain (bit-exact numpy `MT19937` port), glare, output CCTF encoding.
-- **Live interactive preview** on the GPU (wgpu / Metal on macOS) — slider drags update at 60 fps on a 6 MP working image.
-- **Reference-quality export** on the CPU at f64 — verified bit-identical to the Python reference for the bare chain (max diff 1/255 from 8-bit quantisation, mean 0.00004).
-- **Decoupled preview + export.** GUI uses f32 GPU for iteration, then shells out to the f64 CPU binary for the final write. The export runs in a worker thread with a cancel button and proper child-process lifecycle.
-- **Profiles bundled.** 30+ film and paper profiles in `data/profiles/` — Kodak Gold/Portra/Ektar, Fuji Velvia/Provia, Kodak Endura papers, Fuji Crystal Archive papers.
+**Laterna Magica** is a standalone, cross-platform analog film emulation and darkroom studio for **Windows (x64)** and **Android (`arm64-v8a`)**, built on the spectral physics of [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm), [turbasvin/spektrafilm-rs](https://github.com/turbasvin/spektrafilm-rs), and community film profiles from [noahhaasis/negs](https://github.com/noahhaasis/negs).
 
-## Build
+It turns camera RAWs (`.RW2`, `.DNG`, `.ARW`, `.CR2`/`.CR3`, `.NEF`, `.ORF`), smartphone JPGs, and digital/AI artwork into physically modeled analog photographs — **without downscaling** and with full `.cube` / `.vlt` LUT compatibility for **Panasonic Lumix S9** and **LUMIX Lab** workflows.
 
-Requires Rust stable (≥ 1.80) and the standard system toolchain.
+---
 
-```bash
-git clone <this-repo> && cd spektrafilm-rs
+## Key Features
 
-# GUI (wgpu/Metal preview, eframe)
-cargo build --release -p spektrafilm-gui
+- **90 Bundled Spectral Film & Paper Profiles** — Kodak Portra / Gold / Ektar / Vision3 / Double-X, Fujifilm Provia / Velvia / Pro 400H / Superia / Eterna, Ilford HP5 / Delta / FP4, CineStill & LomoChrome (`[APPROX]`), plus real Kodak Endura & Fujifilm Crystal Archive papers. Positive slide films automatically scan directly without color inversion.
+- **12 Physical Film Formats (`8mm` to `8×10"`)** — Scales AgX silver-halide grain, dye-cloud softness, emulsion scatter, halation radius, and lens optics authentically from Regular 8 / Super 8 / 16mm / Super 16 / Half-Frame / Super 35 / 35mm up to 6×6, 6×7, 6×9, 4×5", and 8×10".
+- **Vintage Optics & Analog Imperfections** — Physical Swirly & Vintage Bokeh (Helios 44-2, Petzval 85mm, Trioplan 100mm soap-bubble, Anamorphic 2×, Fast 50mm f/1.1) with interactive focus-point picking & external depth-map support, 7-tap spectral Chromatic Aberration + LoCA, 4 real camera diffusion filters, pre-film spectral Light Leaks, and post-film per-photo randomized Scratches, Dust & Hair fibers.
+- **Photo Paper Frames & Instant Film** — Real measured paper-base borders, gallery baryta mounts, and **Polaroid 600 / SX-70** & **Instax Mini / Square / Wide** frames rendered at full native photo resolution.
+- **100% Original Resolution & Color Management** — Linear `ITU-R BT.2020` internal pipeline with tiled zero-seam full-resolution export, **Adobe RGB (1998)** (default) and **sRGB** output with embedded ICC profiles, plus `f64` CPU reference export (`spektrafilm-f64.exe`) on Windows.
+- **Lumix S9 / LUMIX Lab LUT Pipeline** — Import `.cube` and `.vlt` LUTs, combine them with physical film/optics at full resolution, or bake 33³ `.cube` camera LUTs directly for Real-Time LUT on Lumix cameras.
+- **Multilingual UI (5 Languages)** — **Deutsch, English, Français, Español, Italiano** — automatically detects your OS language (with English fallback) and switches live in the `Setup` tab without restarting.
+- **Floating Smoked-Glass Darkroom UI** — Unified translucent smoked-glass interface over a full-bleed canvas on both Windows and Android, with switchable palettes, optional tactile shadows, 60-step Undo/Redo, and live RGB histogram (Windows).
+- **Profile Updater & AI/CLI Automation** — Import newer upstream Spektrafilm profiles/releases with rollback protection, plus headless JSON CLI (`spektrafilm-cli`) and `stdio` MCP server support (see [docs/MCP_AGENT_SETUP.md](docs/MCP_AGENT_SETUP.md)).
 
-# f32 CLI — fast batch processor, defaults to GPU backend
-cargo build --release -p spektrafilm-cli
+---
 
-# f32 CLI with experimental native CUDA backend option
-cargo build --release -p spektrafilm-cli --features spektrafilm-gpu/cuda-backend
+## Downloads & Installation (v1.0.0)
 
-# f64 CLI — reference precision (CPU only; WGSL has no f64)
-cargo build --release --features precision-f64 -p spektrafilm-cli
-cp target/release/spektrafilm target/release/spektrafilm-f64
+Grab the latest release from the [Releases page](https://github.com/AdonisWerther/laterna-magica/releases/latest):
 
-# Helper used by the GUI's Export button — bit-identical RAW decode
-cargo build --release -p spektrafilm-cli --bin decode_raw_gui
+### Windows (x64 Portable)
+1. Download `LaternaMagica-v1.0.0-win64-portable.zip`.
+2. Extract the archive anywhere (no installer required; user presets, LUTs & UI settings stay portable inside `user/`).
+3. Launch `LaternaMagica.exe` (keep `spektrafilm-f64.exe`, `spektrafilm-cli.exe`, `data/`, and the bundled `.dll` files in the same folder).
+
+### Android (`arm64-v8a`, Android 10+)
+1. Download `LaternaMagica-v1.0.0-android-arm64.apk` onto your phone (tested on Samsung Galaxy S24).
+2. Install the APK (enable *"Install unknown apps"* for your browser/file manager if prompted).
+3. Exported full-resolution photos are saved directly to `Pictures/LaternaMagica/` with embedded ICC profiles.
+
+### Verify Checksums
+```powershell
+Get-FileHash LaternaMagica-v1.0.0-win64-portable.zip, LaternaMagica-v1.0.0-android-arm64.apk -Algorithm SHA256
 ```
+Compare against `SHA256SUMS.txt` attached to the release.
 
-The GUI auto-detects the f64 binary via `$SPEKTRAFILM_F64_CLI`, then `spektrafilm-f64` on `PATH`, then next to its own executable, then `target/release/spektrafilm-f64`.
+---
 
-Windows builds use the WGSL/wgpu backend by default. The CPU fallback path avoids requiring a system OpenBLAS install on Windows, while macOS and Unix-like targets still use native BLAS providers.
+## Building From Source
 
-WGSL is the default GPU backend and can be selected explicitly with `SPEKTRAFILM_BACKEND=wgpu`. An experimental native CUDA backend can be built with `--features spektrafilm-gpu/cuda-backend` and selected with `SPEKTRAFILM_BACKEND=cuda`. It uses CUDA 12 driver/NVRTC bindings through dynamic loading, so the NVIDIA driver and NVRTC runtime DLLs must be available. Set `SPEKTRAFILM_CUDA_DEVICE=1` (or another zero-based index) to pick a non-default CUDA device. Both GPU paths have a resident preview implementation: front pass, highlight boost, camera diffusion, camera lens blur, halation, DIR couplers, grain, density curves, enlarger diffusion, print/scan spectral reductions, glare, output gamut compression, scanner lens blur, unsharp, and one readback.
+### Prerequisites
+- **Rust** stable (`>= 1.85`) with targets `x86_64-pc-windows-gnu` (or `msvc`) and `aarch64-linux-android`
+- **Windows:** WinLibs MinGW-w64 (for GNU target + `windres`) or MSVC Build Tools
+- **Android:** Android SDK 35, NDK 27.x, JDK 17, Gradle 8.11.1
 
-## Usage
-
-### GUI
-
-```bash
-./target/release/spektrafilm-gui [optional/path/to/image.orf]
+### Windows Portable Build & Tests
+```powershell
+cargo test --workspace
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\package_windows.ps1 -Version 1.0.0
 ```
+Outputs `dist\LaternaMagica-win64\LaternaMagica.exe` and `dist\LaternaMagica-v1.0.0-win64-portable.zip`.
 
-- **Open…** — load a TIFF, PNG, or camera RAW (DNG/CR2/CR3/NEF/ARW/ORF/RW2/etc., decoded via [`rawler`](https://github.com/dnglab/dnglab)).
-- **Sliders** — exposure, film format, halation, DIR couplers, grain, glare, scanner, enlarger, output. All live-updating against the GPU preview.
-- **Profiles** — film stock and print paper combo boxes; picking a film auto-selects its paired paper (`target_print` in the profile).
-- **Zoom** — scroll wheel or trackpad pinch over the preview (cursor-anchored), click-drag to pan, double-click to reset.
-- **Export…** — re-runs the pipeline at f64 precision on the CPU and writes a PNG/TIFF/JPEG. Status bar shows elapsed time; **Cancel** kills the child cleanly. Closing the GUI mid-export also kills the child (no orphans).
-- **Save…** — write the f32 GPU preview directly (instant, less precise).
-
-### CLI
-
-```bash
-# f32 GPU (fast)
-./target/release/spektrafilm process input.ORF -o out.png \
-    --film kodak_gold_200 --paper kodak_portra_endura --data-dir data
-
-# f32 native CUDA, when built with spektrafilm-gpu/cuda-backend
-SPEKTRAFILM_BACKEND=cuda \
-    ./target/release/spektrafilm process input.ORF -o out.png \
-    --film kodak_gold_200 --paper kodak_portra_endura --data-dir data
-
-# f64 CPU (reference)
-SPEKTRAFILM_BACKEND=cpu \
-    ./target/release/spektrafilm-f64 process input.ORF -o out.png \
-    --film kodak_gold_200 --paper kodak_portra_endura --data-dir data
-
-# Override any params via JSON (matches RuntimeParams struct)
-... --params my_params.json
-
-# List available film + paper profiles
-./target/release/spektrafilm list-profiles --data-dir data
+### Android `arm64-v8a` APK Build
+```powershell
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\build_android.ps1 -Version 1.0.0
 ```
+Outputs `dist\LaternaMagica-v1.0.0-android-arm64.apk` (uses `assembleRelease` automatically when release signing properties or `LATERNA_KEYSTORE_PATH` are configured; pass `-DebugBuild` for local debug builds).
 
-## Parity
+---
 
-Verified against the upstream Python `spektrafilm` v0.3.2 reference on the bare-chain (no stochastic FX):
+## Credits & Licensing
 
-| Stage | Max diff | Mean diff | Identical pixels |
-|---|---|---|---|
-| `log_raw` (post-Hanatos + log10) | **8.9 × 10⁻¹⁵** (one f64 ULP) | 3.4 × 10⁻¹⁶ | — |
-| Film density CMY | **1.1 × 10⁻¹⁵** | 1.7 × 10⁻¹⁶ | — |
-| Print density CMY | **3.1 × 10⁻¹⁵** | 3.0 × 10⁻¹⁶ | — |
-| Final PNG (8-bit) | **1 / 255** | 0.00004 / 255 | **99.9962 %** |
+Laterna Magica stands on the shoulders of generous open-source photography and color-science work:
 
-With grain on, the binomial sampler's rejection step is sensitive to upstream ULP shifts and the rendered grain texture diverges per pixel — this is by design (matches numpy's behaviour) and produces the same average tone with a different grain pattern.
+- **Spectral film & paper physics, profiles & architecture:** [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea Volpato (GNU GPL-3.0 / CC BY-SA 4.0 data — see `data/license/SPEKTRAFILM_LICENSE.txt`).
+- **Rust GPU/CPU reference port:** [turbasvin/spektrafilm-rs](https://github.com/turbasvin/spektrafilm-rs) (GNU GPL-3.0).
+- **Additional spectral film profiles (59 stocks):** [noahhaasis/negs](https://github.com/noahhaasis/negs) / Fotufilm by Noah Haasis (CC BY-SA 4.0 — see `data/license/FOTUFILM_LICENSE.txt` and `data/license/NEGS_PROFILES_CHANGELOG.txt`).
+- **Spectral upsampling LUTs (`hanatos2025_*`):** [Johannes Hanatos](https://github.com/hanatos) ([vkdt](https://github.com/hanatos/vkdt)).
 
-The LUT path (`use_enlarger_lut` + `use_scanner_lut`, the typical export config) uses a bit-exact port of Python's PCHIP 3D interpolation (`crates/spektrafilm-math/src/pchip3d.rs` ↔ `spektrafilm/utils/fast_interp_lut.py`). Parity numbers above hold for both the LUT and non-LUT paths.
-
-## Performance
-
-f64 CPU export on a 16 MP Olympus ORF (kodak_gold_200 → kodak_portra_endura, full FX):
-
-| | Wall time | Notes |
-|---|---|---|
-| Python reference (numpy + numba) | 22 s | LUT enabled, default config |
-| **spektrafilm-rs (f64 CPU)** | **14 s** | **35 % faster than Python** |
-
-What gets it there:
-
-- **PCHIP LUTs** for the spectral integrations (enlarger + scanner) — same approximation Python uses, same accuracy budget.
-- **`vForce vvpow`** for `10^x` on the spectral chain — Accelerate's SIMD pow, bit-identical to libm `pow(10, x)`.
-- **Accelerate BLAS dgemm** for the spectral reductions — a single `cblas_dgemm` per contraction, parallelised internally by Accelerate. (It is not safe to call concurrently from multiple threads, so the matmul is never split across rayon.)
-- **Parallelised hot per-pixel loops** in the printing and scanning post-stages.
-
-GPU preview path uses wgpu compute shaders (`crates/spektrafilm-shaders/wgsl/`). All shaders are f32 (WGSL has no f64); the GPU path drives the live preview while the export reaches for f64 CPU. End-to-end preview render: ~250 ms at 6 MP, ~700 ms at 16 MP on Apple Silicon.
-
-## Layout
-
-```
-crates/
-  spektrafilm-math/    f64 reference math (spectral, interp, PCHIP, RNG, vForce bindings)
-  spektrafilm-model/   stochastic + physical models (grain, halation, DIR couplers, glare)
-  spektrafilm-core/    pipeline orchestration, profiles, stage definitions
-  spektrafilm-gpu/     ComputeBackend trait + CPU (rayon + BLAS) and wgpu backends
-  spektrafilm-shaders/ WGSL / Metal / CUDA compute shaders
-  spektrafilm-cli/     `spektrafilm` (process, list-profiles, gen-lut) + `decode_raw_gui`
-  spektrafilm-gui/     egui/eframe preview (wgpu renderer, Metal-backed on macOS)
-data/
-  profiles/            film + paper JSON profiles (spectral sensitivities, density curves, etc.)
-  luts/                Hanatos2025 spectral basis + standard observer CMFs (.npy)
-  filters/             neutral-print enlarger filter database
-scripts/parity/        Python ↔ Rust comparison harness (spektra_compare.py, etc.)
-tests/                 reference outputs + integration test fixtures
-docs/upstream-sync.md  porting status of upstream 0.3.4 colour features + backlog
-```
-
-## Credits
-
-Original Python implementation by Andrea Volpato — [andreavolpato/spektrafilm](https://github.com/andreavolpato/spektrafilm). All spectral data, film/paper profiles, and pipeline architecture come from there. This port owes its existence to Andrea and its work.
-
-The spectral-upsampling LUT (`hanatos2025_*`) is named after [Johannes Hanatos](https://github.com/hanatos), author of [vkdt](https://github.com/hanatos/vkdt), who provided the upstream Python project with the LUT files and sample code that drive the RGB → spectrum step.
-
-PCHIP 3D LUT, MT19937 binomial sampler, and CIE 1931 observer constants are ported from numpy / scipy / scikit-image / colour-science.
-
-Claude code for being this awesome.
-
-## License
-
-GPL-3.0, matching the upstream Python project. See [LICENSE](LICENSE) for the full text.
+### License
+- **Source Code:** GNU General Public License v3.0 ([LICENSE](LICENSE))
+- **Bundled Film/Paper Profiles & Spectral LUTs:** Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)

@@ -1,4 +1,5 @@
 param(
+    [string]$Version = "1.0.0",
     [string]$OutDir = "dist\LaternaMagica-win64"
 )
 
@@ -14,7 +15,7 @@ if ($mingwBin) {
     $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 }
 
-Write-Host "=== Building release binaries ==="
+Write-Host "=== Building release binaries (v$Version) ==="
 cargo build --release -p spektrafilm-gui --bin LaternaMagica
 if ($LASTEXITCODE -ne 0) { throw "Release build of LaternaMagica failed ($LASTEXITCODE)" }
 
@@ -48,6 +49,19 @@ if ($mingwBin) {
     }
 }
 
+Write-Host "=== Creating release ZIP: dist\LaternaMagica-v$Version-win64-portable.zip ==="
+$stageParent = Join-Path "dist" "_stage_win64"
+$stageFolder = Join-Path $stageParent "LaternaMagica-v$Version-win64"
+if (Test-Path $stageParent) { Remove-Item -Recurse -Force $stageParent }
+New-Item -ItemType Directory -Force -Path $stageParent | Out-Null
+Copy-Item $OutDir $stageFolder -Recurse -Force
+
+$zipPath = Join-Path "dist" "LaternaMagica-v$Version-win64-portable.zip"
+if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+Compress-Archive -Path $stageFolder -DestinationPath $zipPath -CompressionLevel Optimal -Force
+Remove-Item -Recurse -Force $stageParent
+
 Write-Host "=== Bundle contents ==="
 Get-ChildItem $OutDir | Select-Object Name, Length | Format-Table -AutoSize
 Write-Host "DONE: Portable Windows package created at $((Resolve-Path $OutDir).Path)"
+Write-Host "DONE: Release ZIP created at $((Resolve-Path $zipPath).Path)"

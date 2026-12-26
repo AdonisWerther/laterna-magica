@@ -1,8 +1,31 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+fun loadReleaseSigningProps(): Properties? {
+    val envPath = System.getenv("LATERNA_KEYSTORE_PATH")
+    if (!envPath.isNullOrBlank()) {
+        return Properties().apply {
+            setProperty("storeFile", envPath)
+            setProperty("storePassword", System.getenv("LATERNA_KEYSTORE_PASSWORD") ?: "")
+            setProperty("keyAlias", System.getenv("LATERNA_KEY_ALIAS") ?: "laterna-magica")
+            setProperty("keyPassword", System.getenv("LATERNA_KEY_PASSWORD") ?: "")
+        }
+    }
+    val candidates = listOf(
+        rootProject.file("keystore.properties"),
+        File(System.getProperty("user.home"), ".android/laterna-magica-release.properties")
+    )
+    val found = candidates.firstOrNull { it.isFile } ?: return null
+    return Properties().apply { found.inputStream().use { load(it) } }
+}
+
+val releaseSigningProps = loadReleaseSigningProps()
 
 android {
     namespace = "de.spektrafilm.studio"
@@ -10,13 +33,24 @@ android {
 
     defaultConfig {
         applicationId = "de.spektrafilm.studio"
-        minSdk = 29 // Android 10+ (Samsung Galaxy S24 runs Android 14/15; clean MediaStore without legacy storage perms)
+        minSdk = 29 // Android 10+ (clean MediaStore without legacy storage permissions)
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 100
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    signingConfigs {
+        if (releaseSigningProps != null) {
+            create("release") {
+                storeFile = File(releaseSigningProps.getProperty("storeFile"))
+                storePassword = releaseSigningProps.getProperty("storePassword")
+                keyAlias = releaseSigningProps.getProperty("keyAlias")
+                keyPassword = releaseSigningProps.getProperty("keyPassword")
+            }
         }
     }
 
@@ -27,6 +61,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
