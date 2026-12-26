@@ -126,6 +126,17 @@ impl WgpuBackend {
         // megapixel counts (within RAM).
         let adapter_info = adapter.get_info();
         let adapter_limits = adapter.limits();
+        if adapter_limits.max_compute_invocations_per_workgroup < 1024
+            || adapter_limits.max_compute_workgroup_size_x < 1024
+        {
+            tracing::warn!(
+                adapter = %adapter_info.name,
+                max_invocations = adapter_limits.max_compute_invocations_per_workgroup,
+                max_workgroup_x = adapter_limits.max_compute_workgroup_size_x,
+                "GPU adapter does not support 1024-thread compute workgroups; falling back to CPU"
+            );
+            return None;
+        }
         let mut limits = wgpu::Limits::default();
         limits.max_storage_buffer_binding_size = adapter_limits.max_storage_buffer_binding_size;
         limits.max_buffer_size = adapter_limits.max_buffer_size;

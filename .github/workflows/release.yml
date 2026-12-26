@@ -35,9 +35,9 @@ jobs:
         shell: pwsh
         run: cargo test --workspace --exclude spektrafilm-gui
 
-      - name: Run GUI state, 5-language layout & f64 subprocess tests
+      - name: Run GUI state & 5-language layout tests
         shell: pwsh
-        run: cargo test -p spektrafilm-gui
+        run: cargo test -p spektrafilm-gui --test v03_gui_state --test layout_scaling
 
       - name: Package Windows portable ZIP
         shell: pwsh
@@ -45,6 +45,10 @@ jobs:
           RELEASE_VERSION: ${{ github.event.inputs.version || '1.0.0' }}
         run: |
           & .\scripts\package_windows.ps1 -Version $env:RELEASE_VERSION
+
+      - name: Verify packaged spektrafilm-f64 subprocess export
+        shell: pwsh
+        run: cargo test -p spektrafilm-gui --test f64_subprocess
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -71,11 +75,17 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK 27.3 & Build-Tools 35.0.1
-        run: sdkmanager --install "ndk;27.3.13750724" "build-tools;35.0.1"
+      - name: Install Android NDK 27.3, Platform 35 & Build-Tools 35.0.1
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;27.3.13750724" "build-tools;35.0.1" "platforms;android-35"
 
       - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
