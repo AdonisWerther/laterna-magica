@@ -399,6 +399,15 @@ pub struct BokehPreset {
 pub fn bokeh_presets() -> Vec<BokehPreset> {
     vec![
         BokehPreset {
+            id: "off".into(),
+            label: "Aus".into(),
+            description: "Kein zusätzliches Vintage-/Swirly-Bokeh (Originalschärfe des Fotos).".into(),
+            params: VintageBokehParams {
+                active: false,
+                ..VintageBokehParams::default()
+            },
+        },
+        BokehPreset {
             id: "helios_44_2".into(),
             label: "Helios 44-2 (58mm Swirl)".into(),
             description: "Klassischer Biotar/Helios-Katzenaugen-Swirl mit scharfem Kern und deutlicher Rand-Vignettierung.".into(),

@@ -340,13 +340,20 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                 for preset in &b_presets {
-                    let selected = state.recipe.vintage_bokeh.active
-                        && state.recipe.vintage_bokeh.style == preset.params.style;
+                    let selected = if preset.params.active {
+                        state.recipe.vintage_bokeh.active
+                            && state.recipe.vintage_bokeh.style == preset.params.style
+                    } else {
+                        !state.recipe.vintage_bokeh.active
+                    };
                     if pill_button(ui, &theme, &preset.label, selected)
                         .on_hover_text(&preset.description)
                         .clicked()
                     {
                         preset.apply_to_recipe(&mut state.recipe);
+                        if !state.recipe.vintage_bokeh.active {
+                            state.focus_pick_mode = false;
+                        }
                         changed = true;
                     }
                 }
@@ -355,7 +362,12 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             ui.add_space(6.0);
             let bk = &mut state.recipe.vintage_bokeh;
             ui.horizontal(|ui| {
-                changed |= ui.checkbox(&mut bk.active, "Vintage Bokeh aktiv").changed();
+                if ui.checkbox(&mut bk.active, "Vintage Bokeh aktiv").changed() {
+                    if !bk.active {
+                        state.focus_pick_mode = false;
+                    }
+                    changed = true;
+                }
                 if bk.active {
                     if pill_button(
                         ui,
@@ -693,8 +705,14 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                 egui::CollapsingHeader::new("Optisches Zentrum (Vintage Dezentrierung)")
                     .default_open(false)
                     .show(ui, |ui| {
-                        changed |= studio_slider_f32(ui, &theme, "Zentrum X", &mut ca.center_x, 0.3..=0.7, 0.5, 2, "", "");
-                        changed |= studio_slider_f32(ui, &theme, "Zentrum Y", &mut ca.center_y, 0.3..=0.7, 0.5, 2, "", "");
+                        if studio_slider_f32(ui, &theme, "Zentrum X", &mut ca.center_x, 0.3..=0.7, 0.5, 2, "", "") {
+                            ca.preset_id = "custom".to_string();
+                            changed = true;
+                        }
+                        if studio_slider_f32(ui, &theme, "Zentrum Y", &mut ca.center_y, 0.3..=0.7, 0.5, 2, "", "") {
+                            ca.preset_id = "custom".to_string();
+                            changed = true;
+                        }
                     });
             }
         },

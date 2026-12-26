@@ -1,10 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -32,6 +33,7 @@ enum WorkerMsg {
     ImageLoaded {
         path: PathBuf,
         loaded: Box<LoadedImage>,
+        preview_input: Arc<ImageBuf>,
         original_display: ColorImage,
     },
     PreviewDone {
@@ -48,16 +50,29 @@ enum WorkerMsg {
     Error(String),
 }
 
+struct PreviewRequest {
+    generation: u64,
+    input: Arc<ImageBuf>,
+    recipe: StudioRecipe,
+    store: UserStore,
+    depth_map: Option<Arc<DepthMapBuf>>,
+    cancel: Arc<AtomicBool>,
+    ctx: egui::Context,
+}
+
 struct SpektrafilmStudioApp {
     engine: Arc<StudioEngine>,
     state: StudioAppState,
     loaded_image: Option<Arc<LoadedImage>>,
+    preview_input: Option<Arc<ImageBuf>>,
     depth_map: Option<(PathBuf, Arc<DepthMapBuf>)>,
     original_tex: Option<TextureHandle>,
     processed_tex: Option<TextureHandle>,
     histogram: Option<PreviewHistogram>,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
+    preview_slot: Arc<(Mutex<Option<PreviewRequest>>, Condvar)>,
+    active_preview_cancel: Arc<AtomicBool>,
     render_gen: u64,
     last_dirty_at: Option<Instant>,
     busy_export: bool,
@@ -90,17 +105,101 @@ impl SpektrafilmStudioApp {
         theme::apply_studio_theme(&cc.egui_ctx, &state.theme);
 
         let (tx, rx) = mpsc::channel();
+        let preview_slot: Arc<(Mutex<Option<PreviewRequest>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+
+        // Dedicated serialized preview worker thread: immediately cancels stale bokeh/film jobs
+        // when the user switches presets so old renders never pile up or starve fast updates.
+        {
+            let worker_slot = preview_slot.clone();
+            let worker_engine = engine.clone();
+            let worker_tx = tx.clone();
+            std::thread::Builder::new()
+                .name("spektrafilm-preview-worker".to_string())
+                .spawn(move || {
+                    let (lock, cvar) = &*worker_slot;
+                    loop {
+                        let req = {
+                            let mut guard = match lock.lock() {
+                                Ok(g) => g,
+                                Err(p) => p.into_inner(),
+                            };
+                            while guard.is_none() {
+                                guard = match cvar.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(p) => p.into_inner(),
+                                };
+                            }
+                            guard.take().unwrap()
+                        };
+
+                        if req.cancel.load(Ordering::Relaxed) {
+                            continue;
+                        }
+
+                        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                            worker_engine.render_image_cancellable(
+                                &req.input,
+                                &req.recipe,
+                                &req.store,
+                                None,
+                                Some(ExportBackend::GpuF32),
+                                None,
+                                req.depth_map.as_deref(),
+                                Some(&req.cancel),
+                            )
+                        }));
+
+                        match outcome {
+                            Ok(Ok(Some(res))) => {
+                                if !req.cancel.load(Ordering::Relaxed) {
+                                    let display = imagebuf_to_egui_color_image(&res.linear_rec2020);
+                                    let histogram = PreviewHistogram::from_color_image(&display);
+                                    let _ = worker_tx.send(WorkerMsg::PreviewDone {
+                                        generation: req.generation,
+                                        image: display,
+                                        histogram,
+                                        elapsed_ms: res.elapsed_ms,
+                                        backend: res.backend_used,
+                                    });
+                                    req.ctx.request_repaint();
+                                }
+                            }
+                            Ok(Ok(None)) => {
+                                // Cancelled by a newer request; loop immediately to pick it up.
+                            }
+                            Ok(Err(e)) => {
+                                let _ = worker_tx.send(WorkerMsg::Error(format!(
+                                    "Vorschau-Fehler: {e:#}"
+                                )));
+                                req.ctx.request_repaint();
+                            }
+                            Err(_) => {
+                                let _ = worker_tx.send(WorkerMsg::Error(
+                                    "Unerwarteter Fehler im Vorschau-Renderer (Worker bleibt aktiv)."
+                                        .to_string(),
+                                ));
+                                req.ctx.request_repaint();
+                            }
+                        }
+                    }
+                })
+                .expect("failed to spawn preview worker thread");
+        }
 
         let mut app = Self {
             engine,
             state,
             loaded_image: None,
+            preview_input: None,
             depth_map: None,
             original_tex: None,
             processed_tex: None,
             histogram: None,
             tx,
             rx,
+            preview_slot,
+            active_preview_cancel: Arc::new(AtomicBool::new(false)),
             render_gen: 0,
             last_dirty_at: None,
             busy_export: false,
@@ -216,6 +315,7 @@ impl SpektrafilmStudioApp {
                     let _ = tx.send(WorkerMsg::ImageLoaded {
                         path,
                         loaded: Box::new(loaded),
+                        preview_input: Arc::new(preview_orig),
                         original_display: display,
                     });
                 }
@@ -230,46 +330,37 @@ impl SpektrafilmStudioApp {
     }
 
     fn spawn_preview_render(&mut self, ctx: egui::Context) {
-        let Some(loaded) = self.loaded_image.clone() else {
+        let Some(input) = self.preview_input.clone() else {
             return;
         };
+        // Immediately cancel any running stale bokeh/film preview job
+        self.active_preview_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.active_preview_cancel = cancel.clone();
+
         self.render_gen += 1;
         let generation = self.render_gen;
-        let engine = self.engine.clone();
         let recipe = self.state.recipe.clone();
         let store = self.state.store.clone();
         let depth_map = self.depth_map.as_ref().map(|(_, dm)| dm.clone());
-        let tx = self.tx.clone();
         self.state.preview_dirty = false;
         self.state.preview_rendering = true;
 
-        std::thread::spawn(move || {
-            match engine.render_image_with_context(
-                &loaded.linear_rec2020,
-                &recipe,
-                &store,
-                Some(PREVIEW_MAX_DIM),
-                Some(ExportBackend::GpuF32),
-                None,
-                depth_map.as_deref(),
-            ) {
-                Ok(res) => {
-                    let display = imagebuf_to_egui_color_image(&res.linear_rec2020);
-                    let histogram = PreviewHistogram::from_color_image(&display);
-                    let _ = tx.send(WorkerMsg::PreviewDone {
-                        generation,
-                        image: display,
-                        histogram,
-                        elapsed_ms: res.elapsed_ms,
-                        backend: res.backend_used,
-                    });
-                }
-                Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!("Vorschau-Fehler: {e:#}")));
-                }
-            }
-            ctx.request_repaint();
+        let (lock, cvar) = &*self.preview_slot;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *guard = Some(PreviewRequest {
+            generation,
+            input,
+            recipe,
+            store,
+            depth_map,
+            cancel,
+            ctx,
         });
+        cvar.notify_one();
     }
 
     fn spawn_full_export(&mut self, out_path: PathBuf, ctx: egui::Context) {
@@ -502,6 +593,7 @@ impl SpektrafilmStudioApp {
                 WorkerMsg::ImageLoaded {
                     path,
                     loaded,
+                    preview_input,
                     original_display,
                 } => {
                     self.state.current_image_path = Some(path.clone());
@@ -523,6 +615,7 @@ impl SpektrafilmStudioApp {
                         TextureOptions::LINEAR,
                     ));
                     self.loaded_image = Some(Arc::from(loaded));
+                    self.preview_input = Some(preview_input);
                     self.state.status_message = format!(
                         "Geladen: {} ({}×{})",
                         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -606,21 +699,20 @@ impl eframe::App for SpektrafilmStudioApp {
             self.handle_file_path(&p, ctx);
         }
 
-        // Debounce rapid slider drags (~50 ms) before triggering preview render
-        if self.state.preview_dirty && self.loaded_image.is_some() {
-            let now = Instant::now();
-            match self.last_dirty_at {
-                None => {
-                    self.last_dirty_at = Some(now);
-                    ctx.request_repaint_after(Duration::from_millis(55));
-                }
-                Some(t) if now.duration_since(t) >= Duration::from_millis(50) => {
-                    self.last_dirty_at = None;
-                    self.spawn_preview_render(ctx.clone());
-                }
-                _ => {
-                    ctx.request_repaint_after(Duration::from_millis(20));
-                }
+        // Global Undo / Redo keyboard shortcuts (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z)
+        if !ctx.wants_keyboard_input() {
+            let (do_undo, do_redo) = ctx.input(|i| {
+                let cmd = i.modifiers.command || i.modifiers.ctrl;
+                let undo = cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z);
+                let redo = cmd
+                    && (i.key_pressed(egui::Key::Y)
+                        || (i.modifiers.shift && i.key_pressed(egui::Key::Z)));
+                (undo, redo)
+            });
+            if do_undo {
+                self.state.undo();
+            } else if do_redo {
+                self.state.redo();
             }
         }
 
@@ -665,6 +757,39 @@ impl eframe::App for SpektrafilmStudioApp {
                     }
                     if pill_button(ui, &theme_cfg, "Batch…", false).clicked() {
                         self.state.show_batch_dialog = true;
+                    }
+
+                    ui.separator();
+
+                    ui.add_enabled_ui(self.state.can_undo(), |ui| {
+                        let tip = format!(
+                            "Rückgängig (Strg+Z) · {} Schritt(e)",
+                            self.state.undo_count()
+                        );
+                        if pill_button(ui, &theme_cfg, "↶", false)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            self.state.undo();
+                        }
+                    });
+                    ui.add_enabled_ui(self.state.can_redo(), |ui| {
+                        let tip = format!(
+                            "Wiederholen (Strg+Y) · {} Schritt(e)",
+                            self.state.redo_count()
+                        );
+                        if pill_button(ui, &theme_cfg, "↷", false)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            self.state.redo();
+                        }
+                    });
+                    if pill_button(ui, &theme_cfg, "↺", false)
+                        .on_hover_text("Alle Bearbeitungen auf Standard zurücksetzen (mit Strg+Z widerrufbar)")
+                        .clicked()
+                    {
+                        self.state.reset_recipe_keep_export();
                     }
 
                     ui.separator();
@@ -1025,6 +1150,29 @@ impl eframe::App for SpektrafilmStudioApp {
                 {
                     self.state.show_s9_lut_dialog = false;
                     self.spawn_s9_lut_export(out, ctx.clone());
+                }
+            }
+        }
+
+        // Commit coalesced Undo snapshot once pointer is released (1 step per click or slider drag)
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        self.state.commit_undo_if_pending(pointer_down);
+
+        // Trigger debounced preview render AFTER all UI panels & canvas ran so every click
+        // schedules a repaint in the exact same frame (never stalling until the next mouse move!).
+        if self.state.preview_dirty && self.preview_input.is_some() {
+            let now = Instant::now();
+            match self.last_dirty_at {
+                None => {
+                    self.last_dirty_at = Some(now);
+                    ctx.request_repaint_after(Duration::from_millis(55));
+                }
+                Some(t) if now.duration_since(t) >= Duration::from_millis(50) => {
+                    self.last_dirty_at = None;
+                    self.spawn_preview_render(ctx.clone());
+                }
+                _ => {
+                    ctx.request_repaint_after(Duration::from_millis(20));
                 }
             }
         }

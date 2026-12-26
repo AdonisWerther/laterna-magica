@@ -148,6 +148,20 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (state.canUndo) {
+                    PillChip(
+                        label = "↶",
+                        selected = false,
+                        onClick = { vm.undo() }
+                    )
+                }
+                if (state.canRedo) {
+                    PillChip(
+                        label = "↷",
+                        selected = false,
+                        onClick = { vm.redo() }
+                    )
+                }
                 PillChip(
                     label = "Foto",
                     selected = false,

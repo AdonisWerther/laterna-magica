@@ -788,7 +788,8 @@ mod tests {
         depth_img.save(&depth_png).unwrap();
 
         let cat = init_session(&data_dir, &tmp.join("user")).expect("init");
-        assert_eq!(cat["bokeh_presets"].as_array().unwrap().len(), 5);
+        assert_eq!(cat["bokeh_presets"].as_array().unwrap().len(), 6);
+        assert_eq!(cat["bokeh_presets"][0]["id"], "off");
         assert_eq!(cat["ca_presets"].as_array().unwrap().len(), 5);
         assert_eq!(cat["light_leak_presets"].as_array().unwrap().len(), 6);
         assert_eq!(cat["scratch_presets"].as_array().unwrap().len(), 5);

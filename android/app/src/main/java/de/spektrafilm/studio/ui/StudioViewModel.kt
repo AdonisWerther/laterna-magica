@@ -50,6 +50,8 @@ data class StudioUiState(
     val focusPickMode: Boolean = false,
     val showFocusOverlay: Boolean = true,
     val depthMapName: String? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
     val imageName: String? = null,
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
@@ -71,6 +73,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private var previewJob: Job? = null
     private val previewMaxDim = 1280
+    private val undoStack = ArrayDeque<String>()
+    private val redoStack = ArrayDeque<String>()
+    private var lastUndoPushMs = 0L
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -141,6 +146,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyBokehPreset(preset: RawPresetDto) {
+        val pActive = preset.paramsJson.optBoolean("active", true)
         editRecipe { ed ->
             val prevFx = ed.getFloat("vintage_bokeh", "focus_x", default = 0.5f)
             val prevFy = ed.getFloat("vintage_bokeh", "focus_y", default = 0.5f)
@@ -153,6 +159,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             ed.setString(prevSrc, "vintage_bokeh", "depth_source")
             ed.setFloat(prevDepth, "vintage_bokeh", "focus_depth")
             ed.setBool(prevInv, "vintage_bokeh", "invert_depth")
+        }
+        if (!pActive) {
+            _state.update { it.copy(focusPickMode = false) }
         }
     }
 
@@ -214,16 +223,77 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun undo() {
+        val prev = undoStack.removeLastOrNull() ?: return
+        val cur = _state.value.recipeJson
+        if (cur.length >= 2) {
+            redoStack.addLast(cur)
+            if (redoStack.size > 50) redoStack.removeFirst()
+        }
+        _state.update {
+            it.copy(
+                recipeJson = prev,
+                recipeRevision = it.recipeRevision + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                focusPickMode = false,
+                statusMessage = "Schritt rückgängig gemacht"
+            )
+        }
+        schedulePreviewRender(immediate = true)
+    }
+
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return
+        val cur = _state.value.recipeJson
+        if (cur.length >= 2) {
+            undoStack.addLast(cur)
+            if (undoStack.size > 50) undoStack.removeFirst()
+        }
+        _state.update {
+            it.copy(
+                recipeJson = next,
+                recipeRevision = it.recipeRevision + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                focusPickMode = false,
+                statusMessage = "Schritt wiederhergestellt"
+            )
+        }
+        schedulePreviewRender(immediate = true)
+    }
+
+    private fun pushUndoSnapshot(prevJson: String) {
+        if (prevJson.length < 2) return
+        val now = System.currentTimeMillis()
+        // Coalesce rapid slider drags within 450 ms into a single undo step
+        if (undoStack.isNotEmpty() && now - lastUndoPushMs < 450L) {
+            lastUndoPushMs = now
+            return
+        }
+        lastUndoPushMs = now
+        if (undoStack.lastOrNull() != prevJson) {
+            undoStack.addLast(prevJson)
+            if (undoStack.size > 50) undoStack.removeFirst()
+            redoStack.clear()
+        }
+    }
+
     fun editRecipe(mutator: (RecipeEditor) -> Unit) {
         val current = _state.value.recipeJson
         if (current.length < 2) return
         val editor = RecipeEditor(current)
         mutator(editor)
         val updatedJson = editor.toJson()
+        if (updatedJson != current) {
+            pushUndoSnapshot(current)
+        }
         _state.update {
             it.copy(
                 recipeJson = updatedJson,
                 recipeRevision = it.recipeRevision + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
                 errorMessage = null
             )
         }
@@ -282,7 +352,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun applyStarterLook(look: StarterLookDto) {
-        val currentCs = RecipeEditor(_state.value.recipeJson).getString("export", "output_color_space", default = "adobe_rgb")
+        val current = _state.value.recipeJson
+        pushUndoSnapshot(current)
+        val currentCs = RecipeEditor(current).getString("export", "output_color_space", default = "adobe_rgb")
         val next = RecipeEditor(look.recipeJson).apply {
             setString(currentCs, "export", "output_color_space")
         }
@@ -290,11 +362,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 recipeJson = next.toJson(),
                 recipeRevision = it.recipeRevision + 1,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                focusPickMode = false,
                 statusMessage = "Starter-Look geladen: ${look.label}",
                 errorMessage = null
             )
         }
-        schedulePreviewRender()
+        schedulePreviewRender(immediate = true)
     }
 
     fun loadImageUri(uri: Uri) {

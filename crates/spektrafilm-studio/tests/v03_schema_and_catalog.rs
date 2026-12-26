@@ -42,7 +42,9 @@ fn test_v03_catalog_presets_and_starter_looks() {
     let scratches = scratch_presets();
     let looks = starter_looks();
 
-    assert_eq!(bokehs.len(), 5);
+    assert_eq!(bokehs.len(), 6);
+    assert_eq!(bokehs[0].id, "off");
+    assert!(!bokehs[0].params.active);
     assert_eq!(cas.len(), 5);
     assert_eq!(leaks.len(), 6);
     assert_eq!(scratches.len(), 5);
@@ -51,9 +53,39 @@ fn test_v03_catalog_presets_and_starter_looks() {
     for p in &bokehs {
         let mut r = StudioRecipe::default();
         p.apply_to_recipe(&mut r);
-        assert!(r.vintage_bokeh.active, "bokeh preset {} should activate", p.id);
+        assert_eq!(
+            r.vintage_bokeh.active,
+            p.id != "off",
+            "bokeh preset {} active state mismatch",
+            p.id
+        );
         r.validate().expect("valid recipe");
     }
+
+    // Switching Helios -> Trioplan -> Off must overwrite previous preset parameters cleanly
+    let mut rec = StudioRecipe::default();
+    rec.vintage_bokeh.focus_x = 0.33;
+    rec.vintage_bokeh.focus_y = 0.67;
+    let helios = bokehs.iter().find(|p| p.id == "helios_44_2").unwrap();
+    let trio = bokehs.iter().find(|p| p.id == "trioplan_100").unwrap();
+    let off = bokehs.iter().find(|p| p.id == "off").unwrap();
+
+    helios.apply_to_recipe(&mut rec);
+    assert!(rec.vintage_bokeh.active);
+    assert_eq!(rec.vintage_bokeh.style, BokehStyle::HeliosSwirl);
+    assert!((rec.vintage_bokeh.swirl_amount - 0.85).abs() < 1e-4);
+
+    trio.apply_to_recipe(&mut rec);
+    assert!(rec.vintage_bokeh.active);
+    assert_eq!(rec.vintage_bokeh.style, BokehStyle::SoapBubble);
+    assert!((rec.vintage_bokeh.ring_strength - 0.92).abs() < 1e-4);
+    assert!((rec.vintage_bokeh.swirl_amount - 0.35).abs() < 1e-4);
+    assert!((rec.vintage_bokeh.focus_x - 0.33).abs() < 1e-4);
+    assert!((rec.vintage_bokeh.focus_y - 0.67).abs() < 1e-4);
+
+    off.apply_to_recipe(&mut rec);
+    assert!(!rec.vintage_bokeh.active);
+    assert!((rec.vintage_bokeh.focus_x - 0.33).abs() < 1e-4);
     for p in &cas {
         let mut r = StudioRecipe::default();
         p.apply_to_recipe(&mut r);

@@ -224,3 +224,52 @@ fn test_mode3_lut_plus_analog_optics_applies_v03_fx() {
     assert!(diff > 1.0, "Mode 3 should visibly apply v0.3 effects, diff={diff}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_auto_exposure_not_cancelled_when_pre_film_bokeh_enabled() {
+    let engine = StudioEngine::new(repo_data_dir()).expect("engine");
+    let tmp = std::env::temp_dir().join(format!("sf_v03_ae_fix_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let store = UserStore::new(&tmp);
+
+    // Dark uniform scene (linear 0.025 -> ~3 stops below 0.184 mid-grey) where AE lifts exposure strongly
+    let mut img = ImageBuf::new(64, 48);
+    for px in img.pixels_mut() {
+        px[0] = from_f64(0.020);
+        px[1] = from_f64(0.032);
+        px[2] = from_f64(0.022);
+    }
+
+    let mut base_recipe = StudioRecipe::default();
+    base_recipe.film_profile = "kodak_portra_400".into();
+    base_recipe.runtime.camera.auto_exposure = true;
+    base_recipe.runtime.film_render.grain.active = false;
+    base_recipe.runtime.film_render.halation.active = false;
+    base_recipe.runtime.film_render.glare.active = false;
+    base_recipe.runtime.print_render.glare.active = false;
+    base_recipe.runtime.scanner.unsharp_mask = [0.0, 0.0];
+    base_recipe.vintage_bokeh.active = false;
+
+    let mut bokeh_zero_recipe = base_recipe.clone();
+    bokeh_zero_recipe.vintage_bokeh.active = true;
+    bokeh_zero_recipe.vintage_bokeh.blur_strength = 0.0;
+    bokeh_zero_recipe.vintage_bokeh.optical_vignette = 0.0;
+
+    let off = engine
+        .render_image_with_context(&img, &base_recipe, &store, None, Some(ExportBackend::CpuF64), None, None)
+        .expect("off render");
+    let on = engine
+        .render_image_with_context(&img, &bokeh_zero_recipe, &store, None, Some(ExportBackend::CpuF64), None, None)
+        .expect("on render");
+
+    let mean_off = off.linear_rec2020.data.iter().map(|v| to_f64(*v)).sum::<f64>()
+        / off.linear_rec2020.data.len() as f64;
+    let mean_on = on.linear_rec2020.data.iter().map(|v| to_f64(*v)).sum::<f64>()
+        / on.linear_rec2020.data.len() as f64;
+
+    assert!(
+        (mean_off - mean_on).abs() < 5e-3,
+        "enabling pre-film bokeh must not break auto-exposure via enlarger compensation (off={mean_off:.4}, on={mean_on:.4})"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}

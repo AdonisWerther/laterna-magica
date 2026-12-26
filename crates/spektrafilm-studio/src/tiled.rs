@@ -96,8 +96,9 @@ pub fn render_image_tiled_with_depth(
     let mut tile_recipe = recipe.clone();
 
     // Measure auto-exposure ONCE on the pre-conditioned full scene (BEFORE pre-film Light Leaks!)
-    // so full-frame and tiled renders produce identical exposure and zero seams.
-    if tile_recipe.runtime.camera.auto_exposure {
+    // and pass it via `precomputed_ae_ev` so linear pixels are scaled identically to `filming.rs`
+    // WITHOUT touching `exposure_compensation_ev` (which enlarger compensation would otherwise invert).
+    let precomputed_ae_ev = if tile_recipe.runtime.camera.auto_exposure {
         let ae_source = if tile_recipe.preconditioning.softening_sigma > 0.05
             || tile_recipe.preconditioning.highlight_headroom > 0.001
         {
@@ -115,9 +116,11 @@ pub fn render_image_tiled_with_depth(
             &rgb_to_xyz,
             &tile_recipe.runtime.camera.auto_exposure_method,
         );
-        tile_recipe.runtime.camera.exposure_compensation_ev += ae_ev;
         tile_recipe.runtime.camera.auto_exposure = false;
-    }
+        Some(ae_ev)
+    } else {
+        None
+    };
 
     let full_long = w.max(h).max(1) as f32;
     let full_format_mm = tile_recipe.runtime.camera.film_format_mm;
@@ -169,7 +172,7 @@ pub fn render_image_tiled_with_depth(
                 origin_y: src_y0,
             };
 
-            let tile_res = engine.render_image_with_context(
+            let Some(tile_res) = engine.render_image_internal(
                 &tile_in,
                 &tile_recipe,
                 store,
@@ -177,7 +180,11 @@ pub fn render_image_tiled_with_depth(
                 force_backend,
                 Some(coord),
                 depth_map,
-            )?;
+                precomputed_ae_ev,
+                cancel,
+            )? else {
+                bail!("Export vom Benutzer abgebrochen");
+            };
             last_backend = tile_res.backend_used;
 
             // Copy non-overlapping interior into output

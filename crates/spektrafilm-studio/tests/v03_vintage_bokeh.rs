@@ -1,7 +1,9 @@
+use std::sync::atomic::AtomicBool;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f64, to_f64};
 use spektrafilm_studio::vintage_bokeh::{
-    DepthMapBuf, apply_vintage_bokeh, evaluate_coc, max_bokeh_radius_px,
+    DepthMapBuf, apply_vintage_bokeh, apply_vintage_bokeh_cancellable, evaluate_coc,
+    max_bokeh_radius_px,
 };
 use spektrafilm_studio::{BokehStyle, DepthSource, FullFrameCoord, VintageBokehParams};
 
@@ -230,4 +232,17 @@ fn test_auto_ai_fallback_and_degenerate_inputs() {
             assert!(f.is_finite() && f >= 0.0);
         }
     }
+}
+
+#[test]
+fn test_bokeh_cooperative_cancellation_aborts_immediately() {
+    let img = ImageBuf::new(64, 48);
+    let p = VintageBokehParams {
+        active: true,
+        blur_strength: 0.03,
+        ..VintageBokehParams::default()
+    };
+    let cancel = AtomicBool::new(true);
+    let res = apply_vintage_bokeh_cancellable(&img, &p, None, FullFrameCoord::full(64, 48), Some(&cancel));
+    assert!(res.is_none(), "pre-cancelled bokeh render must abort and return None");
 }

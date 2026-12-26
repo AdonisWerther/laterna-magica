@@ -213,10 +213,16 @@ fun OpticsTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 for (preset in state.catalog.bokehPresets) {
+                    val pActive = preset.paramsJson.optBoolean("active", true)
                     val pStyle = preset.paramsJson.optString("style", "")
+                    val isSelected = if (pActive) {
+                        bkActive && curStyle == pStyle
+                    } else {
+                        !bkActive
+                    }
                     PillChip(
                         label = preset.label,
-                        selected = bkActive && curStyle == pStyle,
+                        selected = isSelected,
                         onClick = { vm.applyBokehPreset(preset) }
                     )
                 }

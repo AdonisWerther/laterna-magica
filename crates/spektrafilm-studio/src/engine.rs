@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -289,7 +290,64 @@ impl StudioEngine {
         coord: Option<FullFrameCoord>,
         depth_map: Option<&DepthMapBuf>,
     ) -> Result<RenderResult> {
+        self.render_image_internal(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            coord,
+            depth_map,
+            None,
+            None,
+        )?
+        .ok_or_else(|| anyhow::anyhow!("render unexpectedly cancelled"))
+    }
+
+    /// Cancellable render for interactive GUI previews: returns `Ok(None)` immediately when `cancel`
+    /// is raised by a newer user interaction so stale bokeh renders never pile up.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_image_cancellable(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        coord: Option<FullFrameCoord>,
+        depth_map: Option<&DepthMapBuf>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<RenderResult>> {
+        self.render_image_internal(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            coord,
+            depth_map,
+            None,
+            cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_image_internal(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        coord: Option<FullFrameCoord>,
+        depth_map: Option<&DepthMapBuf>,
+        precomputed_ae_ev: Option<f32>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<RenderResult>> {
         recipe.validate()?;
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
         let start = Instant::now();
         let backend_choice = force_backend.unwrap_or(recipe.export.backend);
         let backend = self.select_backend(backend_choice);
@@ -310,15 +368,20 @@ impl StudioEngine {
         let eff_coord = coord.unwrap_or_else(|| FullFrameCoord::full(working.width, working.height));
 
         // 1. Digital/AI pre-conditioning (softening + highlight headroom)
-        let conditioned = apply_preconditioning(&working, &recipe.preconditioning);
+        let mut conditioned = apply_preconditioning(&working, &recipe.preconditioning);
 
-        // Hoist physical camera auto-exposure BEFORE pre-film Light Leaks / Bokeh / CA so
-        // light leaks authentically overexpose the emulsion and full-frame matches tiled export.
+        // Hoist physical camera auto-exposure BEFORE pre-film Light Leaks / Bokeh / CA by scaling
+        // linear scene pixels directly by 2^ae_ev (matching `filming.rs`) WITHOUT touching
+        // `exposure_compensation_ev`, which `enlarger.print_exposure_compensation` would otherwise
+        // invert and cancel out!
         let mut effective_recipe = recipe.clone();
         let has_pre_film_fx = effective_recipe.vintage_bokeh.active
             || effective_recipe.chromatic_aberration.active
             || effective_recipe.analog_defects.light_leaks.active;
-        if effective_recipe.runtime.camera.auto_exposure && has_pre_film_fx {
+        let hoisted_ae_ev = if let Some(ev) = precomputed_ae_ev {
+            effective_recipe.runtime.camera.auto_exposure = false;
+            Some(ev)
+        } else if effective_recipe.runtime.camera.auto_exposure && has_pre_film_fx {
             let rgb_to_xyz =
                 spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
             let ae_ev = spektrafilm_core::stages::filming::measure_autoexposure_ev(
@@ -326,17 +389,34 @@ impl StudioEngine {
                 &rgb_to_xyz,
                 &effective_recipe.runtime.camera.auto_exposure_method,
             );
-            effective_recipe.runtime.camera.exposure_compensation_ev += ae_ev;
             effective_recipe.runtime.camera.auto_exposure = false;
+            Some(ae_ev)
+        } else {
+            None
+        };
+        if let Some(ae_ev) = hoisted_ae_ev {
+            if ae_ev.is_finite() && ae_ev.abs() > 1e-6 {
+                let scale = 2.0_f64.powf(ae_ev as f64);
+                conditioned.data.par_iter_mut().for_each(|v| {
+                    let s = to_f64(*v);
+                    *v = from_f64(if s.is_finite() { (s * scale).max(0.0) } else { 0.0 });
+                });
+            }
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
         }
 
         // 2. Pre-film Vintage & Swirly Bokeh (linear BT.2020)
-        let after_bokeh = vintage_bokeh::apply_vintage_bokeh(
+        let Some(after_bokeh) = vintage_bokeh::apply_vintage_bokeh_cancellable(
             &conditioned,
             &effective_recipe.vintage_bokeh,
             depth_map,
             eff_coord,
-        );
+            cancel,
+        ) else {
+            return Ok(None);
+        };
 
         // 3. Pre-film Spectral Lateral + Longitudinal Chromatic Aberration (linear BT.2020)
         let after_ca = chromatic_aberration::apply_chromatic_aberration(
@@ -346,6 +426,9 @@ impl StudioEngine {
             depth_map,
             eff_coord,
         );
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
 
         // 4. Pre-film Spectral Camera Light Leaks (linear BT.2020 BEFORE film H&D shoulder & halation!)
         let pre_film_ready = analog_defects::apply_light_leaks(
@@ -374,6 +457,10 @@ impl StudioEngine {
         } else {
             (false, false)
         };
+
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
 
         // 5. Core workflow branch
         let mut result_img = match effective_recipe.mode {
@@ -416,6 +503,10 @@ impl StudioEngine {
             ),
         };
 
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(None);
+        }
+
         // 6. Post-scan photonic scanner light noise & shadow read noise (across all 3 modes)
         result_img = scanner_fx::apply_scanner_light_noise(
             &result_img,
@@ -433,11 +524,11 @@ impl StudioEngine {
             eff_coord,
         );
 
-        Ok(RenderResult {
+        Ok(Some(RenderResult {
             linear_rec2020: result_img,
             elapsed_ms: start.elapsed().as_millis() as u64,
             backend_used: backend_name,
-        })
+        }))
     }
 
     /// Load an input file, render through `recipe`, and save with ICC profile (non-destructive by default).

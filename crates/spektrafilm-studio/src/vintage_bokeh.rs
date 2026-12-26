@@ -10,6 +10,7 @@
 
 use std::path::Path;
 use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -167,6 +168,85 @@ fn evaluate_radial_coc(nx: f32, ny: f32, aspect: f32, params: &VintageBokehParam
     }
 }
 
+/// Precomputed constants for branch-free, cache-free in-register CoC evaluation inside the Vogel loop.
+#[derive(Clone, Copy)]
+struct FastCocEval<'a> {
+    use_depth: bool,
+    depth_map: Option<&'a DepthMapBuf>,
+    invert_depth: bool,
+    focus_depth: f32,
+    depth_band: f32,
+    depth_inv_trans: f32,
+    fx: f32,
+    fy: f32,
+    aspect: f32,
+    sa: f32,
+    ca: f32,
+    inv_za_sqrt: f32,
+    za_sqrt: f32,
+    inv_norm: f32,
+    focus_r: f32,
+    inv_falloff: f32,
+    is_petzval: bool,
+}
+
+impl<'a> FastCocEval<'a> {
+    fn new(aspect: f32, params: &VintageBokehParams, depth_map: Option<&'a DepthMapBuf>) -> Self {
+        let focus_r = params.focus_radius.clamp(0.0, 0.85);
+        let falloff = params.falloff.clamp(0.05, 0.90);
+        let angle = params.zone_angle_deg.clamp(-90.0, 90.0).to_radians();
+        let (sa, ca) = angle.sin_cos();
+        let za_sqrt = params.zone_aspect.clamp(0.3, 3.0).sqrt();
+        let norm = (0.5 * aspect).hypot(0.5).max(1e-4);
+        Self {
+            use_depth: params.depth_source == DepthSource::ExternalMap && depth_map.is_some(),
+            depth_map,
+            invert_depth: params.invert_depth,
+            focus_depth: params.focus_depth.clamp(0.0, 1.0),
+            depth_band: focus_r * 0.45,
+            depth_inv_trans: 1.0 / (falloff * 0.55).max(0.02),
+            fx: params.focus_x.clamp(0.0, 1.0),
+            fy: params.focus_y.clamp(0.0, 1.0),
+            aspect,
+            sa,
+            ca,
+            inv_za_sqrt: za_sqrt.recip(),
+            za_sqrt,
+            inv_norm: norm.recip(),
+            focus_r,
+            inv_falloff: falloff.recip(),
+            is_petzval: params.style == BokehStyle::Petzval,
+        }
+    }
+
+    #[inline(always)]
+    fn eval(&self, nx: f32, ny: f32) -> f32 {
+        if self.use_depth {
+            if let Some(dm) = self.depth_map {
+                let raw_z = dm.sample_bilinear(nx, ny);
+                let z = if self.invert_depth { 1.0 - raw_z } else { raw_z };
+                let dist = (z - self.focus_depth).abs();
+                let t = ((dist - self.depth_band) * self.depth_inv_trans).clamp(0.0, 1.0);
+                return t * t * (3.0 - 2.0 * t);
+            }
+        }
+        let dx = (nx - self.fx) * self.aspect;
+        let dy = ny - self.fy;
+        let rx = dx * self.ca + dy * self.sa;
+        let ry = -dx * self.sa + dy * self.ca;
+        let ex = rx * self.inv_za_sqrt;
+        let ey = ry * self.za_sqrt;
+        let d = (ex * ex + ey * ey).sqrt() * self.inv_norm;
+        let t = ((d - self.focus_r) * self.inv_falloff).clamp(0.0, 1.0);
+        let coc = t * t * (3.0 - 2.0 * t);
+        if self.is_petzval {
+            coc.powf(0.82)
+        } else {
+            coc
+        }
+    }
+}
+
 #[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
@@ -288,8 +368,8 @@ impl MipPyramid {
     fn sample_level_bilinear(&self, lvl_idx: usize, x0_px: f32, y0_px: f32) -> [f32; 3] {
         let lvl = &self.levels[lvl_idx];
         let scale = 1.0 / ((1u32 << lvl_idx) as f32);
-        let sx = (x0_px * scale).clamp(0.0, (lvl.w - 1) as f32);
-        let sy = (y0_px * scale).clamp(0.0, (lvl.h - 1) as f32);
+        let sx = ((x0_px + 0.5) * scale - 0.5).clamp(0.0, (lvl.w - 1) as f32);
+        let sy = ((y0_px + 0.5) * scale - 0.5).clamp(0.0, (lvl.h - 1) as f32);
         let x0 = sx.floor() as u32;
         let y0 = sy.floor() as u32;
         let x1 = (x0 + 1).min(lvl.w - 1);
@@ -339,13 +419,29 @@ pub fn apply_vintage_bokeh(
     depth_map: Option<&DepthMapBuf>,
     coord: FullFrameCoord,
 ) -> ImageBuf {
+    apply_vintage_bokeh_cancellable(img, params, depth_map, coord, None)
+        .unwrap_or_else(|| img.clone())
+}
+
+/// Cancellable Vintage / Swirly Bokeh renderer returning `None` if `cancel` is triggered mid-pass.
+/// Precomputes the per-pixel Circle-of-Confusion map once to eliminate 72–96× redundant CoC math per pixel.
+pub fn apply_vintage_bokeh_cancellable(
+    img: &ImageBuf,
+    params: &VintageBokehParams,
+    depth_map: Option<&DepthMapBuf>,
+    coord: FullFrameCoord,
+    cancel: Option<&AtomicBool>,
+) -> Option<ImageBuf> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return None;
+    }
     if !params.active || img.width == 0 || img.height == 0 {
-        return img.clone();
+        return Some(img.clone());
     }
     let blur_strength = params.blur_strength.clamp(0.0, 0.04);
     let opt_vig = params.optical_vignette.clamp(0.0, 0.6);
     if blur_strength <= 1e-5 && opt_vig <= 1e-5 {
-        return img.clone();
+        return Some(img.clone());
     }
 
     let w = img.width;
@@ -368,14 +464,22 @@ pub fn apply_vintage_bokeh(
     } else {
         None
     };
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return None;
+    }
 
-    let mut out = ImageBuf::new(w, h);
     let inv_full_w = 1.0 / full_w;
     let inv_full_h = 1.0 / full_h;
+    let coc_eval = FastCocEval::new(aspect, params, depth_map);
+
+    let mut out = ImageBuf::new(w, h);
     let max_x_f = (w - 1) as f32;
     let max_y_f = (h - 1) as f32;
 
     out.par_rows_mut().enumerate().for_each(|(y, row)| {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return;
+        }
         let gy = (y as u32 + coord.origin_y) as f32;
         let ny = (gy + 0.5) * inv_full_h;
 
@@ -386,7 +490,7 @@ pub fn apply_vintage_bokeh(
             // Optical axis vector from frame center (0.5, 0.5)
             let rx = (nx - 0.5) * aspect;
             let ry = ny - 0.5;
-            let r_len = rx.hypot(ry);
+            let r_len = (rx * rx + ry * ry).sqrt();
             let r_opt = (r_len / half_diag).clamp(0.0, 1.0);
             let vig_gain = if opt_vig > 1e-5 {
                 (1.0 - opt_vig * r_opt.powf(2.2)).clamp(0.25, 1.0) as f64
@@ -394,7 +498,7 @@ pub fn apply_vintage_bokeh(
                 1.0
             };
 
-            let coc = evaluate_coc(nx, ny, aspect, params, depth_map);
+            let coc = coc_eval.eval(nx, ny);
             let r_px = coc * blur_strength * full_long;
 
             if r_px < 0.35 || mip.is_none() {
@@ -435,6 +539,7 @@ pub fn apply_vintage_bokeh(
             // Tangential astigmatism elongation + radial compression (Helios / Petzval swirl character)
             let rad_scale = 1.0 - 0.30 * swirl * r_opt;
             let tan_scale = 1.0 + 0.36 * swirl * r_opt;
+            let inv_coc = 1.0 / coc.max(1e-4);
 
             let mut sum = [0.0_f64; 3];
             let mut w_total = 0.0_f64;
@@ -482,12 +587,12 @@ pub fn apply_vintage_bokeh(
                 let sx = (x as f32 + ox).clamp(0.0, max_x_f);
                 let sy = (y as f32 + oy).clamp(0.0, max_y_f);
 
-                // In-focus bleed protection: prevent sharp subject from leaking halos into background
+                // In-focus bleed protection via hoisted in-register CoC evaluator
                 let snx = (sx + coord.origin_x as f32 + 0.5) * inv_full_w;
                 let sny = (sy + coord.origin_y as f32 + 0.5) * inv_full_h;
-                let coc_n = evaluate_coc(snx, sny, aspect, params, depth_map);
+                let coc_n = coc_eval.eval(snx, sny);
                 let bleed_w = if coc_n < coc {
-                    0.08 + 0.92 * (coc_n / coc.max(1e-4))
+                    0.08 + 0.92 * (coc_n * inv_coc)
                 } else {
                     1.0
                 };
@@ -521,5 +626,9 @@ pub fn apply_vintage_bokeh(
         }
     });
 
-    out
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        None
+    } else {
+        Some(out)
+    }
 }

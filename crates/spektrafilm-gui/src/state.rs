@@ -142,6 +142,10 @@ pub struct StudioAppState {
     pub updater_status: Option<String>,
     pub status_message: String,
     pub error_message: Option<String>,
+    undo_stack: Vec<StudioRecipe>,
+    redo_stack: Vec<StudioRecipe>,
+    undo_baseline: StudioRecipe,
+    pending_undo_commit: bool,
 }
 
 impl StudioAppState {
@@ -201,6 +205,10 @@ impl StudioAppState {
             updater_status: None,
             status_message: "Bereit – Foto oder Lumix-LUT laden".to_string(),
             error_message: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            undo_baseline: StudioRecipe::default(),
+            pending_undo_commit: false,
         }
     }
 
@@ -256,6 +264,89 @@ impl StudioAppState {
 
     pub fn mark_dirty(&mut self) {
         self.preview_dirty = true;
+        self.pending_undo_commit = true;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub fn undo_count(&self) -> usize {
+        self.undo_stack.len()
+    }
+
+    pub fn redo_count(&self) -> usize {
+        self.redo_stack.len()
+    }
+
+    /// Commit an undo snapshot once the pointer is released (coalesces continuous slider drags into 1 step).
+    pub fn commit_undo_if_pending(&mut self, pointer_down: bool) {
+        if !self.pending_undo_commit || pointer_down {
+            return;
+        }
+        let prev_json = serde_json::to_string(&self.undo_baseline).ok();
+        let curr_json = serde_json::to_string(&self.recipe).ok();
+        if prev_json != curr_json {
+            let old = std::mem::replace(&mut self.undo_baseline, self.recipe.clone());
+            self.undo_stack.push(old);
+            if self.undo_stack.len() > 60 {
+                self.undo_stack.remove(0);
+            }
+            self.redo_stack.clear();
+        }
+        self.pending_undo_commit = false;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.commit_undo_if_pending(false);
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let cur = std::mem::replace(&mut self.recipe, prev);
+        self.redo_stack.push(cur);
+        if self.redo_stack.len() > 60 {
+            self.redo_stack.remove(0);
+        }
+        self.undo_baseline = self.recipe.clone();
+        self.pending_undo_commit = false;
+        self.focus_pick_mode = false;
+        self.preview_dirty = true;
+        self.status_message = "Schritt rückgängig gemacht".to_string();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let cur = std::mem::replace(&mut self.recipe, next);
+        self.undo_stack.push(cur);
+        if self.undo_stack.len() > 60 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_baseline = self.recipe.clone();
+        self.pending_undo_commit = false;
+        self.focus_pick_mode = false;
+        self.preview_dirty = true;
+        self.status_message = "Schritt wiederhergestellt".to_string();
+        true
+    }
+
+    /// Reset all look parameters back to defaults while preserving export settings (undoable via Ctrl+Z).
+    pub fn reset_recipe_keep_export(&mut self) {
+        self.commit_undo_if_pending(false);
+        let keep_export = self.recipe.export.clone();
+        self.recipe = StudioRecipe::default();
+        self.recipe.export = keep_export;
+        self.selected_preset_id = None;
+        self.focus_pick_mode = false;
+        self.mark_dirty();
+        self.commit_undo_if_pending(false);
+        self.status_message = "Alle Einstellungen zurückgesetzt (Strg+Z macht Reset rückgängig)".to_string();
     }
 
     pub fn set_color_space(&mut self, space: WorkingColorSpace) {

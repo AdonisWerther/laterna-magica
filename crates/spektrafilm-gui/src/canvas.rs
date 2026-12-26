@@ -202,8 +202,8 @@ pub fn show_canvas(
         );
         painter.circle_stroke(fx_pos, 4.0, Stroke::new(1.4_f32, overlay_accent));
 
-        // Dashed sharp-zone ellipse for RadialZone / AutoAi
-        if bk.depth_source != DepthSource::ExternalMap {
+        // Dashed sharp-zone ellipse for RadialZone / AutoAi (or fallback when no depth map loaded)
+        if bk.depth_source != DepthSource::ExternalMap || depth_map.is_none() {
             let aspect = img_rect.width() / img_rect.height().max(1.0);
             let norm = (0.5 * aspect).hypot(0.5);
             let r_norm = bk.focus_radius.clamp(0.02, 0.85) * norm;
@@ -319,7 +319,7 @@ fn draw_empty_welcome(painter: &egui::Painter, rect: Rect, state: &StudioAppStat
     painter.text(
         center + Vec2::new(0.0, 70.0),
         Align2::CENTER_CENTER,
-        "Leertaste = Vorher/Nachher  ·  Doppelklick = Zoom zurücksetzen  ·  Rechts = 7 Studio-Tabs",
+        "Leertaste = Vorher/Nachher  ·  Strg+Z = Zurück  ·  Rechts = 8 Studio-Tabs",
         FontId::proportional(11.0),
         theme.c_muted(),
     );
