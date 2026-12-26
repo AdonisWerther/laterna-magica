@@ -7,10 +7,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,11 +24,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -34,7 +36,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -57,10 +61,12 @@ import de.spektrafilm.studio.ui.tabs.OpticsTab
 import de.spektrafilm.studio.ui.tabs.ScannerTab
 import de.spektrafilm.studio.ui.tabs.SetupTab
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
+import de.spektrafilm.studio.ui.theme.LocalTactileOptions
 import de.spektrafilm.studio.ui.theme.SpektrafilmStudioTheme
 import de.spektrafilm.studio.ui.theme.TactileDisplayOptions
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
+import de.spektrafilm.studio.ui.theme.glassBorder
+import de.spektrafilm.studio.ui.theme.panelSurface
+import de.spektrafilm.studio.ui.theme.topBarSurface
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,7 +80,9 @@ class MainActivity : ComponentActivity() {
                 palette = state.palette,
                 tactileOptions = TactileDisplayOptions(
                     tactileShadows = state.tactileShadows,
-                    canvasCardShadow = state.canvasCardShadow
+                    canvasCardShadow = state.canvasCardShadow,
+                    glassUi = state.glassUi,
+                    glassOpacity = state.glassOpacity
                 )
             ) {
                 SpektrafilmStudioScreen(state = state, vm = vm)
@@ -86,6 +94,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
     val palette = LocalDarkroomPalette.current
+    val tactile = LocalTactileOptions.current
 
     // Photo picker (JPG/PNG) + fallback document picker for RAW (.RW2/.DNG)
     val photoPicker = rememberLauncherForActivityResult(
@@ -125,6 +134,14 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
     val activeMode = ed?.getString("mode", default = "spektrafilm") ?: "spektrafilm"
     val paperFrameActive = ed?.getBool("paper_frame", "active", default = false) ?: false
 
+    val bokehActive = ed?.getBool("vintage_bokeh", "active", default = false) ?: false
+    val focusX = ed?.getFloat("vintage_bokeh", "focus_x", default = 0.5f) ?: 0.5f
+    val focusY = ed?.getFloat("vintage_bokeh", "focus_y", default = 0.5f) ?: 0.5f
+    val focusRadius = ed?.getFloat("vintage_bokeh", "focus_radius", default = 0.24f) ?: 0.24f
+    val zoneAspect = ed?.getFloat("vintage_bokeh", "zone_aspect", default = 1.0f) ?: 1.0f
+    val zoneAngleDeg = ed?.getFloat("vintage_bokeh", "zone_angle_deg", default = 0f) ?: 0f
+    val isExternalDepth = ed?.getString("vintage_bokeh", "depth_source", default = "radial_zone") == "external_map"
+
     val hudText = buildString {
         append(activeFilmName)
         append(" · %.1fmm".format(activeMm))
@@ -132,18 +149,17 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
         if (state.lastRenderMs > 0) append(" · ${state.lastRenderMs}ms")
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.canvas)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        // 1. Compact Laterna Magica Tactile Top Bar (guaranteed overflow-safe on 360-412 dp phones)
+    val openPhoto = {
+        photoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    @Composable
+    fun TopBarContent() {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(palette.topBar)
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -184,15 +200,7 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PillChip(
-                    label = "Foto",
-                    selected = false,
-                    onClick = {
-                        photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    }
-                )
+                PillChip(label = "Foto", selected = false, onClick = openPhoto)
                 PillChip(
                     label = "RAW",
                     selected = false,
@@ -205,14 +213,15 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 )
             }
         }
-        EngravedDivider()
+    }
 
-        // Export progress bar + Cancel button when exporting full-res
+    @Composable
+    fun StatusBanners() {
         if (state.isExporting) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(palette.panel)
+                    .background(palette.panelSurface(tactile))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -226,13 +235,11 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 PillChip(label = "Abbrechen", selected = false, onClick = { vm.cancelExport() })
             }
         }
-
-        // Error banner if present
         state.errorMessage?.let { err ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF3A1A1A))
+                    .background(Color(0xE03A1A1A))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -242,65 +249,31 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 PillChip(label = "OK", selected = false, onClick = { vm.clearError() })
             }
         }
+    }
 
-        // 2. Top Half: Interactive Zoomable / Press-and-Hold Compare Preview Canvas
-        val bokehActive = ed?.getBool("vintage_bokeh", "active", default = false) ?: false
-        val focusX = ed?.getFloat("vintage_bokeh", "focus_x", default = 0.5f) ?: 0.5f
-        val focusY = ed?.getFloat("vintage_bokeh", "focus_y", default = 0.5f) ?: 0.5f
-        val focusRadius = ed?.getFloat("vintage_bokeh", "focus_radius", default = 0.24f) ?: 0.24f
-        val zoneAspect = ed?.getFloat("vintage_bokeh", "zone_aspect", default = 1.0f) ?: 1.0f
-        val zoneAngleDeg = ed?.getFloat("vintage_bokeh", "zone_angle_deg", default = 0f) ?: 0f
-        val isExternalDepth = ed?.getString("vintage_bokeh", "depth_source", default = "radial_zone") == "external_map"
-
-        ZoomableCompareCanvas(
-            processed = state.previewBitmap ?: state.originalBitmap,
-            original = state.originalBitmap,
-            isRendering = state.isRendering,
-            hudText = hudText,
-            onPickImageClick = {
-                photoPicker.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            paperFrameActive = paperFrameActive,
-            bokehActive = bokehActive,
-            focusPickMode = state.focusPickMode,
-            showFocusOverlay = state.showFocusOverlay,
-            focusX = focusX,
-            focusY = focusY,
-            focusRadius = focusRadius,
-            zoneAspect = zoneAspect,
-            zoneAngleDeg = zoneAngleDeg,
-            isExternalDepth = isExternalDepth,
-            onPickFocusPoint = { u, v -> vm.pickFocusPoint(u, v) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.45f)
-        )
-
-        HorizontalDivider(color = palette.border)
-
-        // 3. Modular 9-Tab Studio Navigation Strip + quick Undo/Redo & Shadow toggle
+    @Composable
+    fun TabStrip(showCollapseToggle: Boolean) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(palette.topBar)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (showCollapseToggle) {
+                PillChip(
+                    label = if (state.inspectorCollapsed) "⌃ Panel" else "⌄",
+                    selected = !state.inspectorCollapsed,
+                    onClick = { vm.toggleInspectorCollapsed() }
+                )
+            }
             if (state.canUndo) {
                 PillChip(label = "↶", selected = false, onClick = { vm.undo() })
             }
             if (state.canRedo) {
                 PillChip(label = "↷", selected = false, onClick = { vm.redo() })
             }
-            PillChip(
-                label = "Schatten",
-                selected = state.tactileShadows,
-                onClick = { vm.toggleAllShadowsQuick() }
-            )
             for (tab in AndroidStudioTab.entries) {
                 val disabled = activeMode == "lut_plus_analog_optics" &&
                     (tab == AndroidStudioTab.Film || tab == AndroidStudioTab.Darkroom)
@@ -308,19 +281,18 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     label = tab.label,
                     selected = state.activeTab == tab,
                     enabled = !disabled,
-                    onClick = { vm.selectTab(tab) }
+                    onClick = {
+                        vm.selectTab(tab)
+                        if (state.inspectorCollapsed) vm.toggleInspectorCollapsed()
+                    }
                 )
             }
         }
-        HorizontalDivider(color = palette.border)
+    }
 
-        // 4. Bottom Half: Active Tab Controls (Scrollable)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.55f)
-                .background(palette.panel)
-        ) {
+    @Composable
+    fun InspectorBody(modifier: Modifier = Modifier) {
+        Box(modifier = modifier) {
             if (!state.initialized) {
                 Text(
                     text = state.statusMessage,
@@ -339,9 +311,7 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                         AndroidStudioTab.Optics -> OpticsTab(
                             state = state,
                             vm = vm,
-                            onPickDepthMapClick = {
-                                depthMapPicker.launch(arrayOf("image/*"))
-                            }
+                            onPickDepthMapClick = { depthMapPicker.launch(arrayOf("image/*")) }
                         )
                         AndroidStudioTab.Grain -> GrainTab(state, vm)
                         AndroidStudioTab.Darkroom -> DarkroomTab(state, vm)
@@ -369,6 +339,143 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     Spacer(Modifier.height(16.dp))
                 }
             }
+        }
+    }
+
+    if (state.glassUi) {
+        // === VARIANTE A (Default): Full-Bleed Canvas + Semi-Transparent Floating Smoked-Glass UI ===
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            val sheetHeight = if (state.inspectorCollapsed) 52.dp else maxHeight * 0.53f
+
+            // 1. Edge-to-edge full-screen photo canvas behind floating smoked-glass overlays
+            ZoomableCompareCanvas(
+                processed = state.previewBitmap ?: state.originalBitmap,
+                original = state.originalBitmap,
+                isRendering = state.isRendering,
+                hudText = hudText,
+                onPickImageClick = openPhoto,
+                safeTopPadding = 66.dp,
+                safeBottomPadding = sheetHeight + 10.dp,
+                paperFrameActive = paperFrameActive,
+                bokehActive = bokehActive,
+                focusPickMode = state.focusPickMode,
+                showFocusOverlay = state.showFocusOverlay,
+                focusX = focusX,
+                focusY = focusY,
+                focusRadius = focusRadius,
+                zoneAspect = zoneAspect,
+                zoneAngleDeg = zoneAngleDeg,
+                isExternalDepth = isExternalDepth,
+                onPickFocusPoint = { u, v -> vm.pickFocusPoint(u, v) },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // 2. Floating smoked-glass top bar + optional progress/error banners
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    color = palette.topBarSurface(tactile),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.glassBorder(tactile)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TopBarContent()
+                }
+                StatusBanners()
+            }
+
+            // 3. Floating smoked-glass bottom inspector sheet (collapsible for full-bleed photo view)
+            Surface(
+                color = palette.panelSurface(tactile),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, palette.glassBorder(tactile)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .height(sheetHeight)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    TabStrip(showCollapseToggle = true)
+                    if (!state.inspectorCollapsed) {
+                        HorizontalDivider(color = palette.glassBorder(tactile))
+                        InspectorBody(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        // === CLASSIC DOCKED LAYOUT ===
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.topBar)
+            ) {
+                TopBarContent()
+            }
+            EngravedDivider()
+            StatusBanners()
+
+            ZoomableCompareCanvas(
+                processed = state.previewBitmap ?: state.originalBitmap,
+                original = state.originalBitmap,
+                isRendering = state.isRendering,
+                hudText = hudText,
+                onPickImageClick = openPhoto,
+                paperFrameActive = paperFrameActive,
+                bokehActive = bokehActive,
+                focusPickMode = state.focusPickMode,
+                showFocusOverlay = state.showFocusOverlay,
+                focusX = focusX,
+                focusY = focusY,
+                focusRadius = focusRadius,
+                zoneAspect = zoneAspect,
+                zoneAngleDeg = zoneAngleDeg,
+                isExternalDepth = isExternalDepth,
+                onPickFocusPoint = { u, v -> vm.pickFocusPoint(u, v) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.45f)
+            )
+
+            HorizontalDivider(color = palette.border)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.topBar)
+            ) {
+                TabStrip(showCollapseToggle = false)
+            }
+            HorizontalDivider(color = palette.border)
+
+            InspectorBody(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.55f)
+                    .background(palette.panel)
+            )
         }
     }
 }

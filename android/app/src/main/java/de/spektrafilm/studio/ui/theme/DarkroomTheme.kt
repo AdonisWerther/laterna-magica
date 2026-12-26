@@ -36,9 +36,29 @@ data class DarkroomPalette(
 )
 
 data class TactileDisplayOptions(
-    val tactileShadows: Boolean = true,
-    val canvasCardShadow: Boolean = true
+    val tactileShadows: Boolean = false,
+    val canvasCardShadow: Boolean = false,
+    val glassUi: Boolean = true,
+    val glassOpacity: Float = 0.78f
 )
+
+private fun glassAlpha(options: TactileDisplayOptions, scale: Float): Float =
+    if (!options.glassUi) 1f else (options.glassOpacity.coerceIn(0.45f, 1.0f) * scale).coerceIn(0.32f, 0.98f)
+
+fun DarkroomPalette.topBarSurface(options: TactileDisplayOptions): Color =
+    topBar.copy(alpha = glassAlpha(options, 1.02f))
+
+fun DarkroomPalette.panelSurface(options: TactileDisplayOptions): Color =
+    panel.copy(alpha = glassAlpha(options, 0.96f))
+
+fun DarkroomPalette.cardSurface(options: TactileDisplayOptions): Color =
+    card.copy(alpha = glassAlpha(options, 0.84f))
+
+fun DarkroomPalette.elevatedSurface(options: TactileDisplayOptions): Color =
+    elevated.copy(alpha = glassAlpha(options, 0.94f))
+
+fun DarkroomPalette.glassBorder(options: TactileDisplayOptions): Color =
+    if (options.glassUi) Color.White.copy(alpha = 0.14f) else border
 
 object StudioPalettes {
     val LaternaTactile = DarkroomPalette(

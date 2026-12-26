@@ -151,16 +151,19 @@ fn test_laterna_magica_tactile_theme_shadows_and_per_image_seed_randomization() 
     let store = UserStore::new(&tmp);
     let mut state = StudioAppState::new(store, vec![], vec![]);
 
-    // Default Laterna Magica tactile theme enables shadows and can toggle & persist them
-    assert!(state.theme.tactile_shadows);
-    assert!(state.theme.canvas_card_shadow);
-    state.theme.tactile_shadows = false;
-    state.theme.canvas_card_shadow = false;
+    // Default Laterna Magica theme uses semi-transparent Glass mode without shadows, and persists toggles
+    assert!(state.theme.glass_ui);
+    assert!(!state.theme.tactile_shadows);
+    assert!(!state.theme.canvas_card_shadow);
+    state.theme.tactile_shadows = true;
+    state.theme.canvas_card_shadow = true;
+    state.theme.glass_ui = false;
     let theme_path = tmp.join("ui_theme.json");
     state.theme.save(&theme_path).unwrap();
     let reloaded = StudioThemeConfig::load_or_default(&theme_path);
-    assert!(!reloaded.tactile_shadows);
-    assert!(!reloaded.canvas_card_shadow);
+    assert!(reloaded.tactile_shadows);
+    assert!(reloaded.canvas_card_shadow);
+    assert!(!reloaded.glass_ui);
 
     // Every newly imported photo rolls fresh defect seeds
     let s1 = state.recipe.analog_defects.scratches.seed;

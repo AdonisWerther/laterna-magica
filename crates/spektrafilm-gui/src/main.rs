@@ -767,27 +767,6 @@ impl SpektrafilmStudioApp {
             {
                 self.state.show_histogram = !self.state.show_histogram;
             }
-            if pill_button(ui, theme_cfg, "Glas", self.state.theme.glass_ui)
-                .on_hover_text("Variante A: Schwebende semi-transparente Menüs über dem Vollbild-Foto (Deckkraft im Tab Setup)")
-                .clicked()
-            {
-                self.state.theme.glass_ui = !self.state.theme.glass_ui;
-                self.state.theme_dirty = true;
-            }
-            if pill_button(
-                ui,
-                theme_cfg,
-                "Schatten",
-                self.state.theme.tactile_shadows,
-            )
-            .on_hover_text("Plastische Karten- & Tasten-Schatten (inkl. Vorschau-Schatten) ein-/ausschalten")
-            .clicked()
-            {
-                let next = !self.state.theme.tactile_shadows;
-                self.state.theme.tactile_shadows = next;
-                self.state.theme.canvas_card_shadow = next;
-                self.state.theme_dirty = true;
-            }
 
             ComboBox::from_id_salt("top_color_space")
                 .selected_text(self.state.recipe.export.output_color_space.display_name())

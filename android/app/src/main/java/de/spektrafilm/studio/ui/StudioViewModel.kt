@@ -49,8 +49,11 @@ data class StudioUiState(
     val filmCategoryFilter: String = "Alle",
     val showApproximateFilms: Boolean = true,
     val palette: DarkroomPalette = StudioPalettes.LaternaTactile,
-    val tactileShadows: Boolean = true,
-    val canvasCardShadow: Boolean = true,
+    val tactileShadows: Boolean = false,
+    val canvasCardShadow: Boolean = false,
+    val glassUi: Boolean = true,
+    val glassOpacity: Float = 0.78f,
+    val inspectorCollapsed: Boolean = false,
     val focusPickMode: Boolean = false,
     val showFocusOverlay: Boolean = true,
     val depthMapName: String? = null,
@@ -85,13 +88,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         val savedPalette = StudioPalettes.byId(uiPrefs.getString("palette_id", StudioPalettes.LaternaTactile.id) ?: "")
-        val savedTactile = uiPrefs.getBoolean("tactile_shadows", true)
-        val savedCardShadow = uiPrefs.getBoolean("canvas_card_shadow", true)
+        val savedTactile = uiPrefs.getBoolean("tactile_shadows", false)
+        val savedCardShadow = uiPrefs.getBoolean("canvas_card_shadow", false)
+        val savedGlassUi = uiPrefs.getBoolean("glass_ui", true)
+        val savedGlassOpacity = uiPrefs.getFloat("glass_opacity", 0.78f).coerceIn(0.45f, 1.0f)
         _state.update {
             it.copy(
                 palette = savedPalette,
                 tactileShadows = savedTactile,
-                canvasCardShadow = savedCardShadow
+                canvasCardShadow = savedCardShadow,
+                glassUi = savedGlassUi,
+                glassOpacity = savedGlassOpacity
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -173,6 +180,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             .putBoolean("canvas_card_shadow", next)
             .apply()
         _state.update { it.copy(tactileShadows = next, canvasCardShadow = next) }
+    }
+
+    fun toggleGlassUi() {
+        val next = !_state.value.glassUi
+        uiPrefs.edit().putBoolean("glass_ui", next).apply()
+        _state.update { it.copy(glassUi = next, inspectorCollapsed = if (!next) false else it.inspectorCollapsed) }
+    }
+
+    fun setGlassOpacity(opacity: Float) {
+        val clamped = opacity.coerceIn(0.45f, 1.0f)
+        uiPrefs.edit().putFloat("glass_opacity", clamped).apply()
+        _state.update { it.copy(glassOpacity = clamped) }
+    }
+
+    fun toggleInspectorCollapsed() {
+        _state.update { it.copy(inspectorCollapsed = !it.inspectorCollapsed) }
     }
 
     fun clearError() {

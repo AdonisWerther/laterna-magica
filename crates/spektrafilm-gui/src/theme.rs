@@ -10,6 +10,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_false() -> bool {
+    false
+}
+
 fn default_recessed() -> [u8; 3] {
     [21, 23, 26]
 }
@@ -39,10 +43,10 @@ pub struct StudioThemeConfig {
     pub font_scale: f32,
     pub sidebar_width: f32,
     /// Toggleable tactile hardware drop shadows & light-bevel depth on cards, keys, and sliders.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub tactile_shadows: bool,
     /// Toggleable physical print-card drop shadow around the photograph on the viewing canvas.
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub canvas_card_shadow: bool,
     /// Variante A: App-internal semi-transparent floating smoked-glass UI over the full-bleed canvas.
     #[serde(default = "default_true")]
@@ -78,8 +82,8 @@ impl StudioThemeConfig {
             corner_radius: 9,
             font_scale: 1.0,
             sidebar_width: 376.0,
-            tactile_shadows: true,
-            canvas_card_shadow: true,
+            tactile_shadows: false,
+            canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
         }
@@ -103,8 +107,8 @@ impl StudioThemeConfig {
             corner_radius: 9,
             font_scale: 1.0,
             sidebar_width: 376.0,
-            tactile_shadows: true,
-            canvas_card_shadow: true,
+            tactile_shadows: false,
+            canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
         }
@@ -128,8 +132,8 @@ impl StudioThemeConfig {
             corner_radius: 8,
             font_scale: 1.0,
             sidebar_width: 376.0,
-            tactile_shadows: true,
-            canvas_card_shadow: true,
+            tactile_shadows: false,
+            canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
         }

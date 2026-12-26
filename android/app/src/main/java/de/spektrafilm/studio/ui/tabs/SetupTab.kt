@@ -206,10 +206,10 @@ fun SetupTab(
             }
         }
 
-        // 5. Switchable Laterna Magica Tactile UI Design & Shadow Toggles
+        // 5. Switchable Laterna Magica Glass & Shadow Design Options
         StudioCard(
-            title = "Laterna Magica Design & Schatten",
-            subtitle = "Taktiles Analog-Hardware-Design — plastische Schatten jederzeit per Taste abschaltbar."
+            title = "Laterna Magica Design, Glas & Schatten",
+            subtitle = "Standard: Semi-transparenter Glas-Modus ohne Schatten — alle Optionen jederzeit umschaltbar."
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -229,6 +229,11 @@ fun SetupTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PillChip(
+                    label = if (state.glassUi) "Glas-Modus: AN" else "Glas-Modus: AUS",
+                    selected = state.glassUi,
+                    onClick = { vm.toggleGlassUi() }
+                )
+                PillChip(
                     label = if (state.tactileShadows) "Plastische Schatten: AN" else "Plastische Schatten: AUS",
                     selected = state.tactileShadows,
                     onClick = { vm.toggleTactileShadows() }
@@ -237,6 +242,18 @@ fun SetupTab(
                     label = if (state.canvasCardShadow) "Bild-Kartenschatten: AN" else "Bild-Kartenschatten: AUS",
                     selected = state.canvasCardShadow,
                     onClick = { vm.toggleCanvasCardShadow() }
+                )
+            }
+            if (state.glassUi) {
+                Spacer(Modifier.height(8.dp))
+                StudioSlider(
+                    label = "Glas-Deckkraft",
+                    value = state.glassOpacity * 100f,
+                    valueRange = 45f..100f,
+                    defaultValue = 78f,
+                    unit = " %",
+                    decimals = 0,
+                    onValueChange = { pct -> vm.setGlassOpacity(pct / 100f) }
                 )
             }
         }

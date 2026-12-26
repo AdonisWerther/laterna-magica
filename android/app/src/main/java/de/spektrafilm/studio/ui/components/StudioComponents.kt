@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 import de.spektrafilm.studio.ui.theme.LocalTactileOptions
+import de.spektrafilm.studio.ui.theme.cardSurface
+import de.spektrafilm.studio.ui.theme.elevatedSurface
+import de.spektrafilm.studio.ui.theme.glassBorder
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -144,9 +148,9 @@ fun StudioCard(
                 shadowAlpha = 0.46f,
                 bevelAlpha = 0.07f
             ),
-        color = palette.card,
+        color = palette.cardSurface(tactile),
         shape = RoundedCornerShape(13.dp),
-        border = BorderStroke(1.dp, palette.border)
+        border = BorderStroke(1.dp, palette.glassBorder(tactile))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Text(
@@ -191,6 +195,7 @@ fun StudioSlider(
     val modified = abs(clamped - defaultValue) > 1e-3f
     val formatted = "%.${decimals}f%s".format(clamped, unit)
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -233,12 +238,12 @@ fun StudioSlider(
                 .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
                 .pointerInput(valueRange, defaultValue) {
                     detectTapGestures(
-                        onDoubleTap = { onValueChange(defaultValue) },
+                        onDoubleTap = { currentOnValueChange(defaultValue) },
                         onTap = { pos ->
                             val knobR = 9.dp.toPx()
                             val usable = (trackWidthPx - knobR * 2f).coerceAtLeast(1f)
                             val t = ((pos.x - knobR) / usable).coerceIn(0f, 1f)
-                            onValueChange(valueRange.start + t * span)
+                            currentOnValueChange(valueRange.start + t * span)
                         }
                     )
                 }
@@ -248,7 +253,7 @@ fun StudioSlider(
                         val knobR = 9.dp.toPx()
                         val usable = (trackWidthPx - knobR * 2f).coerceAtLeast(1f)
                         val t = ((change.position.x - knobR) / usable).coerceIn(0f, 1f)
-                        onValueChange(valueRange.start + t * span)
+                        currentOnValueChange(valueRange.start + t * span)
                     }
                 }
         ) {
@@ -377,9 +382,9 @@ fun PillChip(
     val bg = when {
         selected && tactile.tactileShadows -> palette.recessed
         selected -> palette.accent.copy(alpha = 0.18f)
-        else -> palette.elevated
+        else -> palette.elevatedSurface(tactile)
     }
-    val border = if (selected) palette.accent else palette.border
+    val border = if (selected) palette.accent else palette.glassBorder(tactile)
     val textColor = when {
         !enabled -> palette.textMuted.copy(alpha = 0.4f)
         selected -> palette.accent
@@ -507,6 +512,8 @@ fun ZoomableCompareCanvas(
     hudText: String,
     onPickImageClick: () -> Unit,
     modifier: Modifier = Modifier,
+    safeTopPadding: Dp = 0.dp,
+    safeBottomPadding: Dp = 0.dp,
     paperFrameActive: Boolean = false,
     bokehActive: Boolean = false,
     focusPickMode: Boolean = false,
@@ -545,18 +552,20 @@ fun ZoomableCompareCanvas(
                     }
                 }
             }
-            .pointerInput(processed, focusPickMode, scale, offset, boxSize) {
+            .pointerInput(processed, focusPickMode, scale, offset, boxSize, safeTopPadding, safeBottomPadding) {
                 detectTapGestures(
                     onTap = { tapPos ->
                         if (focusPickMode && processed != null && boxSize.width > 0 && boxSize.height > 0) {
-                            val padPx = 12.dp.toPx()
-                            val availW = (boxSize.width - padPx * 2f).coerceAtLeast(1f)
-                            val availH = (boxSize.height - padPx * 2f).coerceAtLeast(1f)
+                            val padX = 12.dp.toPx()
+                            val padTop = 12.dp.toPx() + safeTopPadding.toPx()
+                            val padBot = 12.dp.toPx() + safeBottomPadding.toPx()
+                            val availW = (boxSize.width - padX * 2f).coerceAtLeast(1f)
+                            val availH = (boxSize.height - padTop - padBot).coerceAtLeast(1f)
                             val fit = min(availW / processed.width, availH / processed.height)
                             val dispW = processed.width * fit * scale
                             val dispH = processed.height * fit * scale
                             val cx = boxSize.width * 0.5f + offset.x
-                            val cy = boxSize.height * 0.5f + offset.y
+                            val cy = padTop + availH * 0.5f + offset.y
                             val left = cx - dispW * 0.5f
                             val top = cy - dispH * 0.5f
                             // Ignore taps in dark letterbox margins outside the actual image rect
@@ -595,7 +604,12 @@ fun ZoomableCompareCanvas(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(12.dp)
+                        .padding(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 12.dp + safeTopPadding,
+                            bottom = 12.dp + safeBottomPadding
+                        )
                         .graphicsLayer(
                             scaleX = scale,
                             scaleY = scale,
@@ -625,7 +639,12 @@ fun ZoomableCompareCanvas(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(12.dp)
+                    .padding(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = 12.dp + safeTopPadding,
+                        bottom = 12.dp + safeBottomPadding
+                    )
                     .graphicsLayer(
                         scaleX = scale,
                         scaleY = scale,
@@ -640,7 +659,12 @@ fun ZoomableCompareCanvas(
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(12.dp)
+                        .padding(
+                            start = 12.dp,
+                            end = 12.dp,
+                            top = 12.dp + safeTopPadding,
+                            bottom = 12.dp + safeBottomPadding
+                        )
                         .graphicsLayer(
                             scaleX = scale,
                             scaleY = scale,
@@ -694,11 +718,11 @@ fun ZoomableCompareCanvas(
                 }
             }
 
-            // Floating HUD pill bottom-left
+            // Floating HUD pill bottom-left of visible safe area
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(10.dp)
+                    .padding(start = 10.dp, bottom = 10.dp + safeBottomPadding)
                     .background(Color(0xDC111316), RoundedCornerShape(8.dp))
                     .border(1.dp, Color(0x28FFFFFF), RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -719,11 +743,16 @@ fun ZoomableCompareCanvas(
         } else {
             // Laterna Magica ASCII Hero Welcome Card
             Surface(
-                color = palette.card,
+                color = palette.cardSurface(tactile),
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, palette.border),
+                border = BorderStroke(1.dp, palette.glassBorder(tactile)),
                 modifier = Modifier
-                    .padding(20.dp)
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = 20.dp + safeTopPadding,
+                        bottom = 20.dp + safeBottomPadding
+                    )
                     .tactileSurface(
                         enabled = tactile.tactileShadows,
                         cornerRadius = 16.dp,
