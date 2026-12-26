@@ -55,6 +55,56 @@ impl ProfileSummary {
         }
     }
 
+    pub fn badge_key(&self) -> &'static str {
+        if self.is_paper_or_print {
+            if self.support.eq_ignore_ascii_case("paper") {
+                "paper"
+            } else {
+                "cine_print"
+            }
+        } else if self.is_bw && self.is_positive {
+            "bw_slide"
+        } else if self.is_bw {
+            "bw"
+        } else if self.is_positive {
+            "slide"
+        } else if self.usage.eq_ignore_ascii_case("cinema")
+            || self.usage.eq_ignore_ascii_case("cine")
+            || self.id.contains("vision3")
+            || self.id.contains("verita")
+            || self.id.contains("eterna")
+            || self.id.contains("exr_")
+            || self.id.contains("f64d")
+            || self.id.contains("reala_500d")
+        {
+            "cinema"
+        } else {
+            "negative"
+        }
+    }
+
+    pub fn category_key(&self) -> &'static str {
+        if self.is_paper_or_print {
+            "paper_print"
+        } else if self.is_bw {
+            "bw"
+        } else if self.is_positive {
+            "slide"
+        } else if self.usage.eq_ignore_ascii_case("cinema")
+            || self.usage.eq_ignore_ascii_case("cine")
+            || self.id.contains("vision3")
+            || self.id.contains("verita")
+            || self.id.contains("eterna")
+            || self.id.contains("exr_")
+            || self.id.contains("f64d")
+            || self.id.contains("reala_500d")
+        {
+            "cinema"
+        } else {
+            "color_negative"
+        }
+    }
+
     pub fn badge(&self) -> &'static str {
         if self.is_paper_or_print {
             if self.support.eq_ignore_ascii_case("paper") {

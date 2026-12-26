@@ -5,6 +5,7 @@ pub mod analog_defects;
 pub mod catalog;
 pub mod chromatic_aberration;
 pub mod engine;
+pub mod i18n;
 pub mod inspect;
 pub mod io;
 pub mod lut_bake;
@@ -25,6 +26,7 @@ pub use catalog::{
     stock_rms_granularity,
 };
 pub use engine::{FullFrameCoord, RenderResult, RenderSummary, StudioEngine};
+pub use i18n::{AppLanguage, ResolvedLanguage, detect_os_language, tr, tr_catalog, tr_fmt};
 pub use inspect::{ImageInspection, inspect_image};
 pub use io::{
     LoadedImage, SourceMetadata, encode_linear_rec2020_to_space, is_raw_extension, load_image,
