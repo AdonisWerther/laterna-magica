@@ -23,6 +23,21 @@ fn default_glass_opacity() -> f32 {
     0.78
 }
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/laterna_magica_256.png");
+
+/// Decode the embedded stylized 2D Laterna Magica icon for the window titlebar & taskbar.
+pub fn load_app_icon() -> egui::IconData {
+    let img = image::load_from_memory(APP_ICON_PNG)
+        .expect("embedded laterna_magica_256.png must decode")
+        .into_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    }
+}
+
 /// Editable, live-reloadable Laterna Magica UI design tokens persisted to `user/ui_theme.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]

@@ -229,3 +229,15 @@ fn test_language_defaults_to_auto_and_persists_legacy_theme_json() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_embedded_laterna_magica_app_icon_is_valid_rgba() {
+    let icon = spektrafilm_gui::theme::load_app_icon();
+    assert_eq!(icon.width, 256);
+    assert_eq!(icon.height, 256);
+    assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    // Verify icon is not blank/uniform (contains both dark obsidian background and bright amber/ivory symbol)
+    let min_r = icon.rgba.chunks_exact(4).map(|p| p[0]).min().unwrap();
+    let max_r = icon.rgba.chunks_exact(4).map(|p| p[0]).max().unwrap();
+    assert!(max_r.saturating_sub(min_r) > 120, "icon lacks expected contrast: min_r={min_r}, max_r={max_r}");
+}

@@ -1607,7 +1607,8 @@ fn main() -> eframe::Result<()> {
     let initial_file = std::env::args().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Laterna Magica")
+            .with_title("Laterna Magica v1.0.0")
+            .with_icon(Arc::new(theme::load_app_icon()))
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([680.0, 480.0])
             .with_drag_and_drop(true),
