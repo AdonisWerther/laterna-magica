@@ -1,5 +1,5 @@
 use egui::{Color32, ComboBox, RichText, Ui};
-use spektrafilm_studio::film_format_presets;
+use spektrafilm_studio::{film_format_presets, tr, tr_catalog};
 
 use crate::components::{
     badge_color_for_kind, pill_badge, pill_button, section_card, studio_slider_f32,
@@ -8,58 +8,55 @@ use crate::components::{
 use crate::state::StudioAppState;
 
 const METERING_METHODS: &[(&str, &str)] = &[
-    ("center_weighted", "Mittenbetont (Standard)"),
-    ("matrix", "Matrix (5×5 Zonen)"),
-    ("multi_zone", "Multi-Zone"),
-    ("highlight_weighted", "Spitzlicht-betont"),
-    ("partial", "Selektiv (Mitte 15%)"),
-    ("median", "Median"),
-    ("average", "Durchschnitt"),
+    ("center_weighted", "film.meter_center_weighted"),
+    ("matrix", "film.meter_matrix"),
+    ("multi_zone", "film.meter_multi_zone"),
+    ("highlight_weighted", "film.meter_highlight_weighted"),
+    ("partial", "film.meter_partial"),
+    ("median", "film.meter_median"),
+    ("average", "film.meter_average"),
 ];
 
 pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
     let theme = state.theme.clone();
+    let lang = state.lang();
     let mut changed = false;
 
     // 1. Film stock selector with category filter & badges
     section_card(
         ui,
         &theme,
-        "Filmmaterial (Emulsion)",
-        Some("Gemessene spektrale Filmprofile — Diafilme werden automatisch positiv gescannt."),
+        tr(lang, "film.card_stock_title"),
+        Some(tr(lang, "film.card_stock_sub")),
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                for cat in ["Alle", "Farbnegativ", "Dia / Positiv", "Kino (Motion Picture)", "Schwarz-Weiß"] {
-                    let short = match cat {
-                        "Kino (Motion Picture)" => "Kino",
-                        "Dia / Positiv" => "Dia",
-                        "Schwarz-Weiß" => "S/W",
-                        other => other,
-                    };
-                    if pill_button(ui, &theme, short, state.film_category_filter == cat).clicked() {
-                        state.film_category_filter = cat.to_string();
+                for cat_key in ["all", "color_negative", "slide", "cinema", "bw"] {
+                    let lbl = tr_catalog(lang, &format!("catalog.category.{cat_key}"), cat_key);
+                    if pill_button(ui, &theme, &lbl, state.film_category_filter == cat_key).clicked() {
+                        state.film_category_filter = cat_key.to_string();
                     }
                 }
             });
             ui.add_space(2.0);
             ui.checkbox(
                 &mut state.show_approximate_films,
-                RichText::new("Sample-Profile ([APPROX], z. B. CineStill / LomoChrome) anzeigen")
+                RichText::new(tr(lang, "film.show_approx"))
                     .small()
                     .color(theme.c_muted()),
             );
             ui.add_space(4.0);
 
             let current_display = state.active_film_display_name();
-            let current_badge = if !state.recipe.film_active {
-                "ORIG"
+            let current_badge_key = if !state.recipe.film_active {
+                "orig"
             } else {
                 state
                     .active_film_summary()
-                    .map(|s| s.badge())
-                    .unwrap_or("FILM")
+                    .map(|s| s.badge_key())
+                    .unwrap_or("film")
             };
+            let current_badge = tr_catalog(lang, &format!("catalog.badge.{current_badge_key}"), current_badge_key);
             let current_is_approx = state.recipe.film_active
                 && state
                     .active_film_summary()
@@ -79,7 +76,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
 
             let mut selected_new_film: Option<String> = None;
             ui.horizontal(|ui| {
-                let combo_w = (ui.available_width() - 78.0).clamp(100.0, 290.0);
+                let combo_w = (ui.available_width() - 82.0).clamp(100.0, 290.0);
                 ui.allocate_ui(egui::vec2(combo_w, 26.0), |ui| {
                     ComboBox::from_id_salt("film_stock_picker")
                         .selected_text(&current_display)
@@ -87,7 +84,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                         .width(combo_w)
                         .show_ui(ui, |ui| {
                             if ui
-                                .selectable_label(!state.recipe.film_active, "[ORIG] Kein Film (Original)")
+                                .selectable_label(!state.recipe.film_active, tr(lang, "film.none_orig_entry"))
                                 .clicked()
                             {
                                 selected_new_film = Some("none".to_string());
@@ -97,14 +94,15 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                                 if !state.show_approximate_films && item.is_approximate {
                                     continue;
                                 }
-                                if state.film_category_filter != "Alle"
-                                    && item.category() != state.film_category_filter
+                                if state.film_category_filter != "all"
+                                    && item.category_key() != state.film_category_filter
                                 {
                                     continue;
                                 }
                                 let approx_tag = if item.is_approximate { " [APPROX]" } else { "" };
                                 let user_tag = if item.is_user_override { " ★" } else { "" };
-                                let label = format!("[{}] {}{}{}", item.badge(), item.display_name, approx_tag, user_tag);
+                                let badge_txt = tr_catalog(lang, &format!("catalog.badge.{}", item.badge_key()), item.badge());
+                                let label = format!("[{}] {}{}{}", badge_txt, item.display_name, approx_tag, user_tag);
                                 let is_sel = state.recipe.film_active && state.recipe.film_profile == item.id;
                                 if ui.selectable_label(is_sel, label).clicked() {
                                     selected_new_film = Some(item.id.clone());
@@ -112,7 +110,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                             }
                         });
                 });
-                pill_badge(ui, current_badge, badge_color_for_kind(current_badge, &theme));
+                pill_badge(ui, &current_badge, badge_color_for_kind(current_badge_key, &theme));
             });
 
             if let Some(new_id) = selected_new_film {
@@ -123,14 +121,14 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
             if !state.recipe.film_active {
                 ui.add_space(3.0);
                 ui.label(
-                    RichText::new("Originalbild aktiv (keine Filmsimulation). Wähle oben einen Film — Bokeh, CA, Lichtlecks & Kratzer funktionieren auch ohne Film.")
+                    RichText::new(tr(lang, "film.orig_active_hint"))
                         .small()
                         .color(theme.c_muted()),
                 );
             } else if current_is_approx {
                 ui.add_space(3.0);
                 ui.label(
-                    RichText::new("ℹ [APPROX]: Aus realen Film-Scans modelliert (Hersteller veröffentlicht kein Spektral-Datenblatt).")
+                    RichText::new(tr(lang, "film.approx_hint"))
                         .small()
                         .color(Color32::from_rgb(225, 178, 96)),
                 );
@@ -139,7 +137,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
             if current_is_positive {
                 ui.add_space(3.0);
                 ui.label(
-                    RichText::new("✓ Diafilm erkannt: Direkter Positiv-Scan aktiv (keine Farbinvertierung).")
+                    RichText::new(tr(lang, "film.slide_detected"))
                         .small()
                         .color(Color32::from_rgb(104, 198, 232)),
                 );
@@ -150,14 +148,14 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 let cur_dt = state.recipe.runtime.film_render.development_time;
                 let dt_label = cur_dt
                     .map(|t| format!("{t:.1} min"))
-                    .unwrap_or_else(|| "Standard (Mitte)".to_string());
-                ui.label(RichText::new("S/W Entwicklungszeit").small().color(theme.c_muted()));
+                    .unwrap_or_else(|| tr(lang, "film.bw_dev_default").to_string());
+                ui.label(RichText::new(tr(lang, "film.bw_dev_time")).small().color(theme.c_muted()));
                 ComboBox::from_id_salt("bw_dev_time_combo")
                     .selected_text(dt_label)
                     .truncate()
                     .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
-                        if ui.selectable_label(cur_dt.is_none(), "Standard (Mitte)").clicked() {
+                        if ui.selectable_label(cur_dt.is_none(), tr(lang, "film.bw_dev_default")).clicked() {
                             state.recipe.runtime.film_render.development_time = None;
                             changed = true;
                         }
@@ -175,25 +173,27 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
         },
     );
 
-    // 2. Physical Film Format (8mm, Super 8, 16mm, Super 16, Super 35, 35mm, 120, 4x5, 8x10 + Custom mm)
+    // 2. Physical Film Format (8mm..8x10" + Continuous mm)
     section_card(
         ui,
         &theme,
-        "Filmformat (8mm bis 8×10\")",
-        Some("Bestimmt physikalische Bildbreite in mm — skaliert Korn, Halation, Streuung & Optik authentisch."),
+        tr(lang, "film.card_format_title"),
+        Some(tr(lang, "film.card_format_sub")),
         |ui| {
             let formats = film_format_presets();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
                 for fmt in &formats {
                     let active = (state.recipe.runtime.camera.film_format_mm - fmt.width_mm).abs() < 0.35;
-                    if pill_button(ui, &theme, &fmt.short_label, active)
-                        .on_hover_text(format!("{} ({:.2} mm · {})\n{}", fmt.label, fmt.width_mm, fmt.aspect_hint, fmt.description))
+                    let short = tr_catalog(lang, &format!("catalog.format.{}.short", fmt.id), &fmt.short_label);
+                    let label = tr_catalog(lang, &format!("catalog.format.{}.label", fmt.id), &fmt.label);
+                    let desc = tr_catalog(lang, &format!("catalog.format.{}.desc", fmt.id), &fmt.description);
+                    if pill_button(ui, &theme, &short, active)
+                        .on_hover_text(format!("{} ({:.2} mm · {})\n{}", label, fmt.width_mm, fmt.aspect_hint, desc))
                         .clicked()
                     {
                         state.recipe.runtime.camera.film_format_mm = fmt.width_mm;
                         state.recipe.runtime.camera.lens_blur_um = fmt.recommended_lens_blur_um;
-                        // Avoid double digital USM crunch on small 8mm/16mm formats
                         if fmt.width_mm < 15.0 {
                             state.recipe.runtime.scanner.unsharp_mask = [0.55, 0.25];
                         } else if (state.recipe.runtime.scanner.unsharp_mask[1] - 0.25).abs() < 0.05 {
@@ -207,13 +207,13 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
             changed |= studio_slider_f32(
                 ui,
                 &theme,
-                "Bildbreite (stufenlos)",
+                tr(lang, "film.frame_width"),
                 &mut state.recipe.runtime.camera.film_format_mm,
                 4.5..=240.0,
                 36.0,
                 1,
                 " mm",
-                "Kleinere Werte (z.B. 5,8 mm Super 8 oder 10,3 mm 16mm) vergrößern Korn, Halation & Weichheit proportional.",
+                tr(lang, "film.frame_width_tip"),
             );
         },
     );
@@ -222,38 +222,38 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
     section_card(
         ui,
         &theme,
-        "Kamera-Belichtung & Push/Pull",
+        tr(lang, "film.card_exposure_title"),
         None,
         |ui| {
             changed |= studio_slider_f32(
                 ui,
                 &theme,
-                "Belichtungskorrektur",
+                tr(lang, "film.exposure_ev"),
                 &mut state.recipe.runtime.camera.exposure_compensation_ev,
                 -4.0..=4.0,
                 0.0,
                 2,
                 " EV",
-                "Belichtungszugabe vor der chemischen Filmentwicklung (über-/unterbelichtetes Negativ).",
+                tr(lang, "film.exposure_ev_tip"),
             );
             changed |= ui
-                .checkbox(&mut state.recipe.runtime.camera.auto_exposure, "Kamera-Belichtungsmesser (Auto-EV)")
+                .checkbox(&mut state.recipe.runtime.camera.auto_exposure, tr(lang, "film.auto_exposure"))
                 .changed();
             if state.recipe.runtime.camera.auto_exposure {
-                let current_label = METERING_METHODS
+                let current_key = METERING_METHODS
                     .iter()
                     .find(|(id, _)| *id == state.recipe.runtime.camera.auto_exposure_method)
-                    .map(|(_, l)| *l)
-                    .unwrap_or("Mittenbetont (Standard)");
-                ui.label(RichText::new("Messmethode").small().color(theme.c_muted()));
+                    .map(|(_, k)| *k)
+                    .unwrap_or("film.meter_center_weighted");
+                ui.label(RichText::new(tr(lang, "film.metering_method")).small().color(theme.c_muted()));
                 ComboBox::from_id_salt("camera_metering_combo")
-                    .selected_text(current_label)
+                    .selected_text(tr(lang, current_key))
                     .truncate()
                     .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
-                        for &(id, label) in METERING_METHODS {
+                        for &(id, key) in METERING_METHODS {
                             if ui
-                                .selectable_label(state.recipe.runtime.camera.auto_exposure_method == id, label)
+                                .selectable_label(state.recipe.runtime.camera.auto_exposure_method == id, tr(lang, key))
                                 .clicked()
                             {
                                 state.recipe.runtime.camera.auto_exposure_method = id.to_string();
@@ -266,70 +266,70 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
             changed |= studio_slider_f32(
                 ui,
                 &theme,
-                "Push / Pull Entwicklungs-Gamma",
+                tr(lang, "film.push_pull"),
                 &mut state.recipe.runtime.film_render.density_curve_gamma,
                 0.5..=1.8,
                 1.0,
                 2,
                 "×",
-                "> 1.0 = Push-Entwicklung (höherer Kontrast & kräftigere Farben); < 1.0 = Pull-Entwicklung (weicher).",
+                tr(lang, "film.push_pull_tip"),
             );
         },
     );
 
-    // 4. Chemical DIR Couplers (edge acutance & color purity)
+    // 4. Chemical DIR Couplers
     section_card(
         ui,
         &theme,
-        "DIR-Koppler (Chemie & Kantenschärfe)",
-        Some("Steuert Farbreinheit (Interlayer-Hemmung) und chemische Kanten-Mikrokontraste (Acutance)."),
+        tr(lang, "film.card_dir_title"),
+        Some(tr(lang, "film.card_dir_sub")),
         |ui| {
             let dir = &mut state.recipe.runtime.film_render.dir_couplers;
-            changed |= ui.checkbox(&mut dir.active, "DIR-Koppler aktiv").changed();
+            changed |= ui.checkbox(&mut dir.active, tr(lang, "film.dir_active")).changed();
             if dir.active {
                 changed |= studio_slider_f64(
                     ui,
                     &theme,
-                    "Gesamtstärke",
+                    tr(lang, "film.dir_amount"),
                     &mut dir.amount,
                     0.0..=2.5,
                     1.0,
                     2,
                     "×",
-                    "Skaliert die chemische Farbkoppler-Rückwirkung insgesamt.",
+                    tr(lang, "film.dir_amount_tip"),
                 );
                 changed |= studio_slider_f64(
                     ui,
                     &theme,
-                    "Interlayer (Farbtrennung)",
+                    tr(lang, "film.dir_interlayer"),
                     &mut dir.inhibition_interlayer,
                     0.0..=2.5,
                     1.0,
                     2,
                     "×",
-                    "Höhere Werte erzeugen reinere, getrennt wirkende analoge Farben.",
+                    tr(lang, "film.dir_interlayer_tip"),
                 );
                 changed |= studio_slider_f64(
                     ui,
                     &theme,
-                    "Same-Layer (Mikrokontrast)",
+                    tr(lang, "film.dir_samelayer"),
                     &mut dir.inhibition_samelayer,
                     0.0..=2.5,
                     1.0,
                     2,
                     "×",
-                    "Steuert lokale Kantenbetonung (Mackie-Linien / Acutance).",
+                    tr(lang, "film.dir_samelayer_tip"),
                 );
                 changed |= studio_slider_f64(
                     ui,
                     &theme,
-                    "Diffusions-Radius",
+                    tr(lang, "film.dir_diffusion"),
                     &mut dir.diffusion_size_um,
                     2.0..=80.0,
                     20.0,
                     1,
                     " µm",
-                    "Räumliche Ausbreitung der Entwicklungshemmung in der Emulsion.",
+                    tr(lang, "film.dir_diffusion_tip"),
                 );
             }
         },

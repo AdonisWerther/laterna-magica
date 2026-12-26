@@ -5,6 +5,8 @@ use egui::{
     Sense, Stroke, Ui, Vec2,
 };
 
+use spektrafilm_studio::tr_fmt;
+
 use crate::theme::StudioThemeConfig;
 
 /// Handcrafted ASCII lantern-projector emblem for the Laterna Magica hero canvas & About dialog.
@@ -125,9 +127,15 @@ pub fn studio_slider_f32(
         Layout::right_to_left(Align::Center),
         |ui| {
             if is_modified {
+                let def_val_str = format!("{default_val:.decimals$}{unit}");
+                let reset_tip = tr_fmt(
+                    theme.language.resolve(),
+                    "app.slider_reset_tip",
+                    &[("val", &def_val_str)],
+                );
                 if ui
                     .small_button(RichText::new("↺").color(theme.c_muted()))
-                    .on_hover_text(format!("Auf Standard ({default_val:.decimals$}{unit}) zurücksetzen"))
+                    .on_hover_text(reset_tip)
                     .clicked()
                 {
                     *value = default_val;
@@ -545,13 +553,17 @@ pub fn pill_badge(ui: &mut Ui, text: &str, tint: Color32) {
         });
 }
 
-pub fn badge_color_for_kind(badge: &str, theme: &StudioThemeConfig) -> Color32 {
-    match badge {
-        "ORIG" => Color32::from_rgb(164, 170, 182),
-        "DIA" => Color32::from_rgb(104, 198, 232),
-        "S/W" | "S/W DIA" => Color32::from_rgb(196, 198, 206),
-        "KINO" | "KINO-PRINT" => Color32::from_rgb(240, 142, 92),
-        "PAPIER" => Color32::from_rgb(138, 204, 156),
+pub fn badge_color_for_kind(badge_key: &str, theme: &StudioThemeConfig) -> Color32 {
+    match badge_key {
+        "orig" | "ORIG" => Color32::from_rgb(164, 170, 182),
+        "slide" | "DIA" | "SLIDE" | "DIAPO" => Color32::from_rgb(104, 198, 232),
+        "bw" | "bw_slide" | "S/W" | "S/W DIA" | "B&W" | "N&B" | "B/N" => {
+            Color32::from_rgb(196, 198, 206)
+        }
+        "cinema" | "cine_print" | "KINO" | "KINO-PRINT" | "CINE" | "CINÉ" => {
+            Color32::from_rgb(240, 142, 92)
+        }
+        "paper" | "PAPIER" | "PAPER" | "PAPEL" | "CARTA" => Color32::from_rgb(138, 204, 156),
         _ => theme.c_accent(),
     }
 }

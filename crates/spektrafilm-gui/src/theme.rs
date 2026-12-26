@@ -5,6 +5,7 @@ use egui::{
     TextStyle, Visuals,
 };
 use serde::{Deserialize, Serialize};
+use spektrafilm_studio::AppLanguage;
 
 fn default_true() -> bool {
     true
@@ -54,6 +55,9 @@ pub struct StudioThemeConfig {
     /// Opacity of the smoked-glass floating panels & menus (`0.45..=1.0`; `0.78` = 22% translucent).
     #[serde(default = "default_glass_opacity")]
     pub glass_opacity: f32,
+    /// Display language preference (`auto` = OS language, or `de`/`en`/`fr`/`es`/`it`).
+    #[serde(default)]
+    pub language: AppLanguage,
 }
 
 impl Default for StudioThemeConfig {
@@ -86,6 +90,7 @@ impl StudioThemeConfig {
             canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
+            language: AppLanguage::Auto,
         }
     }
 
@@ -111,6 +116,7 @@ impl StudioThemeConfig {
             canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
+            language: AppLanguage::Auto,
         }
     }
 
@@ -136,6 +142,7 @@ impl StudioThemeConfig {
             canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
+            language: AppLanguage::Auto,
         }
     }
 

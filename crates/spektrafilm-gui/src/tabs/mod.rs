@@ -35,26 +35,27 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
             ui.set_width(mode_w);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                for (mode, label, tip) in [
+                let lang = state.lang();
+                for (mode, label_key, tip_key) in [
                     (
                         WorkflowMode::Spektrafilm,
-                        "Spektrafilm",
-                        "Reine physikalische Analogfilm-Simulation (Film + Papier/Scan)",
+                        "app.mode_spektrafilm",
+                        "app.mode_spektrafilm_tip",
                     ),
                     (
                         WorkflowMode::SpektrafilmPlusLut,
-                        "Film + LUT",
-                        "Spektrafilm kombiniert mit deiner Lumix .cube/.vlt LUT",
+                        "app.mode_film_lut",
+                        "app.mode_film_lut_tip",
                     ),
                     (
                         WorkflowMode::LutPlusAnalogOptics,
-                        "LUT + Optik",
-                        "Deine Lumix-LUT mit authentischer Halation, Diffusion, Korn & Scanner-Optik",
+                        "app.mode_lut_optics",
+                        "app.mode_lut_optics_tip",
                     ),
                 ] {
                     let active = state.recipe.mode == mode;
-                    if pill_button(ui, &theme, label, active)
-                        .on_hover_text(tip)
+                    if pill_button(ui, &theme, spektrafilm_studio::tr(lang, label_key), active)
+                        .on_hover_text(spektrafilm_studio::tr(lang, tip_key))
                         .clicked()
                     {
                         state.set_mode(mode);
@@ -69,11 +70,12 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(panel_inner_w);
         ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+        let lang = state.lang();
         for &tab in InspectorTab::ALL {
             let disabled = state.recipe.mode == WorkflowMode::LutPlusAnalogOptics
                 && matches!(tab, InspectorTab::Film | InspectorTab::Darkroom);
             let active = state.active_tab == tab;
-            if pill_button_enabled(ui, &theme, tab.label(), active, !disabled).clicked() {
+            if pill_button_enabled(ui, &theme, tab.label_for(lang), active, !disabled).clicked() {
                 state.active_tab = tab;
             }
         }
@@ -103,7 +105,7 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
 
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Doppelklick auf Regler oder ↺ setzt Einzelwert zurück")
+                RichText::new(state.tr("tab.footer_reset_hint"))
                     .small()
                     .color(theme.c_muted()),
             );

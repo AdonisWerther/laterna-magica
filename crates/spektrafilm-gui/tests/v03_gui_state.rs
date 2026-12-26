@@ -115,7 +115,7 @@ fn test_neutral_original_import_and_stock_selection() {
     // App starts in clean Original state (no film applied yet)
     assert!(!state.recipe.film_active);
     assert!(state.recipe.is_pure_passthrough());
-    assert_eq!(state.active_film_display_name(), "Kein Film (Original)");
+    assert_eq!(state.active_film_display_name(), state.tr("app.no_film_original"));
 
     // Selecting a film activates film simulation
     state.select_film_profile("kodak_portra_400");
@@ -125,7 +125,7 @@ fn test_neutral_original_import_and_stock_selection() {
     // Selecting "none" returns to Original cleanly
     state.select_film_profile("none");
     assert!(!state.recipe.film_active);
-    assert_eq!(state.active_film_display_name(), "Kein Film (Original)");
+    assert_eq!(state.active_film_display_name(), state.tr("app.no_film_original"));
 
     // Importing a new image resets to neutral Original while keeping export color space
     state.select_film_profile("fujifilm_velvia_100");
@@ -194,6 +194,38 @@ fn test_laterna_magica_tactile_theme_shadows_and_per_image_seed_randomization() 
     let lock_id = state.selected_preset_id.clone().unwrap();
     state.load_preset_by_id(&lock_id).unwrap();
     assert_eq!(state.recipe.analog_defects.scratches.seed, 54321);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_language_defaults_to_auto_and_persists_legacy_theme_json() {
+    use spektrafilm_gui::theme::StudioThemeConfig;
+    use spektrafilm_studio::{AppLanguage, ResolvedLanguage};
+
+    let tmp = std::env::temp_dir().join(format!("lm_gui_i18n_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Legacy ui_theme.json without a "language" field must cleanly default to Auto
+    let legacy_path = tmp.join("ui_theme.json");
+    std::fs::write(&legacy_path, r#"{"preset_name":"Laterna Tactile","glass_ui":true}"#).unwrap();
+    let legacy = StudioThemeConfig::load_or_default(&legacy_path);
+    assert_eq!(legacy.language, AppLanguage::Auto);
+    assert!(legacy.glass_ui);
+
+    // 2. Switching language to French persists & resolves live strings immediately
+    let store = UserStore::new(&tmp);
+    let mut state = StudioAppState::new(store, vec![], vec![]);
+    state.theme.language = AppLanguage::Fr;
+    state.theme.save(&state.store.ui_theme_path()).unwrap();
+    assert_eq!(state.lang(), ResolvedLanguage::Fr);
+    assert_eq!(state.tr("tab.darkroom"), "Labo");
+    assert_eq!(InspectorTab::Darkroom.label_for(state.lang()), "Labo");
+    assert_eq!(state.active_film_display_name(), "Sans film (Original)");
+
+    let reloaded = StudioThemeConfig::load_or_default(&state.store.ui_theme_path());
+    assert_eq!(reloaded.language, AppLanguage::Fr);
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

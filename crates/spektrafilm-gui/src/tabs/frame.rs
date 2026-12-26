@@ -1,45 +1,47 @@
 use egui::{ComboBox, RichText, Ui};
 use spektrafilm_studio::{
-    FrameAspectRatio, FrameColorMode, FrameFitMode, PaperSurfaceFinish, frame_presets,
+    FrameAspectRatio, FrameColorMode, FrameFitMode, PaperSurfaceFinish, frame_presets, tr,
+    tr_catalog, tr_fmt,
 };
 
 use crate::components::{pill_button, section_card, studio_slider_f32};
 use crate::state::StudioAppState;
 
 const ASPECT_OPTIONS: &[(FrameAspectRatio, &str)] = &[
-    (FrameAspectRatio::Original, "Original-Format"),
-    (FrameAspectRatio::Ratio1x1, "1:1 (Quadrat)"),
-    (FrameAspectRatio::Ratio4x5, "4:5 (Portrait / Galerie)"),
-    (FrameAspectRatio::Ratio5x4, "5:4 (Querformat 4×5\")"),
-    (FrameAspectRatio::Ratio3x2, "3:2 (Kleinbild)"),
-    (FrameAspectRatio::Ratio2x3, "2:3 (Hochkant)"),
-    (FrameAspectRatio::Ratio4x3, "4:3 (Mittelformat / 8mm)"),
-    (FrameAspectRatio::Ratio16x9, "16:9 (Kino)"),
-    (FrameAspectRatio::Polaroid600, "Polaroid 600 / SX-70 (88,9×106,7 mm)"),
-    (FrameAspectRatio::InstaxMini, "Instax Mini (54×86 mm)"),
-    (FrameAspectRatio::InstaxSquare, "Instax Square (72×86 mm)"),
-    (FrameAspectRatio::InstaxWide, "Instax Wide (108×86 mm)"),
+    (FrameAspectRatio::Original, "frame.aspect_original"),
+    (FrameAspectRatio::Ratio1x1, "frame.aspect_1x1"),
+    (FrameAspectRatio::Ratio4x5, "frame.aspect_4x5"),
+    (FrameAspectRatio::Ratio5x4, "frame.aspect_5x4"),
+    (FrameAspectRatio::Ratio3x2, "frame.aspect_3x2"),
+    (FrameAspectRatio::Ratio2x3, "frame.aspect_2x3"),
+    (FrameAspectRatio::Ratio4x3, "frame.aspect_4x3"),
+    (FrameAspectRatio::Ratio16x9, "frame.aspect_16x9"),
+    (FrameAspectRatio::Polaroid600, "frame.aspect_polaroid600"),
+    (FrameAspectRatio::InstaxMini, "frame.aspect_instax_mini"),
+    (FrameAspectRatio::InstaxSquare, "frame.aspect_instax_square"),
+    (FrameAspectRatio::InstaxWide, "frame.aspect_instax_wide"),
 ];
 
 const QUICK_COLORS: &[(&str, [u8; 3])] = &[
-    ("Warmweiß", [247, 244, 236]),
-    ("Reinweiß", [250, 250, 248]),
-    ("Creme", [242, 235, 220]),
-    ("Baryt Elfenbein", [238, 234, 225]),
-    ("Schiefer", [42, 44, 48]),
-    ("Schwarz", [20, 21, 23]),
+    ("frame.color_warm_white", [247, 244, 236]),
+    ("frame.color_pure_white", [250, 250, 248]),
+    ("frame.color_cream", [242, 235, 220]),
+    ("frame.color_ivory", [238, 234, 225]),
+    ("frame.color_slate", [42, 44, 48]),
+    ("frame.color_black", [20, 21, 23]),
 ];
 
 pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
     let theme = state.theme.clone();
+    let lang = state.lang();
     let mut changed = false;
 
-    // 1. Curated Paper Frame & Instant Film Presets (Polaroid / Instax / Baryta)
+    // 1. Curated Paper Frame & Instant Film Presets
     section_card(
         ui,
         &theme,
-        "Fotopapier-Rahmen & Sofortbild",
-        Some("Simulierter Abzugsrand aus dem gewählten Fotopapier oder als Polaroid / Instax Sofortbild (100% Fotoauflösung)."),
+        tr(lang, "frame.card_preset_title"),
+        Some(tr(lang, "frame.card_preset_sub")),
         |ui| {
             let presets = frame_presets();
             ui.horizontal_wrapped(|ui| {
@@ -47,8 +49,10 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 for preset in &presets {
                     let active = state.recipe.paper_frame.preset_id == preset.id
                         && state.recipe.paper_frame.active == preset.params.active;
-                    if pill_button(ui, &theme, &preset.label, active)
-                        .on_hover_text(&preset.description)
+                    let lbl = tr_catalog(lang, &format!("catalog.frame.{}.label", preset.id), &preset.label);
+                    let desc = tr_catalog(lang, &format!("catalog.frame.{}.desc", preset.id), &preset.description);
+                    if pill_button(ui, &theme, &lbl, active)
+                        .on_hover_text(&desc)
                         .clicked()
                     {
                         preset.apply_to_recipe(&mut state.recipe);
@@ -60,14 +64,14 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
             ui.add_space(6.0);
             let pf = &mut state.recipe.paper_frame;
             ui.horizontal_wrapped(|ui| {
-                if ui.checkbox(&mut pf.active, "Rahmen aktiv").changed() {
+                if ui.checkbox(&mut pf.active, tr(lang, "frame.active")).changed() {
                     if pf.active && pf.preset_id == "off" {
                         pf.preset_id = "custom".to_string();
                     }
                     changed = true;
                 }
-                if pill_button(ui, &theme, "Vorschau-Schatten", state.theme.canvas_card_shadow)
-                    .on_hover_text("Plastischen Karten-Schatten um das Bild in der Vorschau ein-/ausschalten (nicht im Export)")
+                if pill_button(ui, &theme, tr(lang, "frame.preview_shadow"), state.theme.canvas_card_shadow)
+                    .on_hover_text(tr(lang, "frame.preview_shadow_tip"))
                     .clicked()
                 {
                     state.theme.canvas_card_shadow = !state.theme.canvas_card_shadow;
@@ -82,26 +86,25 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
         section_card(
             ui,
             &theme,
-            "Seitenformat & Randdicke",
-            Some("Das Foto selbst wird nie herunterskaliert — Cover beschneidet mittig 1:1, Contain passt unbeschnitten ein."),
+            tr(lang, "frame.card_geom_title"),
+            Some(tr(lang, "frame.card_geom_sub")),
             |ui| {
                 let pf = &mut state.recipe.paper_frame;
-                let cur_aspect = ASPECT_OPTIONS
+                let cur_aspect_key = ASPECT_OPTIONS
                     .iter()
                     .find(|(a, _)| *a == pf.aspect_ratio)
-                    .map(|(_, l)| *l)
-                    .unwrap_or("Original-Format");
+                    .map(|(_, k)| *k)
+                    .unwrap_or("frame.aspect_original");
 
                 ComboBox::from_id_salt("frame_aspect_combo")
-                    .selected_text(cur_aspect)
+                    .selected_text(tr(lang, cur_aspect_key))
                     .truncate()
                     .width((ui.available_width() - 12.0).clamp(120.0, 340.0))
                     .show_ui(ui, |ui| {
-                        for &(ar, label) in ASPECT_OPTIONS {
-                            if ui.selectable_label(pf.aspect_ratio == ar, label).clicked() {
+                        for &(ar, key) in ASPECT_OPTIONS {
+                            if ui.selectable_label(pf.aspect_ratio == ar, tr(lang, key)).clicked() {
                                 pf.aspect_ratio = ar;
                                 pf.preset_id = "custom".to_string();
-                                // Automatically initialize iconic bottom chin when picking instant formats
                                 match ar {
                                     FrameAspectRatio::Polaroid600 => {
                                         pf.fit_mode = FrameFitMode::Cover;
@@ -137,17 +140,17 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-                    ui.label(RichText::new("Einpassung:").small().color(theme.c_muted()));
-                    if pill_button(ui, &theme, "Einpassen (Ganz)", pf.fit_mode == FrameFitMode::Contain)
-                        .on_hover_text("Behält 100% des Fotos unbeschnitten im Rahmen")
+                    ui.label(RichText::new(tr(lang, "frame.fit_label")).small().color(theme.c_muted()));
+                    if pill_button(ui, &theme, tr(lang, "frame.fit_contain"), pf.fit_mode == FrameFitMode::Contain)
+                        .on_hover_text(tr(lang, "frame.fit_contain_tip"))
                         .clicked()
                     {
                         pf.fit_mode = FrameFitMode::Contain;
                         pf.preset_id = "custom".to_string();
                         changed = true;
                     }
-                    if pill_button(ui, &theme, "Zuschneiden (Fenster)", pf.fit_mode == FrameFitMode::Cover)
-                        .on_hover_text("Beschneidet mittig exakt auf das Bildfenster (Standard für Polaroid/Instax)")
+                    if pill_button(ui, &theme, tr(lang, "frame.fit_cover"), pf.fit_mode == FrameFitMode::Cover)
+                        .on_hover_text(tr(lang, "frame.fit_cover_tip"))
                         .clicked()
                     {
                         pf.fit_mode = FrameFitMode::Cover;
@@ -158,34 +161,14 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
 
                 ui.add_space(6.0);
                 let mut thick_pct = pf.border_thickness * 100.0;
-                if studio_slider_f32(
-                    ui,
-                    &theme,
-                    "Randdicke (Seite & Oben)",
-                    &mut thick_pct,
-                    0.0..=35.0,
-                    5.5,
-                    1,
-                    " %",
-                    "Rahmenbreite relativ zur kurzen Kante des Fotos.",
-                ) {
+                if studio_slider_f32(ui, &theme, tr(lang, "frame.thickness"), &mut thick_pct, 0.0..=35.0, 5.5, 1, " %", tr(lang, "frame.thickness_tip")) {
                     pf.border_thickness = (thick_pct / 100.0).clamp(0.0, 0.35);
                     pf.preset_id = "custom".to_string();
                     changed = true;
                 }
 
                 let mut chin_pct = pf.bottom_chin_extra * 100.0;
-                if studio_slider_f32(
-                    ui,
-                    &theme,
-                    "Unterer Zusatzrand (Sofortbild / Galerie)",
-                    &mut chin_pct,
-                    0.0..=35.0,
-                    0.0,
-                    1,
-                    " %",
-                    "Verbreitert den unteren Rand für Polaroid-, Instax- oder Ausstellungs-Optik.",
-                ) {
+                if studio_slider_f32(ui, &theme, tr(lang, "frame.bottom_chin"), &mut chin_pct, 0.0..=35.0, 0.0, 1, " %", tr(lang, "frame.bottom_chin_tip")) {
                     pf.bottom_chin_extra = (chin_pct / 100.0).clamp(0.0, 0.35);
                     pf.preset_id = "custom".to_string();
                     changed = true;
@@ -197,18 +180,18 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
         section_card(
             ui,
             &theme,
-            "Fotopapier-Farbe & Oberfläche",
-            Some("Nutzt den echten gemessenen Papierweiß-Ton aus dem aktiven Fotopapier (Tab Labor) oder eine freie Farbe."),
+            tr(lang, "frame.card_mat_title"),
+            Some(tr(lang, "frame.card_mat_sub")),
             |ui| {
                 let pf = &mut state.recipe.paper_frame;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-                    for (mode, label) in [
-                        (FrameColorMode::SelectedPaper, "Gewähltes Fotopapier"),
-                        (FrameColorMode::PaperTinted, "Papier getönt"),
-                        (FrameColorMode::CustomColor, "Freie Farbe"),
+                    for (mode, key) in [
+                        (FrameColorMode::SelectedPaper, "frame.color_selected_paper"),
+                        (FrameColorMode::PaperTinted, "frame.color_tinted"),
+                        (FrameColorMode::CustomColor, "frame.color_custom"),
                     ] {
-                        if pill_button(ui, &theme, label, pf.color_mode == mode).clicked() {
+                        if pill_button(ui, &theme, tr(lang, key), pf.color_mode == mode).clicked() {
                             pf.color_mode = mode;
                             pf.preset_id = "custom".to_string();
                             changed = true;
@@ -219,13 +202,13 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 if pf.color_mode != FrameColorMode::SelectedPaper {
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Rahmenfarbe:").small().color(theme.c_muted()));
+                        ui.label(RichText::new(tr(lang, "frame.color_label")).small().color(theme.c_muted()));
                         if ui.color_edit_button_srgb(&mut pf.custom_color_srgb).changed() {
                             pf.preset_id = "custom".to_string();
                             changed = true;
                         }
-                        for &(name, rgb) in QUICK_COLORS {
-                            if pill_button(ui, &theme, name, pf.custom_color_srgb == rgb).clicked() {
+                        for &(key, rgb) in QUICK_COLORS {
+                            if pill_button(ui, &theme, tr(lang, key), pf.custom_color_srgb == rgb).clicked() {
                                 pf.custom_color_srgb = rgb;
                                 pf.preset_id = "custom".to_string();
                                 changed = true;
@@ -239,26 +222,26 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                         .as_deref()
                         .and_then(|id| state.print_catalog.iter().find(|p| p.id == id))
                         .map(|p| p.display_name.clone())
-                        .unwrap_or_else(|| "Auto (passendes Fotopapier zum Film)".to_string());
+                        .unwrap_or_else(|| tr(lang, "frame.paper_base_auto").to_string());
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new(format!("Papier-Basis: {active_paper}"))
+                        RichText::new(tr_fmt(lang, "frame.paper_base_label", &[("paper", &active_paper)]))
                             .small()
                             .color(theme.c_secondary()),
                     );
                 }
 
                 ui.add_space(6.0);
-                ui.label(RichText::new("Papier-Oberfläche").small().color(theme.c_muted()));
+                ui.label(RichText::new(tr(lang, "frame.surface_label")).small().color(theme.c_muted()));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-                    for (finish, label) in [
-                        (PaperSurfaceFinish::BarytaFiber, "Baryt-Faser"),
-                        (PaperSurfaceFinish::RcPearl, "PE-Perle"),
-                        (PaperSurfaceFinish::InstantGloss, "Sofortbild-Glanz"),
-                        (PaperSurfaceFinish::MatteCotton, "Baumwoll-Matt"),
+                    for (finish, key) in [
+                        (PaperSurfaceFinish::BarytaFiber, "frame.finish_baryta"),
+                        (PaperSurfaceFinish::RcPearl, "frame.finish_rc_pearl"),
+                        (PaperSurfaceFinish::InstantGloss, "frame.finish_instant_gloss"),
+                        (PaperSurfaceFinish::MatteCotton, "frame.finish_matte_cotton"),
                     ] {
-                        if pill_button(ui, &theme, label, pf.surface_finish == finish).clicked() {
+                        if pill_button(ui, &theme, tr(lang, key), pf.surface_finish == finish).clicked() {
                             pf.surface_finish = finish;
                             pf.preset_id = "custom".to_string();
                             changed = true;
@@ -267,32 +250,12 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 });
 
                 ui.add_space(6.0);
-                if studio_slider_f32(
-                    ui,
-                    &theme,
-                    "Papierstruktur / Faser",
-                    &mut pf.paper_texture,
-                    0.0..=1.0,
-                    0.35,
-                    2,
-                    "",
-                    "Feine physikalische Papierkorn- und Fasermikrostruktur im Rand.",
-                ) {
+                if studio_slider_f32(ui, &theme, tr(lang, "frame.texture"), &mut pf.paper_texture, 0.0..=1.0, 0.35, 2, "", tr(lang, "frame.texture_tip")) {
                     pf.preset_id = "custom".to_string();
                     changed = true;
                 }
 
-                if studio_slider_f32(
-                    ui,
-                    &theme,
-                    "Vertiefte Bildfenster-Kante",
-                    &mut pf.inner_bevel,
-                    0.0..=1.0,
-                    0.35,
-                    2,
-                    "",
-                    "Plastischer Schatten- und Lichtkanten-Übergang zwischen Papierrahmen und Foto.",
-                ) {
+                if studio_slider_f32(ui, &theme, tr(lang, "frame.inner_bevel"), &mut pf.inner_bevel, 0.0..=1.0, 0.35, 2, "", tr(lang, "frame.inner_bevel_tip")) {
                     pf.preset_id = "custom".to_string();
                     changed = true;
                 }

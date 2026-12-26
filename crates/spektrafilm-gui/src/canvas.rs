@@ -163,7 +163,7 @@ pub fn show_canvas(
             draw_hud_pill(
                 &painter,
                 fit_orig.left_top() + Vec2::new(12.0, 12.0),
-                "ORIGINAL (Leertaste)",
+                state.tr("canvas.original_space"),
                 accent,
             );
         } else {
@@ -197,11 +197,17 @@ pub fn show_canvas(
                 accent,
             );
 
-            draw_hud_pill(&painter, img_rect.left_top() + Vec2::new(12.0, 12.0), "ORIGINAL", theme.c_muted());
             draw_hud_pill(
                 &painter,
-                Pos2::new((img_rect.right() - 88.0).max(sx + 10.0), img_rect.top() + 12.0),
-                "ANALOG",
+                img_rect.left_top() + Vec2::new(12.0, 12.0),
+                state.tr("canvas.original_badge"),
+                theme.c_muted(),
+            );
+            let analog_lbl = state.tr("canvas.analog_badge");
+            draw_hud_pill(
+                &painter,
+                Pos2::new((img_rect.right() - 100.0).max(sx + 10.0), img_rect.top() + 12.0),
+                analog_lbl,
                 accent,
             );
         } else {
@@ -275,8 +281,12 @@ pub fn show_canvas(
         .image_dims
         .map(|(w, h)| format!("{w}×{h}"))
         .unwrap_or_default();
+    let mm_str = format!("{format_mm:.1}");
     let hud = if state.preview_rendering {
-        format!("● Rendert Vorschau…  ·  {stock_name}  ·  {format_mm:.1} mm")
+        state.tr_fmt(
+            "canvas.rendering_hud",
+            &[("stock", &stock_name), ("mm", &mm_str)],
+        )
     } else {
         let ms = state
             .last_render_ms
@@ -356,21 +366,21 @@ fn draw_empty_welcome(painter: &egui::Painter, rect: Rect, state: &StudioAppStat
     painter.text(
         center + Vec2::new(0.0, card_h * 0.20),
         Align2::CENTER_CENTER,
-        "Physikalische Analogfilm-Dunkelkammer · Spektrafilm",
+        state.tr("canvas.welcome_tagline"),
         FontId::proportional((12.5 * scale).max(10.0)),
         theme.c_muted(),
     );
     painter.text(
         center + Vec2::new(0.0, card_h * 0.30),
         Align2::CENTER_CENTER,
-        "Foto (.RW2, .DNG, .JPG, .PNG) oder LUT (.cube/.vlt) ablegen",
+        state.tr("canvas.welcome_drop"),
         FontId::proportional((12.8 * scale).max(10.0)),
         theme.c_text(),
     );
     painter.text(
         center + Vec2::new(0.0, card_h * 0.39),
         Align2::CENTER_CENTER,
-        "90 Profile  ·  Polaroid & Instax  ·  100% Originalauflösung",
+        state.tr("canvas.welcome_features"),
         FontId::proportional((11.2 * scale).max(9.5)),
         theme.c_muted(),
     );

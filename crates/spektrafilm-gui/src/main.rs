@@ -29,7 +29,7 @@ use spektrafilm_studio::{
     StudioEngine, StudioRecipe, UserStore, WorkingColorSpace, check_github_latest_release,
     download_and_install_release, encode_linear_rec2020_to_space, import_profile_json,
     import_spektrafilm_archive, import_spektrafilm_directory, is_raw_extension, load_image,
-    render_image_tiled_with_depth, reset_overlay, rollback_overlay, save_image,
+    render_image_tiled_with_depth, reset_overlay, rollback_overlay, save_image, tr, tr_fmt,
 };
 
 const PREVIEW_MAX_DIM: u32 = 1600;
@@ -236,7 +236,8 @@ impl SpektrafilmStudioApp {
             DroppedFileKind::Image => self.spawn_load_image(path.to_path_buf(), ctx.clone()),
             DroppedFileKind::Lut => {
                 if let Err(e) = self.state.import_lut_file(path) {
-                    self.state.error_message = Some(format!("LUT-Import fehlgeschlagen: {e:#}"));
+                    let es = format!("{e:#}");
+                    self.state.error_message = Some(self.state.tr_fmt("status.err_lut_import", &[("error", &es)]));
                 }
             }
             DroppedFileKind::Recipe => {
@@ -246,7 +247,8 @@ impl SpektrafilmStudioApp {
                         rec.randomize_defect_seeds();
                         self.state.recipe = rec;
                         self.state.mark_dirty();
-                        self.state.status_message = format!("Rezept geladen: {}", path.display());
+                        let ps = path.display().to_string();
+                        self.state.status_message = self.state.tr_fmt("status.recipe_loaded", &[("path", &ps)]);
                         return;
                     }
                 }
@@ -254,12 +256,13 @@ impl SpektrafilmStudioApp {
                 match import_profile_json(path, &overlay) {
                     Ok(summary) => {
                         self.reload_profile_catalogs();
-                        self.state.status_message =
-                            format!("Spektrafilm-Profil importiert: {}", summary.display_name);
+                        self.state.status_message = self.state.tr_fmt(
+                            "status.profile_imported",
+                            &[("name", &summary.display_name)],
+                        );
                     }
                     Err(e) => {
-                        self.state.error_message =
-                            Some(format!("JSON weder Rezept noch Spektrafilm-Profil: {e:#}"));
+                        self.state.error_message = Some(format!("{e:#}"));
                     }
                 }
             }
@@ -269,10 +272,10 @@ impl SpektrafilmStudioApp {
                     self.state.recipe = rec;
                     self.state.refresh_user_library();
                     self.state.mark_dirty();
-                    self.state.status_message = "Preset-Bundle importiert".to_string();
+                    self.state.status_message = self.state.tr("status.bundle_imported").to_string();
                 }
                 Err(e) => {
-                    self.state.error_message = Some(format!("Bundle-Import fehlgeschlagen: {e:#}"));
+                    self.state.error_message = Some(format!("{e:#}"));
                 }
             },
             DroppedFileKind::SpektrafilmArchive => {
@@ -280,21 +283,23 @@ impl SpektrafilmStudioApp {
                 match import_spektrafilm_archive(path, &overlay, None) {
                     Ok(rep) => {
                         self.reload_profile_catalogs();
-                        self.state.status_message = format!(
-                            "Spektrafilm-Update installiert: {} Profile, {} Assets ({})",
-                            rep.profiles_imported, rep.assets_imported, rep.source_label
+                        let p_cnt = rep.profiles_imported.to_string();
+                        let a_cnt = rep.assets_imported.to_string();
+                        self.state.status_message = self.state.tr_fmt(
+                            "status.archive_imported",
+                            &[("profiles", &p_cnt), ("assets", &a_cnt), ("source", &rep.source_label)],
                         );
                         self.state.mark_dirty();
                     }
                     Err(e) => {
-                        self.state.error_message =
-                            Some(format!("Spektrafilm-Archiv konnte nicht importiert werden: {e:#}"));
+                        self.state.error_message = Some(format!("{e:#}"));
                     }
                 }
             }
             DroppedFileKind::Unsupported => {
+                let ps = path.display().to_string();
                 self.state.error_message =
-                    Some(format!("Dateityp nicht unterstützt: {}", path.display()));
+                    Some(self.state.tr_fmt("status.err_unsupported", &[("path", &ps)]));
             }
         }
     }
@@ -306,10 +311,9 @@ impl SpektrafilmStudioApp {
             .recipe
             .input_color_space_override
             .unwrap_or(self.state.recipe.export.output_color_space);
-        self.state.status_message = format!(
-            "Lade {}…",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        );
+        let lang = self.state.lang();
+        let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        self.state.status_message = tr_fmt(lang, "status.loading_file", &[("name", &fname)]);
         self.state.preview_rendering = true;
         std::thread::spawn(move || {
             match load_image(&path, fallback) {
@@ -327,8 +331,11 @@ impl SpektrafilmStudioApp {
                     });
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!(
-                        "Bild konnte nicht geladen werden: {e:#}"
+                    let es = format!("{e:#}");
+                    let _ = tx.send(WorkerMsg::Error(tr_fmt(
+                        lang,
+                        "status.err_load_image",
+                        &[("error", &es)],
                     )));
                 }
             }
@@ -383,12 +390,11 @@ impl SpektrafilmStudioApp {
         let tx = self.tx.clone();
         let cancel = self.cancel_export.clone();
         cancel.store(false, Ordering::Relaxed);
+        let lang = self.state.lang();
         self.busy_export = true;
         self.state.export_progress = Some(0.02);
-        self.state.status_message = format!(
-            "Exportiere 100% Originalauflösung nach {}…",
-            out_path.display()
-        );
+        let out_disp = out_path.display().to_string();
+        self.state.status_message = tr_fmt(lang, "status.exporting_full", &[("path", &out_disp)]);
 
         std::thread::spawn(move || {
             if recipe.export.backend == ExportBackend::CpuF64 {
@@ -403,14 +409,23 @@ impl SpektrafilmStudioApp {
                         depth_path.as_deref(),
                         &cancel,
                     ) {
-                        Ok(msg) => {
+                        Ok(_) => {
+                            let ps = out_path.display().to_string();
+                            let msg = tr_fmt(
+                                lang,
+                                "status.exported_f64_ok",
+                                &[("cs", recipe.export.output_color_space.display_name()), ("path", &ps)],
+                            );
                             let _ = tx.send(WorkerMsg::JobFinished(msg));
                             ctx.request_repaint();
                             return;
                         }
                         Err(e) => {
-                            let _ = tx.send(WorkerMsg::Error(format!(
-                                "f64 Referenz-Export fehlgeschlagen: {e:#}"
+                            let es = format!("{e:#}");
+                            let _ = tx.send(WorkerMsg::Error(tr_fmt(
+                                lang,
+                                "status.err_export_f64",
+                                &[("error", &es)],
                             )));
                             ctx.request_repaint();
                             return;
@@ -468,14 +483,29 @@ impl SpektrafilmStudioApp {
             });
             match res {
                 Ok((w, h, ms)) => {
-                    let _ = tx.send(WorkerMsg::JobFinished(format!(
-                        "Exportiert ({w}×{h} px, {}, {ms} ms): {}",
-                        recipe.export.output_color_space.display_name(),
-                        out_path.display()
+                    let ws = w.to_string();
+                    let hs = h.to_string();
+                    let mss = ms.to_string();
+                    let ps = out_path.display().to_string();
+                    let _ = tx.send(WorkerMsg::JobFinished(tr_fmt(
+                        lang,
+                        "status.exported_ok",
+                        &[
+                            ("w", &ws),
+                            ("h", &hs),
+                            ("cs", recipe.export.output_color_space.display_name()),
+                            ("ms", &mss),
+                            ("path", &ps),
+                        ],
                     )));
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!("Export fehlgeschlagen: {e:#}")));
+                    let es = format!("{e:#}");
+                    let _ = tx.send(WorkerMsg::Error(tr_fmt(
+                        lang,
+                        "status.err_export",
+                        &[("error", &es)],
+                    )));
                 }
             }
             ctx.request_repaint();
@@ -495,22 +525,25 @@ impl SpektrafilmStudioApp {
         let tx = self.tx.clone();
         let cancel = self.cancel_export.clone();
         cancel.store(false, Ordering::Relaxed);
+        let lang = self.state.lang();
         self.busy_export = true;
-        self.state.status_message = "Stapelverarbeitung läuft…".to_string();
+        self.state.status_message = tr(lang, "status.batch_running").to_string();
 
         std::thread::spawn(move || {
             let res = run_batch(&engine, &store, &in_dir, &out_dir, &recipe, &cancel);
             match res {
                 Ok((done, total, cancelled)) => {
+                    let ds = done.to_string();
+                    let ts = total.to_string();
                     let msg = if cancelled {
-                        format!("Batch abgebrochen ({done}/{total} Bilder exportiert).")
+                        tr_fmt(lang, "status.batch_cancelled", &[("done", &ds), ("total", &ts)])
                     } else {
-                        format!("Batch fertig: {done} Bild(er) in 100% Originalauflösung exportiert.")
+                        tr_fmt(lang, "status.batch_done", &[("done", &ds)])
                     };
                     let _ = tx.send(WorkerMsg::JobFinished(msg));
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!("Batch-Fehler: {e:#}")));
+                    let _ = tx.send(WorkerMsg::Error(format!("{e:#}")));
                 }
             }
             ctx.request_repaint();
@@ -523,22 +556,24 @@ impl SpektrafilmStudioApp {
         let store = self.state.store.clone();
         let space = self.state.s9_export_space;
         let size = self.state.s9_export_size;
+        let lang = self.state.lang();
         let tx = self.tx.clone();
         self.busy_export = true;
-        self.state.status_message = format!("Backe {size}³ Lumix S9 .cube…");
+        let sz = size.to_string();
+        self.state.status_message = tr_fmt(lang, "status.s9_baking", &[("size", &sz)]);
 
         std::thread::spawn(move || {
             match engine.bake_lumix_lut(&recipe, &store, space, size, &out_path) {
                 Ok(()) => {
-                    let _ = tx.send(WorkerMsg::JobFinished(format!(
-                        "Lumix S9 LUT exportiert ({size}³): {}",
-                        out_path.display()
+                    let ps = out_path.display().to_string();
+                    let _ = tx.send(WorkerMsg::JobFinished(tr_fmt(
+                        lang,
+                        "status.s9_done",
+                        &[("size", &sz), ("path", &ps)],
                     )));
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!(
-                        "LUT-Export fehlgeschlagen: {e:#}"
-                    )));
+                    let _ = tx.send(WorkerMsg::Error(format!("{e:#}")));
                 }
             }
             ctx.request_repaint();
@@ -547,18 +582,17 @@ impl SpektrafilmStudioApp {
 
     fn spawn_github_check(&mut self, ctx: egui::Context) {
         let repo = self.state.updater_repo.clone();
+        let lang = self.state.lang();
         let tx = self.tx.clone();
         self.state.updater_busy = true;
-        self.state.updater_status = Some(format!("Prüfe GitHub ({repo})…"));
+        self.state.updater_status = Some(tr_fmt(lang, "status.gh_checking", &[("repo", &repo)]));
         std::thread::spawn(move || {
             match check_github_latest_release(&repo) {
                 Ok(info) => {
                     let _ = tx.send(WorkerMsg::GithubReleaseFound(info));
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!(
-                        "GitHub-Prüfung fehlgeschlagen: {e:#}"
-                    )));
+                    let _ = tx.send(WorkerMsg::Error(format!("{e:#}")));
                 }
             }
             ctx.request_repaint();
@@ -570,24 +604,27 @@ impl SpektrafilmStudioApp {
             return;
         };
         let overlay = self.state.store.spektrafilm_overlay_dir();
+        let lang = self.state.lang();
         let tx = self.tx.clone();
         self.state.updater_busy = true;
-        self.state.updater_status = Some(format!(
-            "Lade {} ({}) herunter…",
-            release.repo, release.tag_name
+        self.state.updater_status = Some(tr_fmt(
+            lang,
+            "status.gh_downloading",
+            &[("repo", &release.repo), ("tag", &release.tag_name)],
         ));
         std::thread::spawn(move || {
             match download_and_install_release(&release, &overlay) {
                 Ok(rep) => {
-                    let _ = tx.send(WorkerMsg::SpektrafilmUpdated(format!(
-                        "Update installiert: {} Profile, {} Assets aus {}",
-                        rep.profiles_imported, rep.assets_imported, rep.source_label
+                    let ps = rep.profiles_imported.to_string();
+                    let as_ = rep.assets_imported.to_string();
+                    let _ = tx.send(WorkerMsg::SpektrafilmUpdated(tr_fmt(
+                        lang,
+                        "status.archive_imported",
+                        &[("profiles", &ps), ("assets", &as_), ("source", &rep.source_label)],
                     )));
                 }
                 Err(e) => {
-                    let _ = tx.send(WorkerMsg::Error(format!(
-                        "Spektrafilm-Update fehlgeschlagen: {e:#}"
-                    )));
+                    let _ = tx.send(WorkerMsg::Error(format!("{e:#}")));
                 }
             }
             ctx.request_repaint();
@@ -620,11 +657,12 @@ impl SpektrafilmStudioApp {
                     ));
                     self.loaded_image = Some(Arc::from(loaded));
                     self.preview_input = Some(preview_input);
-                    self.state.status_message = format!(
-                        "Original geladen: {} ({}×{}) — wähle rechts einen Film oder Look",
-                        path.file_name().unwrap_or_default().to_string_lossy(),
-                        self.state.image_dims.unwrap().0,
-                        self.state.image_dims.unwrap().1
+                    let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let w_s = self.state.image_dims.unwrap().0.to_string();
+                    let h_s = self.state.image_dims.unwrap().1.to_string();
+                    self.state.status_message = self.state.tr_fmt(
+                        "status.original_loaded",
+                        &[("name", &fname), ("w", &w_s), ("h", &h_s)],
                     );
                     self.spawn_preview_render(ctx.clone());
                 }
@@ -657,9 +695,9 @@ impl SpektrafilmStudioApp {
                 }
                 WorkerMsg::GithubReleaseFound(info) => {
                     self.state.updater_busy = false;
-                    self.state.updater_status = Some(format!(
-                        "Gefunden: {} ({}) — bereit zum Installieren",
-                        info.name, info.tag_name
+                    self.state.updater_status = Some(self.state.tr_fmt(
+                        "status.gh_found",
+                        &[("name", &info.name), ("tag", &info.tag_name)],
                     ));
                     self.state.updater_remote = Some(info);
                 }
@@ -682,6 +720,7 @@ impl SpektrafilmStudioApp {
     }
 
     fn show_top_bar_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme_cfg: &StudioThemeConfig) {
+        let lang = self.state.lang();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             ui.label(
@@ -699,7 +738,7 @@ impl SpektrafilmStudioApp {
             );
             ui.add_space(4.0);
 
-            if pill_button(ui, theme_cfg, "Öffnen…", false).clicked() {
+            if pill_button(ui, theme_cfg, tr(lang, "app.open"), false).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter(
                         "Fotos & RAW",
@@ -713,24 +752,20 @@ impl SpektrafilmStudioApp {
                     self.handle_file_path(&path, ctx);
                 }
             }
-            if pill_button(ui, theme_cfg, "Batch…", false).clicked() {
+            if pill_button(ui, theme_cfg, tr(lang, "app.batch"), false).clicked() {
                 self.state.show_batch_dialog = true;
             }
 
-            let tip_undo = format!(
-                "Rückgängig (Strg+Z) · {} Schritt(e)",
-                self.state.undo_count()
-            );
+            let undo_cnt = self.state.undo_count().to_string();
+            let tip_undo = tr_fmt(lang, "app.undo_tip", &[("count", &undo_cnt)]);
             if pill_button_enabled(ui, theme_cfg, "↶", false, self.state.can_undo())
                 .on_hover_text(tip_undo)
                 .clicked()
             {
                 self.state.undo();
             }
-            let tip_redo = format!(
-                "Wiederholen (Strg+Y) · {} Schritt(e)",
-                self.state.redo_count()
-            );
+            let redo_cnt = self.state.redo_count().to_string();
+            let tip_redo = tr_fmt(lang, "app.redo_tip", &[("count", &redo_cnt)]);
             if pill_button_enabled(ui, theme_cfg, "↷", false, self.state.can_redo())
                 .on_hover_text(tip_redo)
                 .clicked()
@@ -738,15 +773,15 @@ impl SpektrafilmStudioApp {
                 self.state.redo();
             }
             if pill_button(ui, theme_cfg, "↺", false)
-                .on_hover_text("Alle Bearbeitungen auf Standard zurücksetzen (mit Strg+Z widerrufbar)")
+                .on_hover_text(tr(lang, "app.reset_all_tip"))
                 .clicked()
             {
                 self.state.reset_recipe_keep_export();
             }
 
             let split_active = self.state.compare_mode == CompareMode::Split;
-            if pill_button(ui, theme_cfg, "Split", split_active)
-                .on_hover_text("Vorher/Nachher Split-Ansicht (oder Leertaste gedrückt halten)")
+            if pill_button(ui, theme_cfg, tr(lang, "app.split"), split_active)
+                .on_hover_text(tr(lang, "app.split_tip"))
                 .clicked()
             {
                 self.state.compare_mode = if split_active {
@@ -755,14 +790,14 @@ impl SpektrafilmStudioApp {
                     CompareMode::Split
                 };
             }
-            if pill_button(ui, theme_cfg, "Fit", false).clicked() {
+            if pill_button(ui, theme_cfg, tr(lang, "app.fit"), false).clicked() {
                 self.state.reset_view();
             }
-            if pill_button(ui, theme_cfg, "1:1", false).clicked() {
+            if pill_button(ui, theme_cfg, tr(lang, "app.actual_pixels"), false).clicked() {
                 self.state.zoom_to_actual_pixels();
             }
-            if pill_button(ui, theme_cfg, "Hist", self.state.show_histogram)
-                .on_hover_text("Live RGB/Luminanz-Histogramm ein-/ausblenden")
+            if pill_button(ui, theme_cfg, tr(lang, "app.hist"), self.state.show_histogram)
+                .on_hover_text(tr(lang, "app.hist_tip"))
                 .clicked()
             {
                 self.state.show_histogram = !self.state.show_histogram;
@@ -786,7 +821,7 @@ impl SpektrafilmStudioApp {
             if accent_button(
                 ui,
                 theme_cfg,
-                "Export (100%)",
+                tr(lang, "app.export_100"),
                 self.loaded_image.is_some() && !self.busy_export,
             )
             .clicked()
@@ -794,16 +829,20 @@ impl SpektrafilmStudioApp {
                 self.state.show_export_dialog = true;
             }
             if theme_cfg.glass_ui {
-                let panel_lbl = if self.state.inspector_collapsed { "‹ Panel" } else { "Panel ›" };
+                let panel_lbl = if self.state.inspector_collapsed {
+                    tr(lang, "app.panel_show")
+                } else {
+                    tr(lang, "app.panel_hide")
+                };
                 if pill_button(ui, theme_cfg, panel_lbl, !self.state.inspector_collapsed)
-                    .on_hover_text("Schwebenden Inspector ein-/ausklappen für freie Vollbild-Ansicht")
+                    .on_hover_text(tr(lang, "app.panel_tip"))
                     .clicked()
                 {
                     self.state.inspector_collapsed = !self.state.inspector_collapsed;
                 }
             }
             if pill_button(ui, theme_cfg, "?", false)
-                .on_hover_text("Über Laterna Magica & Lizenzen")
+                .on_hover_text(tr(lang, "app.about_tip"))
                 .clicked()
             {
                 self.state.show_about_dialog = true;
@@ -812,9 +851,10 @@ impl SpektrafilmStudioApp {
     }
 
     fn show_status_bar_contents(&mut self, ui: &mut egui::Ui, theme_cfg: &StudioThemeConfig) {
+        let lang = self.state.lang();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
-                RichText::new("100% Originalauflösung")
+                RichText::new(tr(lang, "app.full_res_badge"))
                     .small()
                     .strong()
                     .color(theme_cfg.c_accent()),
@@ -838,9 +878,9 @@ impl SpektrafilmStudioApp {
                 );
             }
             if self.busy_export {
-                if ui.small_button("Abbrechen").clicked() {
+                if ui.small_button(tr(lang, "app.cancel")).clicked() {
                     self.cancel_export.store(true, Ordering::Relaxed);
-                    self.state.status_message = "Abbruch angefordert…".to_string();
+                    self.state.status_message = tr(lang, "status.cancel_requested").to_string();
                 }
                 if let Some(p) = self.state.export_progress {
                     ui.add(
@@ -852,9 +892,10 @@ impl SpektrafilmStudioApp {
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 if let Some(err) = &self.state.error_message {
+                    let err_txt = tr_fmt(lang, "app.error_prefix", &[("error", err)]);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("Fehler: {err}"))
+                            RichText::new(err_txt)
                                 .small()
                                 .color(Color32::from_rgb(245, 110, 110)),
                         )
@@ -906,12 +947,12 @@ impl SpektrafilmStudioApp {
                 {
                     match self.state.store.export_preset_bundle(&self.state.recipe, &out) {
                         Ok(()) => {
+                            let ps = out.display().to_string();
                             self.state.status_message =
-                                format!("Bundle gespeichert: {}", out.display());
+                                self.state.tr_fmt("status.bundle_saved", &[("path", &ps)]);
                         }
                         Err(e) => {
-                            self.state.error_message =
-                                Some(format!("Bundle-Export fehlgeschlagen: {e:#}"));
+                            self.state.error_message = Some(format!("{e:#}"));
                         }
                     }
                 }
@@ -994,7 +1035,7 @@ impl SpektrafilmStudioApp {
                 match rollback_overlay(&overlay) {
                     Ok(()) => {
                         self.reload_profile_catalogs();
-                        self.state.updater_status = Some("Vorheriger Stand wiederhergestellt.".into());
+                        self.state.updater_status = Some(self.state.tr("status.overlay_rollback").into());
                         self.state.mark_dirty();
                     }
                     Err(e) => self.state.error_message = Some(format!("{e:#}")),
@@ -1005,7 +1046,7 @@ impl SpektrafilmStudioApp {
                 match reset_overlay(&overlay) {
                     Ok(()) => {
                         self.reload_profile_catalogs();
-                        self.state.updater_status = Some("Auf gebündelte Standard-Profile zurückgesetzt.".into());
+                        self.state.updater_status = Some(self.state.tr("status.overlay_reset").into());
                         self.state.mark_dirty();
                     }
                     Err(e) => self.state.error_message = Some(format!("{e:#}")),
@@ -1013,7 +1054,7 @@ impl SpektrafilmStudioApp {
             }
             PanelAction::LoadDepthMapDialog => {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Tiefenkarte (.png, .jpg, .tif)", &["png", "jpg", "jpeg", "tif", "tiff"])
+                    .add_filter("Depth Map (.png, .jpg, .tif)", &["png", "jpg", "jpeg", "tif", "tiff"])
                     .pick_file()
                 {
                     match DepthMapBuf::from_image_file(&path) {
@@ -1027,12 +1068,14 @@ impl SpektrafilmStudioApp {
                             self.state.depth_map_name = Some(name.clone());
                             self.state.recipe.vintage_bokeh.depth_source = DepthSource::ExternalMap;
                             self.state.recipe.vintage_bokeh.active = true;
-                            self.state.status_message = format!("Tiefenkarte geladen: {name}");
+                            self.state.status_message =
+                                self.state.tr_fmt("status.depth_loaded", &[("name", &name)]);
                             self.state.mark_dirty();
                         }
                         Err(e) => {
+                            let es = format!("{e:#}");
                             self.state.error_message =
-                                Some(format!("Tiefenkarte konnte nicht geladen werden: {e:#}"));
+                                Some(self.state.tr_fmt("status.err_depth_load", &[("error", &es)]));
                         }
                     }
                 }
@@ -1041,7 +1084,7 @@ impl SpektrafilmStudioApp {
                 self.depth_map = None;
                 self.state.depth_map_name = None;
                 self.state.recipe.vintage_bokeh.depth_source = DepthSource::RadialZone;
-                self.state.status_message = "Tiefenkarte entfernt (Optische Fokus-Zone aktiv)".into();
+                self.state.status_message = self.state.tr("status.depth_cleared").into();
                 self.state.mark_dirty();
             }
         }
@@ -1215,7 +1258,7 @@ impl eframe::App for SpektrafilmStudioApp {
                             .shadow(glass_shadow)
                             .inner_margin(Margin::symmetric(6, 5))
                             .show(ui, |ui| {
-                                if pill_button(ui, &theme_cfg, "‹ Inspector", false).clicked() {
+                                if pill_button(ui, &theme_cfg, self.state.tr("app.inspector_show"), false).clicked() {
                                     self.state.inspector_collapsed = false;
                                 }
                             });

@@ -1,4 +1,5 @@
 use egui::{ComboBox, RichText, Ui};
+use spektrafilm_studio::{tr, tr_catalog};
 
 use crate::components::{
     badge_color_for_kind, pill_badge, section_card, studio_slider_f32, studio_slider_f64,
@@ -6,10 +7,10 @@ use crate::components::{
 use crate::state::StudioAppState;
 
 const ILLUMINANTS: &[(&str, &str)] = &[
-    ("TH-KG3", "TH-KG3 (Halogen + Wärmeschutz — Standard)"),
-    ("D50", "D50 (Normlicht 5000 K)"),
-    ("D55", "D55 (Tageslicht 5500 K)"),
-    ("D65", "D65 (Kühles Tageslicht 6500 K)"),
+    ("TH-KG3", "darkroom.illu_th_kg3"),
+    ("D50", "darkroom.illu_d50"),
+    ("D55", "darkroom.illu_d55"),
+    ("D65", "darkroom.illu_d65"),
 ];
 
 const DIFFUSION_FAMILIES: &[(&str, &str)] = &[
@@ -21,6 +22,7 @@ const DIFFUSION_FAMILIES: &[(&str, &str)] = &[
 
 pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
     let theme = state.theme.clone();
+    let lang = state.lang();
     let mut changed = false;
 
     let is_positive = state.active_film_summary().is_some_and(|s| s.is_positive);
@@ -29,27 +31,24 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
     section_card(
         ui,
         &theme,
-        "Dunkelkammer-Abzug (Papier & Vergrößerer)",
-        Some("Optische Belichtung des Negativs durch den Farbvergrößerer auf echtes Fotopapier."),
+        tr(lang, "darkroom.card_print_title"),
+        Some(tr(lang, "darkroom.card_print_sub")),
         |ui| {
             if is_positive {
                 ui.label(
-                    RichText::new("Aktiver Film ist ein Diafilm (Positiv) — wird direkt gescannt.")
+                    RichText::new(tr(lang, "darkroom.slide_hint"))
                         .small()
                         .color(theme.c_secondary()),
                 );
                 changed |= ui
                     .checkbox(
                         &mut state.recipe.force_print_positive,
-                        "Experten-Cross-Process: Dia auf Negativpapier abziehen (invertiert!)",
+                        tr(lang, "darkroom.force_print_positive"),
                     )
                     .changed();
             } else {
                 changed |= ui
-                    .checkbox(
-                        &mut state.recipe.scan_film,
-                        "Negativ direkt scannen (ohne Fotopapier)",
-                    )
+                    .checkbox(&mut state.recipe.scan_film, tr(lang, "darkroom.scan_direct"))
                     .changed();
             }
 
@@ -68,18 +67,19 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                     .and_then(|id| state.print_catalog.iter().find(|p| p.id == id))
                     .map(|p| p.display_name.clone())
                     .or_else(|| state.recipe.print_profile.clone())
-                    .unwrap_or_else(|| "Auto (passendes Standard-Papier)".to_string());
+                    .unwrap_or_else(|| tr(lang, "darkroom.paper_auto").to_string());
 
-                let paper_badge = state
+                let paper_badge_key = state
                     .recipe
                     .print_profile
                     .as_deref()
                     .and_then(|id| state.print_catalog.iter().find(|p| p.id == id))
-                    .map(|p| p.badge())
-                    .unwrap_or("AUTO");
+                    .map(|p| p.badge_key())
+                    .unwrap_or("auto");
+                let paper_badge = tr_catalog(lang, &format!("catalog.badge.{paper_badge_key}"), paper_badge_key);
 
                 ui.horizontal(|ui| {
-                    let combo_w = (ui.available_width() - 78.0).clamp(100.0, 290.0);
+                    let combo_w = (ui.available_width() - 82.0).clamp(100.0, 290.0);
                     ui.allocate_ui(egui::vec2(combo_w, 26.0), |ui| {
                         ComboBox::from_id_salt("paper_picker")
                             .selected_text(&current_paper_label)
@@ -87,14 +87,15 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                             .width(combo_w)
                             .show_ui(ui, |ui| {
                                 if ui
-                                    .selectable_label(state.recipe.print_profile.is_none(), "Auto (passendes Standard-Papier)")
+                                    .selectable_label(state.recipe.print_profile.is_none(), tr(lang, "darkroom.paper_auto"))
                                     .clicked()
                                 {
                                     state.recipe.print_profile = None;
                                     changed = true;
                                 }
                                 for p in &state.print_catalog {
-                                    let txt = format!("[{}] {}", p.badge(), p.display_name);
+                                    let b = tr_catalog(lang, &format!("catalog.badge.{}", p.badge_key()), p.badge());
+                                    let txt = format!("[{b}] {}", p.display_name);
                                     if ui
                                         .selectable_label(
                                             state.recipe.print_profile.as_deref() == Some(p.id.as_str()),
@@ -108,24 +109,24 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                                 }
                             });
                     });
-                    pill_badge(ui, paper_badge, badge_color_for_kind(paper_badge, &theme));
+                    pill_badge(ui, &paper_badge, badge_color_for_kind(paper_badge_key, &theme));
                 });
 
                 ui.add_space(4.0);
                 let enl = &mut state.recipe.runtime.enlarger;
-                let illu_label = ILLUMINANTS
+                let illu_key = ILLUMINANTS
                     .iter()
                     .find(|(id, _)| *id == enl.illuminant)
-                    .map(|(_, l)| *l)
-                    .unwrap_or("TH-KG3 (Halogen + Wärmeschutz — Standard)");
-                ui.label(RichText::new("Lichtquelle").small().color(theme.c_muted()));
+                    .map(|(_, k)| *k)
+                    .unwrap_or("darkroom.illu_th_kg3");
+                ui.label(RichText::new(tr(lang, "darkroom.illuminant")).small().color(theme.c_muted()));
                 ComboBox::from_id_salt("enlarger_illuminant_combo")
-                    .selected_text(illu_label)
+                    .selected_text(tr(lang, illu_key))
                     .truncate()
                     .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
-                        for &(id, label) in ILLUMINANTS {
-                            if ui.selectable_label(enl.illuminant == id, label).clicked() {
+                        for &(id, key) in ILLUMINANTS {
+                            if ui.selectable_label(enl.illuminant == id, tr(lang, key)).clicked() {
                                 enl.illuminant = id.to_string();
                                 changed = true;
                             }
@@ -136,52 +137,51 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 changed |= studio_slider_f32(
                     ui,
                     &theme,
-                    "Print-Belichtung",
+                    tr(lang, "darkroom.print_exp"),
                     &mut enl.print_exposure,
                     0.3..=2.5,
                     1.0,
                     2,
                     "×",
-                    "Belichtungszeit am Vergrößerer (> 1.0 = dunklerer, dichterer Abzug).",
+                    tr(lang, "darkroom.print_exp_tip"),
                 );
                 changed |= studio_slider_f32(
                     ui,
                     &theme,
-                    "Farbtemperatur (Y-Filter)",
+                    tr(lang, "darkroom.y_filter"),
                     &mut enl.y_filter_shift,
                     -40.0..=40.0,
                     0.0,
                     1,
                     " CC",
-                    "Dichroischer Gelb-Filter im Vergrößerer: positiv = wärmer, negativ = kühler/blauer.",
+                    tr(lang, "darkroom.y_filter_tip"),
                 );
                 changed |= studio_slider_f32(
                     ui,
                     &theme,
-                    "Farbstich (M-Filter)",
+                    tr(lang, "darkroom.m_filter"),
                     &mut enl.m_filter_shift,
                     -40.0..=40.0,
                     0.0,
                     1,
                     " CC",
-                    "Dichroischer Magenta-Filter: positiv = mehr Magenta, negativ = mehr Grün.",
+                    tr(lang, "darkroom.m_filter_tip"),
                 );
                 changed |= studio_slider_f32(
                     ui,
                     &theme,
-                    "Vergrößerer-Objektiv Blur",
+                    tr(lang, "darkroom.enlarger_blur"),
                     &mut enl.lens_blur,
                     0.0..=3.0,
                     0.0,
                     2,
                     " px",
-                    "Leichte optische Weichheit des Vergrößerungsobjektivs.",
+                    tr(lang, "darkroom.enlarger_blur_tip"),
                 );
             }
         },
     );
 
-    // 2. Paper Preflash & Enlarger Diffusion (Black-Blooming!)
     let printing_active = if is_positive {
         state.recipe.force_print_positive
     } else {
@@ -192,50 +192,50 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
         section_card(
             ui,
             &theme,
-            "Vorbelichtung (Preflash) & Black-Blooming",
-            Some("Klassische Dunkelkammer-Tricks: Preflash öffnet Schatten & Lichter; Vergrößerer-Diffusion lässt Schwärzen weich ausbluten."),
+            tr(lang, "darkroom.card_preflash_title"),
+            Some(tr(lang, "darkroom.card_preflash_sub")),
             |ui| {
                 let enl = &mut state.recipe.runtime.enlarger;
                 changed |= studio_slider_f32(
                     ui,
                     &theme,
-                    "Papier-Vorbelichtung (Preflash)",
+                    tr(lang, "darkroom.preflash"),
                     &mut enl.preflash_exposure,
                     0.0..=0.25,
                     0.0,
                     3,
                     "",
-                    "Sanfte Grundbelichtung des Fotopapiers — senkt harten Kontrast und rettet helle Highlights.",
+                    tr(lang, "darkroom.preflash_tip"),
                 );
                 if enl.preflash_exposure > 0.001 {
                     changed |= studio_slider_f32(
                         ui,
                         &theme,
-                        "Preflash Wärme (Y)",
+                        tr(lang, "darkroom.preflash_y"),
                         &mut enl.preflash_y_filter_shift,
                         -30.0..=30.0,
                         0.0,
                         1,
                         " CC",
-                        "Farbton der Papier-Vorbelichtung (Gelb/Blau).",
+                        tr(lang, "darkroom.preflash_y_tip"),
                     );
                     changed |= studio_slider_f32(
                         ui,
                         &theme,
-                        "Preflash Tint (M)",
+                        tr(lang, "darkroom.preflash_m"),
                         &mut enl.preflash_m_filter_shift,
                         -30.0..=30.0,
                         0.0,
                         1,
                         " CC",
-                        "Farbton der Papier-Vorbelichtung (Magenta/Grün).",
+                        tr(lang, "darkroom.preflash_m_tip"),
                     );
                 }
 
                 ui.add_space(4.0);
                 let edf = &mut enl.diffusion_filter;
                 changed |= ui
-                    .checkbox(&mut edf.active, "Vergrößerer-Diffusion (Black-Blooming)")
+                    .checkbox(&mut edf.active, tr(lang, "darkroom.enlarger_diff"))
                     .changed();
                 if edf.active {
                     let cur = DIFFUSION_FAMILIES
@@ -258,63 +258,63 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                     changed |= studio_slider_f32(
                         ui,
                         &theme,
-                        "Black-Bloom Stärke",
+                        tr(lang, "darkroom.black_bloom"),
                         &mut edf.strength,
                         0.05..=2.0,
                         0.5,
                         2,
                         "",
-                        "Weiche dunkle Schatten-Korona um kontrastreiche Kanten (wie Strumpf/Diffusor unterm Vergrößerer).",
+                        tr(lang, "darkroom.black_bloom_tip"),
                     );
                 }
             },
         );
 
-        // 3. Print Curves Morph & Developer Exhaustion
         section_card(
             ui,
             &theme,
-            "Papier-Gradation & Entwickler-Erschöpfung",
-            Some("Physikalisches Morphing der Papier-Dichtekurven (Gradation, Lichter/Schatten, gealterter Entwickler)."),
+            tr(lang, "darkroom.card_morph_title"),
+            Some(tr(lang, "darkroom.card_morph_sub")),
             |ui| {
                 let pr = &mut state.recipe.runtime.print_render;
                 changed |= studio_slider_f32(
                     ui,
                     &theme,
-                    "Papier-Gamma (Basis)",
+                    tr(lang, "darkroom.paper_gamma"),
                     &mut pr.density_curve_gamma,
                     0.5..=1.8,
                     1.0,
                     2,
                     "×",
-                    "Basis-Steilheit der Papier-Dichtekurve.",
+                    tr(lang, "darkroom.paper_gamma_tip"),
                 );
 
                 let m = &mut pr.density_curves_morph;
                 changed |= ui
-                    .checkbox(&mut m.active, "Papier-Kurven-Morphing aktiv")
+                    .checkbox(&mut m.active, tr(lang, "darkroom.morph_active"))
                     .changed();
                 if m.active {
-                    changed |= studio_slider_f64(ui, &theme, "Kontrast-Faktor", &mut m.gamma_factor, 0.5..=1.8, 1.0, 2, "×", "Steilheit der gesamten Gradation.");
-                    changed |= studio_slider_f64(ui, &theme, "Lichter-Kontrast (Fast)", &mut m.gamma_factor_fast, 0.5..=1.8, 1.0, 2, "×", "Verändert Schulter / helle Tonwerte.");
-                    changed |= studio_slider_f64(ui, &theme, "Schatten-Kontrast (Slow)", &mut m.gamma_factor_slow, 0.5..=1.8, 1.0, 2, "×", "Verändert Fuß / tiefe Schatten.");
+                    changed |= studio_slider_f64(ui, &theme, tr(lang, "darkroom.morph_contrast"), &mut m.gamma_factor, 0.5..=1.8, 1.0, 2, "×", tr(lang, "darkroom.morph_contrast_tip"));
+                    changed |= studio_slider_f64(ui, &theme, tr(lang, "darkroom.morph_fast"), &mut m.gamma_factor_fast, 0.5..=1.8, 1.0, 2, "×", tr(lang, "darkroom.morph_fast_tip"));
+                    changed |= studio_slider_f64(ui, &theme, tr(lang, "darkroom.morph_slow"), &mut m.gamma_factor_slow, 0.5..=1.8, 1.0, 2, "×", tr(lang, "darkroom.morph_slow_tip"));
                     changed |= studio_slider_f64(
                         ui,
                         &theme,
-                        "Entwickler-Erschöpfung",
+                        tr(lang, "darkroom.exhaustion"),
                         &mut m.developer_exhaustion,
                         0.0..=1.0,
                         0.0,
                         2,
                         "",
-                        "Simuliert verbrauchte Dunkelkammer-Chemie — weichere tiefste Schwärzen & Vintage-Patina.",
+                        tr(lang, "darkroom.exhaustion_tip"),
                     );
-                    egui::CollapsingHeader::new("RGB-Kanal-Kontrast")
+                    egui::CollapsingHeader::new(tr(lang, "darkroom.rgb_contrast_header"))
+                        .id_salt("darkroom_rgb_contrast")
                         .default_open(false)
                         .show(ui, |ui| {
-                            changed |= studio_slider_f64(ui, &theme, "Rot-Gamma", &mut m.gamma_factor_red, 0.6..=1.5, 1.0, 2, "×", "");
-                            changed |= studio_slider_f64(ui, &theme, "Grün-Gamma", &mut m.gamma_factor_green, 0.6..=1.5, 1.0, 2, "×", "");
-                            changed |= studio_slider_f64(ui, &theme, "Blau-Gamma", &mut m.gamma_factor_blue, 0.6..=1.5, 1.0, 2, "×", "");
+                            changed |= studio_slider_f64(ui, &theme, tr(lang, "darkroom.gamma_red"), &mut m.gamma_factor_red, 0.6..=1.5, 1.0, 2, "×", "");
+                            changed |= studio_slider_f64(ui, &theme, tr(lang, "darkroom.gamma_green"), &mut m.gamma_factor_green, 0.6..=1.5, 1.0, 2, "×", "");
+                            changed |= studio_slider_f64(ui, &theme, tr(lang, "darkroom.gamma_blue"), &mut m.gamma_factor_blue, 0.6..=1.5, 1.0, 2, "×", "");
                         });
                 }
             },

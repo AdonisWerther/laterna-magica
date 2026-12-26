@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{
-    LutEntry, OverlayManifest, PresetSummary, ProfileSummary, RemoteReleaseInfo, StudioRecipe,
-    UserStore, WorkingColorSpace, WorkflowMode, apply_stock_physical_defaults, is_raw_extension,
-    prettify_profile_id, read_overlay_manifest,
+    AppLanguage, LutEntry, OverlayManifest, PresetSummary, ProfileSummary, RemoteReleaseInfo,
+    ResolvedLanguage, StudioRecipe, UserStore, WorkingColorSpace, WorkflowMode,
+    apply_stock_physical_defaults, is_raw_extension, prettify_profile_id, read_overlay_manifest,
+    tr, tr_catalog, tr_fmt,
 };
 
 use crate::theme::StudioThemeConfig;
@@ -82,17 +83,22 @@ impl InspectorTab {
     ];
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Film => "Film",
-            Self::Optics => "Optik",
-            Self::Grain => "Korn",
-            Self::Darkroom => "Labor",
-            Self::Frame => "Rahmen",
-            Self::Scanner => "Scan",
-            Self::Defects => "Defekte",
-            Self::Lut => "LUT",
-            Self::Setup => "Setup",
-        }
+        self.label_for(ResolvedLanguage::De)
+    }
+
+    pub fn label_for(self, lang: ResolvedLanguage) -> &'static str {
+        let key = match self {
+            Self::Film => "tab.film",
+            Self::Optics => "tab.optics",
+            Self::Grain => "tab.grain",
+            Self::Darkroom => "tab.darkroom",
+            Self::Frame => "tab.frame",
+            Self::Scanner => "tab.scanner",
+            Self::Defects => "tab.defects",
+            Self::Lut => "tab.lut",
+            Self::Setup => "tab.setup",
+        };
+        tr(lang, key)
     }
 }
 
@@ -165,13 +171,14 @@ impl StudioAppState {
         let overlay_manifest = read_overlay_manifest(&store.spektrafilm_overlay_dir());
         let mut initial_recipe = StudioRecipe::neutral_original();
         initial_recipe.randomize_defect_seeds();
+        let initial_lang = theme.language.resolve();
         Self {
             store,
             theme,
             theme_dirty: false,
             recipe: initial_recipe.clone(),
             active_tab: InspectorTab::Film,
-            film_category_filter: "Alle".to_string(),
+            film_category_filter: "all".to_string(),
             show_approximate_films: true,
             film_profiles,
             print_profiles,
@@ -212,12 +219,35 @@ impl StudioAppState {
             updater_remote: None,
             updater_busy: false,
             updater_status: None,
-            status_message: "Bereit – Foto oder Lumix-LUT laden".to_string(),
+            status_message: tr(initial_lang, "status.ready").to_string(),
             error_message: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             undo_baseline: initial_recipe,
             pending_undo_commit: false,
+        }
+    }
+
+    pub fn lang(&self) -> ResolvedLanguage {
+        self.theme.language.resolve()
+    }
+
+    pub fn tr<'a>(&self, key: &'a str) -> &'a str {
+        tr(self.lang(), key)
+    }
+
+    pub fn tr_fmt(&self, key: &str, args: &[(&str, &str)]) -> String {
+        tr_fmt(self.lang(), key, args)
+    }
+
+    pub fn tr_catalog(&self, key: &str, fallback: &str) -> String {
+        tr_catalog(self.lang(), key, fallback)
+    }
+
+    pub fn set_language(&mut self, language: AppLanguage) {
+        if self.theme.language != language {
+            self.theme.language = language;
+            self.theme_dirty = true;
         }
     }
 
@@ -242,10 +272,10 @@ impl StudioAppState {
                 .lut
                 .lut_name
                 .clone()
-                .unwrap_or_else(|| "LUT + Analog-Optik".to_string());
+                .unwrap_or_else(|| self.tr("app.mode_lut_optics_full").to_string());
         }
         if !self.recipe.film_active {
-            return "Kein Film (Original)".to_string();
+            return self.tr("app.no_film_original").to_string();
         }
         self.active_film_summary()
             .map(|s| s.display_name.clone())
@@ -347,7 +377,7 @@ impl StudioAppState {
         self.pending_undo_commit = false;
         self.focus_pick_mode = false;
         self.preview_dirty = true;
-        self.status_message = "Schritt rückgängig gemacht".to_string();
+        self.status_message = self.tr("status.undo").to_string();
         true
     }
 
@@ -364,7 +394,7 @@ impl StudioAppState {
         self.pending_undo_commit = false;
         self.focus_pick_mode = false;
         self.preview_dirty = true;
-        self.status_message = "Schritt wiederhergestellt".to_string();
+        self.status_message = self.tr("status.redo").to_string();
         true
     }
 
@@ -378,7 +408,7 @@ impl StudioAppState {
         self.focus_pick_mode = false;
         self.mark_dirty();
         self.commit_undo_if_pending(false);
-        self.status_message = "Auf Original zurückgesetzt (Strg+Z macht Reset rückgängig)".to_string();
+        self.status_message = self.tr("status.reset_orig").to_string();
     }
 
     pub fn set_color_space(&mut self, space: WorkingColorSpace) {
@@ -410,13 +440,13 @@ impl StudioAppState {
         }
         self.refresh_user_library();
         self.mark_dirty();
-        self.status_message = format!("Lumix LUT importiert: {}", entry.display_name);
+        self.status_message = self.tr_fmt("status.lut_imported", &[("name", &entry.display_name)]);
         Ok(entry)
     }
 
     pub fn save_current_preset(&mut self) -> Result<()> {
         if self.recipe.name.trim().is_empty() {
-            self.recipe.name = "Mein Analog-Look".to_string();
+            self.recipe.name = self.tr("setup.look_name_default").to_string();
         }
         let path = self.store.save_preset(&self.recipe)?;
         self.refresh_user_library();
@@ -427,7 +457,8 @@ impl StudioAppState {
         {
             self.selected_preset_id = Some(stem);
         }
-        self.status_message = format!("Preset gespeichert: {}", self.recipe.name);
+        let name = self.recipe.name.clone();
+        self.status_message = self.tr_fmt("status.preset_saved", &[("name", &name)]);
         Ok(())
     }
 
@@ -437,7 +468,8 @@ impl StudioAppState {
         self.recipe = rec;
         self.selected_preset_id = Some(id.to_string());
         self.mark_dirty();
-        self.status_message = format!("Preset geladen: {}", self.recipe.name);
+        let name = self.recipe.name.clone();
+        self.status_message = self.tr_fmt("status.preset_loaded", &[("name", &name)]);
         Ok(())
     }
 
