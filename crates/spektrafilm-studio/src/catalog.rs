@@ -684,6 +684,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 flare_spread: 0.30,
                 organic_roughness: 0.58,
                 seed: 4207,
+                auto_randomize_seed: true,
             },
         },
         LightLeakPreset {
@@ -701,6 +702,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 flare_spread: 0.38,
                 organic_roughness: 0.45,
                 seed: 7319,
+                auto_randomize_seed: true,
             },
         },
         LightLeakPreset {
@@ -718,6 +720,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 flare_spread: 0.25,
                 organic_roughness: 0.50,
                 seed: 2089,
+                auto_randomize_seed: true,
             },
         },
         LightLeakPreset {
@@ -735,6 +738,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 flare_spread: 0.45,
                 organic_roughness: 0.65,
                 seed: 5511,
+                auto_randomize_seed: true,
             },
         },
         LightLeakPreset {
@@ -752,6 +756,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 flare_spread: 0.55,
                 organic_roughness: 0.80,
                 seed: 8821,
+                auto_randomize_seed: true,
             },
         },
     ]
@@ -759,7 +764,15 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
 
 impl LightLeakPreset {
     pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        let keep_auto = recipe.analog_defects.light_leaks.auto_randomize_seed;
+        let prev_seed = recipe.analog_defects.light_leaks.seed;
         recipe.analog_defects.light_leaks = self.params.clone();
+        recipe.analog_defects.light_leaks.auto_randomize_seed = keep_auto;
+        if keep_auto {
+            recipe.analog_defects.light_leaks.seed = crate::recipe::fresh_random_seed();
+        } else {
+            recipe.analog_defects.light_leaks.seed = prev_seed;
+        }
     }
 }
 
@@ -799,6 +812,7 @@ pub fn scratch_presets() -> Vec<ScratchPreset> {
                 dust_density: 0.28,
                 hair_fibers: 0.18,
                 seed: 9183,
+                auto_randomize_seed: true,
             },
         },
         ScratchPreset {
@@ -816,6 +830,7 @@ pub fn scratch_presets() -> Vec<ScratchPreset> {
                 dust_density: 0.42,
                 hair_fibers: 0.25,
                 seed: 31415,
+                auto_randomize_seed: true,
             },
         },
         ScratchPreset {
@@ -833,6 +848,7 @@ pub fn scratch_presets() -> Vec<ScratchPreset> {
                 dust_density: 0.62,
                 hair_fibers: 0.48,
                 seed: 80085,
+                auto_randomize_seed: true,
             },
         },
         ScratchPreset {
@@ -850,6 +866,7 @@ pub fn scratch_presets() -> Vec<ScratchPreset> {
                 dust_density: 0.80,
                 hair_fibers: 0.65,
                 seed: 64209,
+                auto_randomize_seed: true,
             },
         },
     ]
@@ -857,7 +874,15 @@ pub fn scratch_presets() -> Vec<ScratchPreset> {
 
 impl ScratchPreset {
     pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        let keep_auto = recipe.analog_defects.scratches.auto_randomize_seed;
+        let prev_seed = recipe.analog_defects.scratches.seed;
         recipe.analog_defects.scratches = self.params.clone();
+        recipe.analog_defects.scratches.auto_randomize_seed = keep_auto;
+        if keep_auto {
+            recipe.analog_defects.scratches.seed = crate::recipe::fresh_random_seed();
+        } else {
+            recipe.analog_defects.scratches.seed = prev_seed;
+        }
     }
 }
 

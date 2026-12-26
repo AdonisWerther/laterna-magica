@@ -402,9 +402,21 @@ pub fn run_batch_dir(
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("image");
+        let file_name = file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(stem);
+        let file_recipe = recipe.with_batch_file_seed(file_name);
         let out_path = output_dir.join(format!("{stem}_analog.{ext}"));
-        let summary =
-            engine.render_file_to_file(&file, &out_path, recipe, store, None, None, overwrite)?;
+        let summary = engine.render_file_to_file(
+            &file,
+            &out_path,
+            &file_recipe,
+            store,
+            None,
+            None,
+            overwrite,
+        )?;
         results.push(summary);
     }
     Ok(results)

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jbyteArray, jfloat, jint, jstring};
+use jni::sys::{jbyteArray, jfloat, jint, jlong, jstring};
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use spektrafilm_lut::LutColorSpace;
@@ -688,6 +688,14 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeClearDepthM
         Err(e) => err_json(e),
     };
     to_jstring(&mut env, &s)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeFreshRandomSeed(
+    _env: JNIEnv,
+    _cls: JClass,
+) -> jlong {
+    spektrafilm_studio::fresh_random_seed() as jlong
 }
 
 #[unsafe(no_mangle)]

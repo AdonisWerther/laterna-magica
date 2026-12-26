@@ -1,9 +1,43 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_lut::LutColorSpace;
 
 pub const RECIPE_SCHEMA_VERSION: u32 = 1;
+
+static SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn splitmix64_seed(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let out = x ^ (x >> 31);
+    if out == 0 { 0xA5A5_5A5A_1357_2468 } else { out }
+}
+
+/// Generate a fresh, non-zero pseudo-random seed mixed from system time and a monotonic counter.
+pub fn fresh_random_seed() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x517C_C1B7_2722_0A95);
+    let seq = SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
+    splitmix64_seed(nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+/// Derive a deterministic, unique per-file seed for batch exports from a base seed and file name/key.
+pub fn derive_batch_seed(base_seed: u64, file_key: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in file_key.as_bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    splitmix64_seed(base_seed ^ hash)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -300,6 +334,9 @@ pub struct LightLeakParams {
     pub organic_roughness: f32,
     /// Deterministic seed.
     pub seed: u64,
+    /// Automatically roll a fresh random seed per loaded image / preset application / batch file.
+    #[serde(default = "default_true")]
+    pub auto_randomize_seed: bool,
 }
 
 impl Default for LightLeakParams {
@@ -315,6 +352,7 @@ impl Default for LightLeakParams {
             flare_spread: 0.25,
             organic_roughness: 0.55,
             seed: 4207,
+            auto_randomize_seed: true,
         }
     }
 }
@@ -351,6 +389,9 @@ pub struct ScratchDustParams {
     pub hair_fibers: f32,
     /// Deterministic seed.
     pub seed: u64,
+    /// Automatically roll a fresh random seed per loaded image / preset application / batch file.
+    #[serde(default = "default_true")]
+    pub auto_randomize_seed: bool,
 }
 
 impl Default for ScratchDustParams {
@@ -366,6 +407,7 @@ impl Default for ScratchDustParams {
             dust_density: 0.35,
             hair_fibers: 0.20,
             seed: 9183,
+            auto_randomize_seed: true,
         }
     }
 }
@@ -537,6 +579,32 @@ impl StudioRecipe {
             && !self.analog_defects.scratches.active
             && self.scanner_fx.light_noise_amount <= 0.0005
             && self.scanner_fx.shadow_noise_amount <= 0.0005
+    }
+
+    /// Roll fresh random seeds for any defect stage whose `auto_randomize_seed` is enabled.
+    pub fn randomize_defect_seeds(&mut self) {
+        if self.analog_defects.scratches.auto_randomize_seed {
+            self.analog_defects.scratches.seed = fresh_random_seed();
+        }
+        if self.analog_defects.light_leaks.auto_randomize_seed {
+            self.analog_defects.light_leaks.seed = fresh_random_seed();
+        }
+        self.scanner_fx.seed = fresh_random_seed();
+    }
+
+    /// Return a batch-ready copy whose defect seeds are deterministically salted by `file_key`
+    /// whenever `auto_randomize_seed` is enabled, keeping each batch photo unique yet reproducible.
+    pub fn with_batch_file_seed(&self, file_key: &str) -> Self {
+        let mut out = self.clone();
+        if out.analog_defects.scratches.auto_randomize_seed {
+            out.analog_defects.scratches.seed =
+                derive_batch_seed(out.analog_defects.scratches.seed, file_key);
+        }
+        if out.analog_defects.light_leaks.auto_randomize_seed {
+            out.analog_defects.light_leaks.seed =
+                derive_batch_seed(out.analog_defects.light_leaks.seed, file_key);
+        }
+        out
     }
 
     pub fn from_json_str(json: &str) -> Result<Self> {

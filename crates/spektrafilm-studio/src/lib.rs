@@ -33,6 +33,7 @@ pub use recipe::{
     ExportBackend, ExportFormat, ExportParams, GrainStyleParams, LightLeakEdge, LightLeakParams,
     LutPlacement, LutStageParams, PreConditioningParams, RECIPE_SCHEMA_VERSION, ScannerFxParams,
     ScratchDustParams, StudioRecipe, VintageBokehParams, WorkingColorSpace, WorkflowMode,
+    derive_batch_seed, fresh_random_seed,
 };
 pub use store::{LutEntry, PresetSummary, UserStore};
 pub use tiled::{render_image_tiled, render_image_tiled_with_depth, required_spatial_overlap};
