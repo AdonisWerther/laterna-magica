@@ -94,7 +94,9 @@ fn default_d50() -> String {
 pub struct ProfileData {
     #[serde(default)]
     pub wavelengths: Vec<f64>,
-    #[serde(default, deserialize_with = "deser_zero_matrix")]
+    /// NaN-preserving: null values mean "no sensitivity measured at this wavelength"
+    /// (mirrors Python `np.nan_to_num(10 ** log_sensitivity)` -> 0.0, NOT `10^0 = 1.0`!).
+    #[serde(default, deserialize_with = "deser_nullable_matrix")]
     pub log_sensitivity: Vec<Vec<f64>>,
     #[serde(default, deserialize_with = "deser_zero_vec")]
     pub hanatos2025_adaptation_window_params: Vec<f64>,
@@ -322,31 +324,31 @@ impl Profile {
         self.data.log_exposure.iter().map(|&v| v as f32).collect()
     }
 
-    /// Get log_sensitivity as [81][3] f32 array.
+    /// Get log_sensitivity as [81][3] f32 array (preserving NaN for unmeasured wavelengths).
     pub fn log_sensitivity_f32(&self) -> Vec<[f32; 3]> {
         self.data
             .log_sensitivity
             .iter()
             .map(|row| {
                 [
-                    row.get(0).copied().unwrap_or(0.0) as f32,
-                    row.get(1).copied().unwrap_or(0.0) as f32,
-                    row.get(2).copied().unwrap_or(0.0) as f32,
+                    row.get(0).copied().unwrap_or(f64::NAN) as f32,
+                    row.get(1).copied().unwrap_or(f64::NAN) as f32,
+                    row.get(2).copied().unwrap_or(f64::NAN) as f32,
                 ]
             })
             .collect()
     }
 
-    /// Get log_sensitivity as [81][3] f64 array (precision-preserving).
+    /// Get log_sensitivity as [81][3] f64 array (precision-preserving, NaN = zero sensitivity).
     pub fn log_sensitivity_f64(&self) -> Vec<[f64; 3]> {
         self.data
             .log_sensitivity
             .iter()
             .map(|row| {
                 [
-                    row.get(0).copied().unwrap_or(0.0),
-                    row.get(1).copied().unwrap_or(0.0),
-                    row.get(2).copied().unwrap_or(0.0),
+                    row.get(0).copied().unwrap_or(f64::NAN),
+                    row.get(1).copied().unwrap_or(f64::NAN),
+                    row.get(2).copied().unwrap_or(f64::NAN),
                 ]
             })
             .collect()
@@ -466,7 +468,7 @@ pub fn resolve_for_render(mut profile: Profile, development_time: Option<f64>) -
 
     // 2. Broadcast the single channel to the 3-channel engine layout.
     for row in &mut d.log_sensitivity {
-        let s = row.first().copied().unwrap_or(0.0);
+        let s = row.first().copied().unwrap_or(f64::NAN);
         *row = vec![s, s, s];
     }
     for row in &mut d.density_curves {
@@ -592,10 +594,9 @@ mod tests {
         let r = resolve_for_render(p, Some(10.0));
         assert_eq!(r.data.development_time, vec![9.0]);
         assert!(
-            r.data
-                .log_sensitivity
-                .iter()
-                .all(|row| row.len() == 3 && row[0] == row[1] && row[1] == row[2])
+            r.data.log_sensitivity.iter().all(|row| row.len() == 3
+                && row[0].to_bits() == row[1].to_bits()
+                && row[1].to_bits() == row[2].to_bits())
         );
         for (row, want) in r.data.density_curves.iter().zip(&want_curve) {
             assert_eq!(row.len(), 3);
