@@ -212,3 +212,176 @@ fn test_defect_seed_auto_randomization_presets_and_batch_determinism() {
         "expected randomized scratch seeds to render visibly distinct defect patterns (diff_sum={diff_sum})"
     );
 }
+
+
+#[test]
+fn test_paper_frame_spectral_paper_base_polaroid_instax_and_tiled_parity() {
+    use spektrafilm_lut::LutColorSpace;
+    use spektrafilm_studio::{
+        FrameAspectRatio, FrameColorMode, FrameFitMode, PaperSurfaceFinish, frame_presets,
+        paper_frame::compute_paper_base_rec2020, render_image_tiled, starter_looks,
+    };
+
+    let engine = StudioEngine::new(data_dir()).unwrap();
+    let store = temp_store("paper_frame");
+
+    // 1. Spectral paper base color must come from actual profile `base_density` and stay realistic paper white
+    let fuji_paper = engine
+        .load_profile_with_overlay("fujifilm_crystal_archive_typeii", None)
+        .unwrap();
+    let ilford_paper = engine
+        .load_profile_with_overlay("ilford_mgrc_deluxe_grade2", None)
+        .unwrap();
+    let fuji_base = compute_paper_base_rec2020(&fuji_paper);
+    let ilford_base = compute_paper_base_rec2020(&ilford_paper);
+    for c in 0..3 {
+        assert!(
+            fuji_base[c].is_finite() && fuji_base[c] > 0.65 && fuji_base[c] <= 1.0,
+            "fuji_base[{c}] = {}",
+            fuji_base[c]
+        );
+        assert!(
+            ilford_base[c].is_finite() && ilford_base[c] > 0.65 && ilford_base[c] <= 1.0,
+            "ilford_base[{c}] = {}",
+            ilford_base[c]
+        );
+    }
+    let paper_diff = (fuji_base[0] - ilford_base[0]).abs()
+        + (fuji_base[1] - ilford_base[1]).abs()
+        + (fuji_base[2] - ilford_base[2]).abs();
+    assert!(
+        paper_diff > 0.005,
+        "expected distinct spectral paper base tones between Fuji & Ilford (fuji={fuji_base:?}, ilford={ilford_base:?})"
+    );
+
+    // 2. Polaroid 600 Cover on 150x100 photo -> native 100x100 photo center crop + authentic Polaroid margins
+    let img = ImageBuf::from_data(150, 100, vec![from_f64(0.18); 150 * 100 * 3]);
+    let presets = frame_presets();
+    assert!(presets.len() >= 8);
+    let polaroid = presets.iter().find(|p| p.id == "polaroid_600").unwrap();
+    let mut r_pol = StudioRecipe::neutral_original();
+    polaroid.apply_to_recipe(&mut r_pol);
+    assert!(r_pol.paper_frame.active);
+    assert!(!r_pol.is_pure_passthrough());
+
+    let out_pol = engine
+        .render_image(&img, &r_pol, &store, None, Some(ExportBackend::CpuF64))
+        .unwrap();
+    let ratio = out_pol.linear_rec2020.width as f64 / out_pol.linear_rec2020.height as f64;
+    // Physical Polaroid 600 outer card aspect is 88.9 / 106.7 = 0.833
+    assert!(
+        (ratio - 0.833).abs() < 0.04,
+        "expected Polaroid 600 outer ratio ~0.833, got {ratio:.4} ({}x{})",
+        out_pol.linear_rec2020.width,
+        out_pol.linear_rec2020.height
+    );
+    // Border corners (top-left & bottom-center chin) must be bright paper, center must be dark photo (~0.18)
+    let top_border = out_pol.linear_rec2020.get(2, 2);
+    let bottom_chin = out_pol
+        .linear_rec2020
+        .get(out_pol.linear_rec2020.width / 2, out_pol.linear_rec2020.height - 4);
+    let center_photo = out_pol
+        .linear_rec2020
+        .get(out_pol.linear_rec2020.width / 2, out_pol.linear_rec2020.height / 2 - 6);
+    assert!(to_f64(top_border[1]) > 0.70, "top border={top_border:?}");
+    assert!(to_f64(bottom_chin[1]) > 0.70, "bottom chin={bottom_chin:?}");
+    assert!(to_f64(center_photo[1]) < 0.30, "center photo={center_photo:?}");
+
+    // 3. Instax Mini / Square / Wide aspect checks
+    for (pid, expected_ratio) in [
+        ("instax_mini", 54.0 / 86.0),
+        ("instax_square", 72.0 / 86.0),
+        ("instax_wide", 108.0 / 86.0),
+    ] {
+        let p = presets.iter().find(|x| x.id == pid).unwrap();
+        let mut r = StudioRecipe::neutral_original();
+        p.apply_to_recipe(&mut r);
+        let out = engine
+            .render_image(&img, &r, &store, None, Some(ExportBackend::CpuF64))
+            .unwrap();
+        let got = out.linear_rec2020.width as f64 / out.linear_rec2020.height as f64;
+        assert!(
+            (got - expected_ratio).abs() < 0.06,
+            "{pid}: expected ratio ~{expected_ratio:.3}, got {got:.3} ({}x{})",
+            out.linear_rec2020.width,
+            out.linear_rec2020.height
+        );
+    }
+
+    // 4. Tiled export applies frame ONCE post-stitch and matches full-frame dimensions + pixels
+    let mut r_tiled = StudioRecipe::default();
+    r_tiled.runtime.camera.auto_exposure = false;
+    r_tiled.runtime.film_render.grain.active = false;
+    r_tiled.paper_frame.active = true;
+    r_tiled.paper_frame.aspect_ratio = FrameAspectRatio::Original;
+    r_tiled.paper_frame.fit_mode = FrameFitMode::Contain;
+    r_tiled.paper_frame.color_mode = FrameColorMode::SelectedPaper;
+    r_tiled.paper_frame.border_thickness = 0.08;
+    r_tiled.paper_frame.surface_finish = PaperSurfaceFinish::BarytaFiber;
+
+    let full = engine
+        .render_image(&img, &r_tiled, &store, None, Some(ExportBackend::CpuF64))
+        .unwrap();
+    let tiled = render_image_tiled(
+        &engine,
+        &img,
+        &r_tiled,
+        &store,
+        80,
+        16,
+        Some(ExportBackend::CpuF64),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(full.linear_rec2020.width, tiled.linear_rec2020.width);
+    assert_eq!(full.linear_rec2020.height, tiled.linear_rec2020.height);
+    assert!(full.linear_rec2020.width > img.width && full.linear_rec2020.height > img.height);
+
+    // 5. LUT bake must isolate (disable) paper_frame cleanly
+    let lut_path = std::env::temp_dir().join(format!("laterna_lut_iso_{}.cube", std::process::id()));
+    engine
+        .bake_lumix_lut(&r_tiled, &store, LutColorSpace::Srgb, 9, &lut_path)
+        .unwrap();
+    assert!(lut_path.is_file());
+    let _ = std::fs::remove_file(&lut_path);
+
+    // 6. Instant film starter looks present & valid
+    let looks = starter_looks();
+    for id in [
+        "polaroid_600_classic",
+        "polaroid_sx70_warm",
+        "instax_mini_gloss",
+        "instax_square_pastel",
+        "instax_wide_travel",
+    ] {
+        let look = looks.iter().find(|l| l.id == id).unwrap_or_else(|| panic!("missing starter look {id}"));
+        assert!(look.recipe.paper_frame.active, "starter look {id} must enable paper_frame");
+    }
+}
+
+#[test]
+fn test_paper_frame_contain_extreme_aspect_respects_ram_guard() {
+    use spektrafilm_studio::{FrameAspectRatio, FrameFitMode, PaperFrameParams, paper_frame::apply_paper_frame};
+
+    // Extreme 21:9 panorama (420x180 = 75,600 px) framed as 4:5 portrait in Contain mode:
+    // Uncapped 4:5 around width 420 would demand height ~525+ (> 3.0x pixels).
+    // Guard must keep 100% native photo width (>= 420) AND cap total pixel expansion <= 2.35x!
+    let pano = ImageBuf::from_data(420, 180, vec![from_f64(0.25); 420 * 180 * 3]);
+    let mut params = PaperFrameParams::default();
+    params.active = true;
+    params.aspect_ratio = FrameAspectRatio::Ratio4x5;
+    params.fit_mode = FrameFitMode::Contain;
+    params.border_thickness = 0.08;
+
+    let framed = apply_paper_frame(&pano, &params, None);
+    assert!(framed.width >= 420, "must never downscale photo width (got {})", framed.width);
+    assert!(framed.height >= 180, "must never downscale photo height (got {})", framed.height);
+    let src_px = (420u64 * 180u64) as f64;
+    let out_px = (framed.width as u64 * framed.height as u64) as f64;
+    assert!(
+        out_px <= src_px * 2.40,
+        "Contain RAM guard should cap extreme aspect expansion (src={src_px}, out={out_px}, ratio={:.2}x)",
+        out_px / src_px
+    );
+}

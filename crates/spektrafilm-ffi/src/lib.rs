@@ -18,9 +18,10 @@ use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
     DepthMapBuf, ExportBackend, LoadedImage, StudioEngine, StudioRecipe, UserStore,
     WorkingColorSpace, bokeh_presets, ca_presets, encode_linear_rec2020_to_space,
-    film_format_presets, halation_presets, import_profile_json, import_spektrafilm_archive,
-    light_leak_presets, load_image, read_overlay_manifest, render_image_tiled_with_depth,
-    reset_overlay, rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
+    film_format_presets, frame_presets, halation_presets, import_profile_json,
+    import_spektrafilm_archive, light_leak_presets, load_image, read_overlay_manifest,
+    render_image_tiled_with_depth, reset_overlay, rollback_overlay, save_image, scanner_presets,
+    scratch_presets, starter_looks,
 };
 
 struct BridgeSession {
@@ -72,6 +73,7 @@ fn build_catalog_payload(engine: &StudioEngine, store: &UserStore) -> Result<ser
         "ca_presets": ca_presets(),
         "light_leak_presets": light_leak_presets(),
         "scratch_presets": scratch_presets(),
+        "frame_presets": frame_presets(),
         "starter_looks": starter_looks(),
         "presets": presets,
         "luts": luts,

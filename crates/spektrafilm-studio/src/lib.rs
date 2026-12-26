@@ -9,6 +9,7 @@ pub mod inspect;
 pub mod io;
 pub mod lut_bake;
 pub mod mode3;
+pub mod paper_frame;
 pub mod recipe;
 pub mod scanner_fx;
 pub mod store;
@@ -17,10 +18,11 @@ pub mod updater;
 pub mod vintage_bokeh;
 
 pub use catalog::{
-    BokehPreset, CaPreset, FilmFormatPreset, HalationPreset, LightLeakPreset, ProfileSummary,
-    ScannerPreset, ScratchPreset, StarterLook, apply_stock_physical_defaults, bokeh_presets,
-    ca_presets, film_format_presets, halation_presets, light_leak_presets, prettify_profile_id,
-    scanner_presets, scratch_presets, starter_looks, stock_rms_granularity,
+    BokehPreset, CaPreset, FilmFormatPreset, HalationPreset, LightLeakPreset, PaperFramePreset,
+    ProfileSummary, ScannerPreset, ScratchPreset, StarterLook, apply_stock_physical_defaults,
+    bokeh_presets, ca_presets, film_format_presets, frame_presets, halation_presets,
+    light_leak_presets, prettify_profile_id, scanner_presets, scratch_presets, starter_looks,
+    stock_rms_granularity,
 };
 pub use engine::{FullFrameCoord, RenderResult, RenderSummary, StudioEngine};
 pub use inspect::{ImageInspection, inspect_image};
@@ -30,10 +32,11 @@ pub use io::{
 };
 pub use recipe::{
     AnalogDefectsParams, BokehStyle, ChromaticAberrationParams, DefectPolarity, DepthSource,
-    ExportBackend, ExportFormat, ExportParams, GrainStyleParams, LightLeakEdge, LightLeakParams,
-    LutPlacement, LutStageParams, PreConditioningParams, RECIPE_SCHEMA_VERSION, ScannerFxParams,
-    ScratchDustParams, StudioRecipe, VintageBokehParams, WorkingColorSpace, WorkflowMode,
-    derive_batch_seed, fresh_random_seed,
+    ExportBackend, ExportFormat, ExportParams, FrameAspectRatio, FrameColorMode, FrameFitMode,
+    GrainStyleParams, LightLeakEdge, LightLeakParams, LutPlacement, LutStageParams,
+    PaperFrameParams, PaperSurfaceFinish, PreConditioningParams, RECIPE_SCHEMA_VERSION,
+    ScannerFxParams, ScratchDustParams, StudioRecipe, VintageBokehParams, WorkingColorSpace,
+    WorkflowMode, derive_batch_seed, fresh_random_seed,
 };
 pub use store::{LutEntry, PresetSummary, UserStore};
 pub use tiled::{render_image_tiled, render_image_tiled_with_depth, required_spatial_overlap};

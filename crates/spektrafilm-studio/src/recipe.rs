@@ -420,6 +420,98 @@ pub struct AnalogDefectsParams {
     pub scratches: ScratchDustParams,
 }
 
+/// Target frame aspect ratio (standard gallery ratios + authentic Polaroid & Instax instant prints).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameAspectRatio {
+    #[default]
+    Original,
+    Ratio1x1,
+    Ratio4x5,
+    Ratio5x4,
+    Ratio3x2,
+    Ratio2x3,
+    Ratio4x3,
+    Ratio16x9,
+    Polaroid600,
+    InstaxMini,
+    InstaxSquare,
+    InstaxWide,
+}
+
+/// How the photograph is placed inside a target frame aspect ratio (never downscaling native pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameFitMode {
+    #[default]
+    Contain,
+    Cover,
+}
+
+/// Source for the simulated paper border base color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameColorMode {
+    #[default]
+    SelectedPaper,
+    CustomColor,
+    PaperTinted,
+}
+
+/// Physical photographic paper surface finish rendered on the border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperSurfaceFinish {
+    #[default]
+    BarytaFiber,
+    RcPearl,
+    InstantGloss,
+    MatteCotton,
+}
+
+/// Physical photo-paper frame/border configuration (applied once after final scan/stitch).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaperFrameParams {
+    pub active: bool,
+    pub preset_id: String,
+    pub aspect_ratio: FrameAspectRatio,
+    pub fit_mode: FrameFitMode,
+    /// Uniform side/top border margin as a fraction of photo short edge (`0.0..=0.35`).
+    pub border_thickness: f32,
+    /// Extra bottom chin margin as a fraction of photo short edge (`0.0..=0.35`, e.g. Polaroid/Instax).
+    pub bottom_chin_extra: f32,
+    pub color_mode: FrameColorMode,
+    /// Custom sRGB border color (used directly in `CustomColor`, blended in `PaperTinted`).
+    pub custom_color_srgb: [u8; 3],
+    /// Procedural photographic paper fiber/gloss texture intensity (`0.0..=1.0`).
+    pub paper_texture: f32,
+    /// Recessed inner photo-window shadow & edge lip bevel (`0.0..=1.0`).
+    pub inner_bevel: f32,
+    pub surface_finish: PaperSurfaceFinish,
+    /// Deterministic texture seed.
+    pub seed: u64,
+}
+
+impl Default for PaperFrameParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            preset_id: "off".to_string(),
+            aspect_ratio: FrameAspectRatio::Original,
+            fit_mode: FrameFitMode::Contain,
+            border_thickness: 0.055,
+            bottom_chin_extra: 0.0,
+            color_mode: FrameColorMode::SelectedPaper,
+            custom_color_srgb: [246, 243, 236],
+            paper_texture: 0.35,
+            inner_bevel: 0.35,
+            surface_finish: PaperSurfaceFinish::BarytaFiber,
+            seed: 5191,
+        }
+    }
+}
+
 /// Imported Lumix `.cube` / `.vlt` LUT stage configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -515,6 +607,7 @@ pub struct StudioRecipe {
     pub vintage_bokeh: VintageBokehParams,
     pub chromatic_aberration: ChromaticAberrationParams,
     pub analog_defects: AnalogDefectsParams,
+    pub paper_frame: PaperFrameParams,
     pub grain_style: GrainStyleParams,
     pub scanner_fx: ScannerFxParams,
     pub lut: LutStageParams,
@@ -538,6 +631,7 @@ impl Default for StudioRecipe {
             vintage_bokeh: VintageBokehParams::default(),
             chromatic_aberration: ChromaticAberrationParams::default(),
             analog_defects: AnalogDefectsParams::default(),
+            paper_frame: PaperFrameParams::default(),
             grain_style: GrainStyleParams::default(),
             scanner_fx: ScannerFxParams::default(),
             lut: LutStageParams::default(),
@@ -558,6 +652,7 @@ impl StudioRecipe {
         r.chromatic_aberration.active = false;
         r.analog_defects.light_leaks.active = false;
         r.analog_defects.scratches.active = false;
+        r.paper_frame.active = false;
         r.preconditioning = PreConditioningParams::default();
         r.scanner_fx = ScannerFxParams::default();
         r
@@ -577,6 +672,7 @@ impl StudioRecipe {
             && !self.chromatic_aberration.active
             && !self.analog_defects.light_leaks.active
             && !self.analog_defects.scratches.active
+            && !self.paper_frame.active
             && self.scanner_fx.light_noise_amount <= 0.0005
             && self.scanner_fx.shadow_noise_amount <= 0.0005
     }

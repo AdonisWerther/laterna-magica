@@ -27,6 +27,7 @@ use crate::chromatic_aberration;
 use crate::io::{load_image, save_image};
 use crate::lut_bake;
 use crate::mode3;
+use crate::paper_frame;
 use crate::recipe::{
     ExportBackend, LutPlacement, PreConditioningParams, StudioRecipe, WorkingColorSpace,
     WorkflowMode,
@@ -544,11 +545,46 @@ impl StudioEngine {
             eff_coord,
         );
 
+        // 8. Final physical photo-paper frame/border (ONLY on full-frame renders; tiled export
+        //    applies the frame once after stitching all full-resolution tiles!).
+        if coord.is_none() && effective_recipe.paper_frame.active {
+            let paper_base = self.resolve_paper_base_rec2020(&effective_recipe, overlay_opt);
+            result_img = paper_frame::apply_paper_frame(
+                &result_img,
+                &effective_recipe.paper_frame,
+                paper_base,
+            );
+        }
+
         Ok(Some(RenderResult {
             linear_rec2020: result_img,
             elapsed_ms: start.elapsed().as_millis() as u64,
             backend_used: backend_name,
         }))
+    }
+
+    /// Resolve the physical unexposed paper-white reflectance (linear BT.2020) from the active
+    /// print paper profile (`recipe.print_profile` or film's `target_print` or default lab paper).
+    pub fn resolve_paper_base_rec2020(
+        &self,
+        recipe: &StudioRecipe,
+        overlay_dir: Option<&Path>,
+    ) -> Option<[f64; 3]> {
+        let paper_id = if let Some(ref explicit) = recipe.print_profile {
+            explicit.clone()
+        } else if let Ok(film) = self.load_profile_with_overlay(&recipe.film_profile, overlay_dir) {
+            if let Some(ref target) = film.info.target_print {
+                target.clone()
+            } else if film.is_bw() {
+                "ilford_mgrc_deluxe_grade2".to_string()
+            } else {
+                "kodak_portra_endura".to_string()
+            }
+        } else {
+            "kodak_portra_endura".to_string()
+        };
+        let prof = self.load_profile_with_overlay(&paper_id, overlay_dir).ok()?;
+        Some(paper_frame::compute_paper_base_rec2020(&prof))
     }
 
     /// Load an input file, render through `recipe`, and save with ICC profile (non-destructive by default).

@@ -222,6 +222,14 @@ pub fn render_image_tiled_with_depth(
         }
     }
 
+    // Apply physical photo-paper frame ONCE on the stitched full-resolution image (never per tile!)
+    if recipe.paper_frame.active {
+        let overlay = store.spektrafilm_overlay_dir();
+        let overlay_opt = overlay.is_dir().then_some(overlay.as_path());
+        let paper_base = engine.resolve_paper_base_rec2020(recipe, overlay_opt);
+        output = crate::paper_frame::apply_paper_frame(&output, &recipe.paper_frame, paper_base);
+    }
+
     Ok(RenderResult {
         linear_rec2020: output,
         elapsed_ms: start.elapsed().as_millis() as u64,

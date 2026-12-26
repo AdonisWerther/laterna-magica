@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use spektrafilm_core::profile::Profile;
 
 use crate::recipe::{
-    BokehStyle, ChromaticAberrationParams, DefectPolarity, LightLeakEdge, LightLeakParams,
+    BokehStyle, ChromaticAberrationParams, DefectPolarity, FrameAspectRatio, FrameColorMode,
+    FrameFitMode, LightLeakEdge, LightLeakParams, PaperFrameParams, PaperSurfaceFinish,
     ScannerFxParams, ScratchDustParams, StudioRecipe, VintageBokehParams, WorkflowMode,
 };
 
@@ -886,6 +887,169 @@ impl ScratchPreset {
     }
 }
 
+/// Curated physical photo-paper frame/border presets including Polaroid 600 & Instax Mini/Square/Wide.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperFramePreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub params: PaperFrameParams,
+}
+
+pub fn frame_presets() -> Vec<PaperFramePreset> {
+    vec![
+        PaperFramePreset {
+            id: "off".into(),
+            label: "Aus".into(),
+            description: "Kein Fotopapier-Rahmen (randloses Bild).".into(),
+            params: PaperFrameParams {
+                active: false,
+                preset_id: "off".into(),
+                ..PaperFrameParams::default()
+            },
+        },
+        PaperFramePreset {
+            id: "classic_paper".into(),
+            label: "Klassisch Fotopapier".into(),
+            description: "Feiner Dunkelkammer-Abzugsrand im echten Papierweiß-Ton des gewählten Fotopapiers.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "classic_paper".into(),
+                aspect_ratio: FrameAspectRatio::Original,
+                fit_mode: FrameFitMode::Contain,
+                border_thickness: 0.055,
+                bottom_chin_extra: 0.0,
+                color_mode: FrameColorMode::SelectedPaper,
+                custom_color_srgb: [246, 243, 236],
+                paper_texture: 0.38,
+                inner_bevel: 0.30,
+                surface_finish: PaperSurfaceFinish::BarytaFiber,
+                seed: 5191,
+            },
+        },
+        PaperFramePreset {
+            id: "gallery_baryta".into(),
+            label: "Galerie Baryt 4:5".into(),
+            description: "Breiter Ausstellungs-Abzug auf Baryt-Papier im klassischen 4:5-Rahmen mit leichtem Unterrand.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "gallery_baryta".into(),
+                aspect_ratio: FrameAspectRatio::Ratio4x5,
+                fit_mode: FrameFitMode::Contain,
+                border_thickness: 0.11,
+                bottom_chin_extra: 0.04,
+                color_mode: FrameColorMode::SelectedPaper,
+                custom_color_srgb: [247, 244, 236],
+                paper_texture: 0.52,
+                inner_bevel: 0.42,
+                surface_finish: PaperSurfaceFinish::BarytaFiber,
+                seed: 5203,
+            },
+        },
+        PaperFramePreset {
+            id: "polaroid_600".into(),
+            label: "Polaroid 600 / SX-70".into(),
+            description: "Ikonisches Polaroid-Sofortbild (88,9 × 106,7 mm) mit 1:1-Bildfenster, breitem Unterrand und Glanzpapier.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "polaroid_600".into(),
+                aspect_ratio: FrameAspectRatio::Polaroid600,
+                fit_mode: FrameFitMode::Cover,
+                border_thickness: 0.063,
+                bottom_chin_extra: 0.190,
+                color_mode: FrameColorMode::PaperTinted,
+                custom_color_srgb: [248, 245, 237],
+                paper_texture: 0.45,
+                inner_bevel: 0.72,
+                surface_finish: PaperSurfaceFinish::InstantGloss,
+                seed: 6001,
+            },
+        },
+        PaperFramePreset {
+            id: "instax_mini".into(),
+            label: "Instax Mini".into(),
+            description: "Fujifilm Instax Mini Kreditkarten-Format (54 × 86 mm) mit hochkantem 46 × 62 mm Bildfenster.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "instax_mini".into(),
+                aspect_ratio: FrameAspectRatio::InstaxMini,
+                fit_mode: FrameFitMode::Cover,
+                border_thickness: 0.087,
+                bottom_chin_extra: 0.260,
+                color_mode: FrameColorMode::CustomColor,
+                custom_color_srgb: [250, 250, 248],
+                paper_texture: 0.32,
+                inner_bevel: 0.65,
+                surface_finish: PaperSurfaceFinish::InstantGloss,
+                seed: 7101,
+            },
+        },
+        PaperFramePreset {
+            id: "instax_square".into(),
+            label: "Instax Square".into(),
+            description: "Fujifilm Instax Square (72 × 86 mm) mit quadratischem 62 × 62 mm Bildfenster.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "instax_square".into(),
+                aspect_ratio: FrameAspectRatio::InstaxSquare,
+                fit_mode: FrameFitMode::Cover,
+                border_thickness: 0.081,
+                bottom_chin_extra: 0.210,
+                color_mode: FrameColorMode::CustomColor,
+                custom_color_srgb: [250, 250, 248],
+                paper_texture: 0.32,
+                inner_bevel: 0.65,
+                surface_finish: PaperSurfaceFinish::InstantGloss,
+                seed: 7202,
+            },
+        },
+        PaperFramePreset {
+            id: "instax_wide".into(),
+            label: "Instax Wide".into(),
+            description: "Fujifilm Instax Wide (108 × 86 mm) im breiten Querformat mit klassischem Sofortbild-Unterrand.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "instax_wide".into(),
+                aspect_ratio: FrameAspectRatio::InstaxWide,
+                fit_mode: FrameFitMode::Cover,
+                border_thickness: 0.072,
+                bottom_chin_extra: 0.210,
+                color_mode: FrameColorMode::CustomColor,
+                custom_color_srgb: [250, 250, 248],
+                paper_texture: 0.32,
+                inner_bevel: 0.62,
+                surface_finish: PaperSurfaceFinish::InstantGloss,
+                seed: 7303,
+            },
+        },
+        PaperFramePreset {
+            id: "museum_black".into(),
+            label: "Museum Schwarz".into(),
+            description: "Tiefschwarzes Baumwoll-Passepartout für dramatische S/W- und Dia-Präsentation.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "museum_black".into(),
+                aspect_ratio: FrameAspectRatio::Original,
+                fit_mode: FrameFitMode::Contain,
+                border_thickness: 0.075,
+                bottom_chin_extra: 0.0,
+                color_mode: FrameColorMode::CustomColor,
+                custom_color_srgb: [20, 21, 23],
+                paper_texture: 0.42,
+                inner_bevel: 0.48,
+                surface_finish: PaperSurfaceFinish::MatteCotton,
+                seed: 8404,
+            },
+        },
+    ]
+}
+
+impl PaperFramePreset {
+    pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        recipe.paper_frame = self.params.clone();
+    }
+}
+
 /// Built-in curated starter looks demonstrating different film gauges, slide films, cinema stocks, and AI-art workflows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StarterLook {
@@ -1015,6 +1179,84 @@ pub fn starter_looks() -> Vec<StarterLook> {
         p.apply_to_recipe(&mut proj_8mm);
     }
 
+    // Instant Film Starter Looks (Polaroid 600, Polaroid SX-70 Warm, Instax Mini / Square / Wide)
+    let mut pol_600 = StudioRecipe::default();
+    pol_600.name = "Polaroid 600 — Sofortbild".into();
+    pol_600.film_profile = "kodak_portra_400nc".into();
+    pol_600.print_profile = Some("kodak_portra_endura".into());
+    pol_600.runtime.camera.film_format_mm = 28.0;
+    pol_600.runtime.camera.lens_blur_um = 4.2;
+    pol_600.runtime.camera.diffusion_filter.active = true;
+    pol_600.runtime.camera.diffusion_filter.filter_family = "black_pro_mist".into();
+    pol_600.runtime.camera.diffusion_filter.strength = 0.22;
+    pol_600.runtime.enlarger.preflash_exposure = 0.045;
+    pol_600.runtime.enlarger.y_filter_shift = 5.0;
+    pol_600.runtime.enlarger.m_filter_shift = -4.0;
+    pol_600.runtime.print_render.density_curves_morph.active = true;
+    pol_600.runtime.print_render.density_curves_morph.gamma_factor = 0.90;
+    pol_600.runtime.print_render.density_curves_morph.developer_exhaustion = 0.22;
+    if let Some(p) = frame_presets().into_iter().find(|p| p.id == "polaroid_600") {
+        p.apply_to_recipe(&mut pol_600);
+    }
+
+    let mut pol_sx70 = StudioRecipe::default();
+    pol_sx70.name = "Polaroid SX-70 — Warm Vintage".into();
+    pol_sx70.film_profile = "kodak_gold_200".into();
+    pol_sx70.print_profile = Some("kodak_ektacolor_edge".into());
+    pol_sx70.runtime.camera.film_format_mm = 26.0;
+    pol_sx70.runtime.camera.lens_blur_um = 5.0;
+    pol_sx70.runtime.camera.diffusion_filter.active = true;
+    pol_sx70.runtime.camera.diffusion_filter.filter_family = "glimmerglass".into();
+    pol_sx70.runtime.camera.diffusion_filter.strength = 0.30;
+    pol_sx70.runtime.enlarger.preflash_exposure = 0.06;
+    pol_sx70.runtime.enlarger.y_filter_shift = 10.0;
+    pol_sx70.runtime.enlarger.m_filter_shift = -2.0;
+    pol_sx70.runtime.print_render.density_curves_morph.active = true;
+    pol_sx70.runtime.print_render.density_curves_morph.gamma_factor = 0.86;
+    pol_sx70.runtime.print_render.density_curves_morph.developer_exhaustion = 0.30;
+    if let Some(p) = frame_presets().into_iter().find(|p| p.id == "polaroid_600") {
+        p.apply_to_recipe(&mut pol_sx70);
+    }
+
+    let mut instax_mini = StudioRecipe::default();
+    instax_mini.name = "Instax Mini — Crisp Gloss".into();
+    instax_mini.film_profile = "fujifilm_c200".into();
+    instax_mini.print_profile = Some("fujifilm_crystal_archive_typeii".into());
+    instax_mini.runtime.camera.film_format_mm = 30.0;
+    instax_mini.runtime.camera.lens_blur_um = 2.5;
+    instax_mini.runtime.enlarger.preflash_exposure = 0.025;
+    instax_mini.runtime.enlarger.y_filter_shift = -2.0;
+    instax_mini.runtime.enlarger.m_filter_shift = -2.5;
+    instax_mini.runtime.print_render.density_curves_morph.active = true;
+    instax_mini.runtime.print_render.density_curves_morph.gamma_factor = 1.08;
+    if let Some(p) = frame_presets().into_iter().find(|p| p.id == "instax_mini") {
+        p.apply_to_recipe(&mut instax_mini);
+    }
+
+    let mut instax_sq = StudioRecipe::default();
+    instax_sq.name = "Instax Square — Pastel Pop".into();
+    instax_sq.film_profile = "fujifilm_pro_400h".into();
+    instax_sq.print_profile = Some("fujifilm_crystal_archive_typeii".into());
+    instax_sq.runtime.camera.film_format_mm = 32.0;
+    instax_sq.runtime.camera.lens_blur_um = 2.0;
+    instax_sq.runtime.enlarger.preflash_exposure = 0.035;
+    instax_sq.runtime.enlarger.y_filter_shift = 2.0;
+    instax_sq.runtime.enlarger.m_filter_shift = -3.0;
+    if let Some(p) = frame_presets().into_iter().find(|p| p.id == "instax_square") {
+        p.apply_to_recipe(&mut instax_sq);
+    }
+
+    let mut instax_wide = StudioRecipe::default();
+    instax_wide.name = "Instax Wide — Reise-Sofortbild".into();
+    instax_wide.film_profile = "fujifilm_superia_200".into();
+    instax_wide.print_profile = Some("fujifilm_crystal_archive_typeii".into());
+    instax_wide.runtime.camera.film_format_mm = 34.0;
+    instax_wide.runtime.camera.lens_blur_um = 2.2;
+    instax_wide.runtime.enlarger.preflash_exposure = 0.02;
+    if let Some(p) = frame_presets().into_iter().find(|p| p.id == "instax_wide") {
+        p.apply_to_recipe(&mut instax_wide);
+    }
+
     vec![
         StarterLook {
             id: "portra_warm".into(),
@@ -1081,6 +1323,36 @@ pub fn starter_looks() -> Vec<StarterLook> {
             label: "8mm Projektor FX".into(),
             subtitle: "8mm · Vision3 · Light Leak + Kratzer".into(),
             recipe: proj_8mm,
+        },
+        StarterLook {
+            id: "polaroid_600_classic".into(),
+            label: "Polaroid 600 Sofortbild".into(),
+            subtitle: "1:1 Rahmen · Sanfte Schatten · Glanzpapier".into(),
+            recipe: pol_600,
+        },
+        StarterLook {
+            id: "polaroid_sx70_warm".into(),
+            label: "Polaroid SX-70 Warm".into(),
+            subtitle: "1:1 Rahmen · Vintage Gold · Weiche Optik".into(),
+            recipe: pol_sx70,
+        },
+        StarterLook {
+            id: "instax_mini_gloss".into(),
+            label: "Instax Mini Glossy".into(),
+            subtitle: "54×86 mm · Fuji Crisp · Sofortbild".into(),
+            recipe: instax_mini,
+        },
+        StarterLook {
+            id: "instax_square_pastel".into(),
+            label: "Instax Square Pastel".into(),
+            subtitle: "72×86 mm · Pro 400H · Luftiges Pastell".into(),
+            recipe: instax_sq,
+        },
+        StarterLook {
+            id: "instax_wide_travel".into(),
+            label: "Instax Wide".into(),
+            subtitle: "108×86 mm · Querformat · Sofortbild".into(),
+            recipe: instax_wide,
         },
     ]
 }
