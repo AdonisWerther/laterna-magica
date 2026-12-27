@@ -42,9 +42,12 @@ pub use recipe::{
     WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,
 };
 pub use reference_match::{
-    ColorSignature, GrainSignature, HalationSignature, ReferenceSignature, SharpnessSignature,
-    analyze_color_signature, analyze_reference_image, apply_reference_grade,
-    eval_reference_grade_pixel, measure_sharpness_score,
+    ColorSignature, GrainSignature, HalationSignature, ProfileColorBank, ProfileFingerprint,
+    ReferenceMatchCandidate, ReferenceMatchOptions, ReferenceMatchReport, ReferenceSignature,
+    ReferenceTransferControls, SharpnessSignature, analyze_color_signature,
+    analyze_reference_image, apply_reference_grade, build_neutral_probe_chart,
+    compose_matched_recipe, eval_reference_grade_pixel, match_reference_look,
+    measure_sharpness_score,
 };
 pub use store::{LutEntry, PresetSummary, UserStore};
 pub use tiled::{render_image_tiled, render_image_tiled_with_depth, required_spatial_overlap};
