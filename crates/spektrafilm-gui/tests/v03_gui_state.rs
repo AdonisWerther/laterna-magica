@@ -3,7 +3,8 @@ use spektrafilm_studio::{BokehStyle, UserStore, WorkflowMode, bokeh_presets};
 
 #[test]
 fn test_defects_tab_exists_and_stays_enabled_in_mode3() {
-    assert_eq!(InspectorTab::ALL.len(), 9);
+    assert_eq!(InspectorTab::ALL.len(), 10);
+    assert_eq!(InspectorTab::Match.label(), "Match");
     assert_eq!(InspectorTab::Defects.label(), "Defekte");
     assert_eq!(InspectorTab::Frame.label(), "Rahmen");
 
@@ -240,4 +241,137 @@ fn test_embedded_laterna_magica_app_icon_is_valid_rgba() {
     let min_r = icon.rgba.chunks_exact(4).map(|p| p[0]).min().unwrap();
     let max_r = icon.rgba.chunks_exact(4).map(|p| p[0]).max().unwrap();
     assert!(max_r.saturating_sub(min_r) > 120, "icon lacks expected contrast: min_r={min_r}, max_r={max_r}");
+}
+
+#[test]
+fn test_manual_film_change_and_original_clear_reference_grade() {
+    use spektrafilm_studio::{
+        ColorSignature, GrainSignature, HalationSignature, ReferenceGradeParams,
+        ReferenceMatchCandidate, ReferenceMatchReport, ReferenceSignature, SharpnessSignature,
+        StudioRecipe,
+    };
+
+    let tmp = std::env::temp_dir().join(format!("lm_gui_match_life_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let store = UserStore::new(&tmp);
+    let mut state = StudioAppState::new(store, vec![], vec![]);
+
+    let mut dark = StudioRecipe::default();
+    dark.film_profile = "ilford_hp5_plus".to_string();
+    dark.print_profile = Some("ilford_mgrc_deluxe_grade2".to_string());
+    dark.scan_film = false;
+
+    let mut bw_grade = ReferenceGradeParams::default();
+    bw_grade.active = true;
+    bw_grade.strength = 0.65;
+    bw_grade.reference_name = "bw_ref.jpg".to_string();
+    bw_grade.chroma_matrix = [[0.0, 0.0], [0.0, 0.0]];
+    bw_grade.sat_shadow = 0.0;
+    bw_grade.sat_mid = 0.0;
+    bw_grade.sat_highlight = 0.0;
+
+    let cand = ReferenceMatchCandidate {
+        rank: 1,
+        film_id: "ilford_hp5_plus".to_string(),
+        film_name: "Ilford HP5 Plus".to_string(),
+        print_profile: Some("ilford_mgrc_deluxe_grade2".to_string()),
+        print_name: Some("Ilford MGRC Deluxe Grade 2".to_string()),
+        scan_film: false,
+        score_pct: 93.0,
+        is_bw: true,
+        is_positive: false,
+        darkroom_recipe: dark,
+        softness_delta: 0.35,
+        bloom_strength: 0.0,
+        estimated_grain_rms: 0.03,
+        estimated_grain_chroma: 0.0,
+        estimated_grain_clump: 0.6,
+        estimated_halation_strength: 0.0,
+        reference_grade: bw_grade,
+    };
+    state.reference_match_report = Some(ReferenceMatchReport {
+        signature: ReferenceSignature {
+            reference_name: "bw_ref.jpg".to_string(),
+            source_width: 800,
+            source_height: 600,
+            color: ColorSignature {
+                is_monochrome: true,
+                luma_quantiles: [0.05, 0.12, 0.25, 0.38, 0.50, 0.62, 0.76, 0.88, 0.96],
+                shadow_tint: [0.0, 0.0],
+                midtone_tint: [0.0, 0.0],
+                highlight_tint: [0.0, 0.0],
+                chroma_zones: [0.0, 0.0, 0.0],
+                chroma_cov: [[0.0, 0.0], [0.0, 0.0]],
+                hue_coverage: [0.0; 6],
+                hue_mean_offset_rad: [0.0; 6],
+                hue_median_chroma: [0.0; 6],
+            },
+            sharpness: SharpnessSignature {
+                median_edge_width_norm: 0.004,
+                hf_mf_ratio: 0.08,
+                sharpness_score: 0.50,
+                bloom_strength: 0.0,
+            },
+            grain: GrainSignature {
+                grain_rms_luma: 0.03,
+                grain_chroma_ratio: 0.0,
+                grain_clump_scale: 0.6,
+                flat_block_count: 12,
+            },
+            halation: HalationSignature {
+                red_orange_excess: 0.0,
+                halation_detected: false,
+                halation_strength: 0.0,
+            },
+        },
+        target_sharpness_score: Some(0.85),
+        candidates: vec![cand],
+        elapsed_ms: 120,
+    });
+
+    // 1. Apply matched B&W candidate -> activates reference_grade
+    assert!(state.apply_matched_candidate(0));
+    state.commit_undo_if_pending(false);
+    assert!(state.recipe.film_active);
+    assert!(state.recipe.reference_grade.active);
+
+    // 2. Selecting "none" (Original) MUST clear reference_grade.active and return to pure passthrough!
+    state.select_film_profile("none");
+    state.commit_undo_if_pending(false);
+    assert!(!state.recipe.film_active);
+    assert!(
+        !state.recipe.reference_grade.active,
+        "selecting Original must clear reference_grade.active"
+    );
+    assert!(state.recipe.is_pure_passthrough());
+
+    // 3. Re-apply candidate, then manually switch to Kodak Portra 400 -> MUST clear reference_grade.active!
+    assert!(state.apply_matched_candidate(0));
+    state.commit_undo_if_pending(false);
+    assert!(state.recipe.reference_grade.active);
+    state.select_film_profile("kodak_portra_400");
+    state.commit_undo_if_pending(false);
+    assert!(state.recipe.film_active);
+    assert_eq!(state.recipe.film_profile, "kodak_portra_400");
+    assert!(
+        !state.recipe.reference_grade.active,
+        "manually changing film stock must clear previous reference_grade.active"
+    );
+
+    // Undo restores the matched state cleanly
+    assert!(state.undo());
+    assert!(state.recipe.reference_grade.active);
+    assert_eq!(state.recipe.film_profile, "ilford_hp5_plus");
+
+    // 4. Mode 3 (LutPlusAnalogOptics): applying matched candidate switches to Spektrafilm (or SpektrafilmPlusLut with LUT)
+    state.set_mode(WorkflowMode::LutPlusAnalogOptics);
+    assert!(state.apply_matched_candidate(0));
+    assert_eq!(state.recipe.mode, WorkflowMode::Spektrafilm);
+
+    state.recipe.lut.lut_id = Some("lumix_test".to_string());
+    state.set_mode(WorkflowMode::LutPlusAnalogOptics);
+    assert!(state.apply_matched_candidate(0));
+    assert_eq!(state.recipe.mode, WorkflowMode::SpektrafilmPlusLut);
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

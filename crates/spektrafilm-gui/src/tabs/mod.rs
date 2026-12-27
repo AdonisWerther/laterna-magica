@@ -5,6 +5,7 @@ pub mod frame;
 pub mod grain;
 pub mod lut;
 pub mod optics;
+pub mod reference_match;
 pub mod scanner;
 pub mod setup;
 
@@ -93,6 +94,7 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
             ui.set_max_width(scroll_w);
             match state.active_tab {
                 InspectorTab::Film => film::show(ui, state),
+                InspectorTab::Match => action = reference_match::show(ui, state),
                 InspectorTab::Optics => action = optics::show(ui, state),
                 InspectorTab::Grain => grain::show(ui, state),
                 InspectorTab::Darkroom => darkroom::show(ui, state),

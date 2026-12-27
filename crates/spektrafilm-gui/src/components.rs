@@ -538,19 +538,26 @@ pub fn accent_button(
 }
 
 /// Compact pill badge (`DIA`, `NEGATIV`, `KINO`, `S/W`, `Adobe RGB`, `ORIG`).
+/// Directly allocated (no child `Frame::show` Ui) so it wraps cleanly inside `ui.horizontal_wrapped(...)`.
 pub fn pill_badge(ui: &mut Ui, text: &str, tint: Color32) {
-    let bg = Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 30);
-    Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(
+    let font = FontId::proportional(11.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), tint);
+    let desired = Vec2::new(galley.size().x + 14.0, (galley.size().y + 5.0).max(18.0));
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let bg = Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 30);
+        let stroke = Stroke::new(
             1.0_f32,
             Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 115),
-        ))
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).small().strong().color(tint));
-        });
+        );
+        let r = CornerRadius::same(5);
+        p.rect_filled(rect, r, bg);
+        p.rect_stroke(rect, r, stroke, egui::StrokeKind::Inside);
+        p.text(rect.center(), Align2::CENTER_CENTER, text, font, tint);
+    }
 }
 
 pub fn badge_color_for_kind(badge_key: &str, theme: &StudioThemeConfig) -> Color32 {

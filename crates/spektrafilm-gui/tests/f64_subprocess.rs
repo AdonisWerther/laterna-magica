@@ -28,9 +28,17 @@ fn test_f64_subprocess_parses_all_real_studio_recipes_and_renders() {
     let data_dir = repo_root.join("dist").join("LaternaMagica-win64").join("data");
     let user_dir = repo_root.join("dist").join("LaternaMagica-win64").join("user");
 
+    let mut matched_rec = StudioRecipe::default();
+    matched_rec.reference_grade.active = true;
+    matched_rec.reference_grade.strength = 0.60;
+    matched_rec.reference_grade.reference_name = "reala_test.jpg".to_string();
+    matched_rec.reference_grade.shadow_tint = [-0.01, -0.01];
+    matched_rec.reference_grade.highlight_tint = [0.015, 0.02];
+
     let mut recipes: Vec<(&str, StudioRecipe)> = vec![
         ("default", StudioRecipe::default()),
         ("neutral_original", StudioRecipe::neutral_original()),
+        ("reference_grade_active", matched_rec),
     ];
     for look in starter_looks() {
         recipes.push((Box::leak(look.id.into_boxed_str()), look.recipe));

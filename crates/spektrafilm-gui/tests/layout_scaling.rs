@@ -83,6 +83,70 @@ fn make_all_active_test_state() -> StudioAppState {
     state.recipe.analog_defects.scratches.active = true;
     state.recipe.lut.lut_id = Some("lumix_s9_sample".to_string());
     state.recipe.lut.lut_name = Some("Lumix_S9_RealTime_Teal_Amber.cube".to_string());
+    state.recipe.reference_grade.active = true;
+    state.recipe.reference_grade.strength = 0.55;
+    state.recipe.reference_grade.reference_name =
+        "vintage_fujicolor_reala_100_1998_scan.jpg".to_string();
+    state.reference_match_report = Some(spektrafilm_studio::ReferenceMatchReport {
+        signature: spektrafilm_studio::ReferenceSignature {
+            reference_name: "vintage_fujicolor_reala_100_1998_scan.jpg".to_string(),
+            source_width: 1600,
+            source_height: 1067,
+            color: spektrafilm_studio::ColorSignature {
+                is_monochrome: false,
+                luma_quantiles: [0.07, 0.14, 0.25, 0.37, 0.50, 0.63, 0.76, 0.87, 0.94],
+                shadow_tint: [-0.01, -0.01],
+                midtone_tint: [0.01, 0.02],
+                highlight_tint: [0.01, 0.02],
+                chroma_zones: [0.04, 0.09, 0.05],
+                chroma_cov: [[0.003, 0.0], [0.0, 0.003]],
+                hue_coverage: [0.2, 0.2, 0.2, 0.15, 0.15, 0.1],
+                hue_mean_offset_rad: [0.0; 6],
+                hue_median_chroma: [0.08; 6],
+            },
+            sharpness: spektrafilm_studio::SharpnessSignature {
+                median_edge_width_norm: 0.004,
+                hf_mf_ratio: 0.08,
+                sharpness_score: 0.48,
+                bloom_strength: 0.25,
+            },
+            grain: spektrafilm_studio::GrainSignature {
+                grain_rms_luma: 0.028,
+                grain_chroma_ratio: 0.65,
+                grain_clump_scale: 0.60,
+                flat_block_count: 16,
+            },
+            halation: spektrafilm_studio::HalationSignature {
+                red_orange_excess: 0.06,
+                halation_detected: true,
+                halation_strength: 0.45,
+            },
+        },
+        target_sharpness_score: Some(0.86),
+        candidates: (1..=3)
+            .map(|rank| spektrafilm_studio::ReferenceMatchCandidate {
+                rank,
+                film_id: "kodak_portra_400".to_string(),
+                film_name: format!("Fujicolor Reala 100 Candidate #{rank}"),
+                print_profile: Some("kodak_endura_premier".to_string()),
+                print_name: Some("Kodak Endura Premier".to_string()),
+                scan_film: false,
+                score_pct: 94.0 - (rank as f32) * 3.0,
+                is_bw: false,
+                is_positive: false,
+                darkroom_recipe: spektrafilm_studio::StudioRecipe::default(),
+                softness_delta: 0.38,
+                bloom_strength: 0.25,
+                estimated_grain_rms: 0.028,
+                estimated_grain_chroma: 0.65,
+                estimated_grain_clump: 0.60,
+                estimated_halation_strength: 0.45,
+                reference_grade: state.recipe.reference_grade.clone(),
+            })
+            .collect(),
+        elapsed_ms: 145,
+    });
+    state.selected_match_index = Some(0);
     state
 }
 

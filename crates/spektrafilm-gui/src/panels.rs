@@ -18,6 +18,9 @@ pub enum PanelAction {
     ResetSpektrafilmOverlay,
     LoadDepthMapDialog,
     ClearDepthMap,
+    LoadReferenceImageDialog,
+    RerunReferenceMatch,
+    SaveMatchPreset,
 }
 
 /// Entry point for the modular right studio inspector panel.

@@ -1,5 +1,5 @@
 use egui::{Color32, ComboBox, RichText, Ui};
-use spektrafilm_studio::{film_format_presets, tr, tr_catalog};
+use spektrafilm_studio::{film_format_presets, tr, tr_catalog, tr_fmt};
 
 use crate::components::{
     badge_color_for_kind, pill_badge, pill_button, section_card, studio_slider_f32,
@@ -21,6 +21,42 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
     let theme = state.theme.clone();
     let lang = state.lang();
     let mut changed = false;
+
+    if state.recipe.reference_grade.active {
+        let ref_label = if state.recipe.reference_grade.reference_name.is_empty() {
+            "Match".to_string()
+        } else {
+            state.recipe.reference_grade.reference_name.clone()
+        };
+        egui::Frame::new()
+            .fill(theme.c_accent().gamma_multiply(0.14))
+            .stroke(egui::Stroke::new(1.0_f32, theme.c_accent().gamma_multiply(0.55)))
+            .corner_radius(egui::CornerRadius::same(theme.corner_radius))
+            .inner_margin(egui::Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr_fmt(
+                                lang,
+                                "film.ref_grade_active_banner",
+                                &[("name", &ref_label)],
+                            ))
+                            .small()
+                            .color(theme.c_text()),
+                        )
+                        .truncate(),
+                    );
+                    if pill_button(ui, &theme, tr(lang, "film.ref_grade_disable_btn"), false)
+                        .clicked()
+                    {
+                        state.clear_reference_grade();
+                    }
+                });
+            });
+        ui.add_space(6.0);
+    }
 
     // 1. Film stock selector with category filter & badges
     section_card(

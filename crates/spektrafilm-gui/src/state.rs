@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{
-    AppLanguage, LutEntry, OverlayManifest, PresetSummary, ProfileSummary, RemoteReleaseInfo,
-    ResolvedLanguage, StudioRecipe, UserStore, WorkingColorSpace, WorkflowMode,
-    apply_stock_physical_defaults, is_raw_extension, prettify_profile_id, read_overlay_manifest,
-    tr, tr_catalog, tr_fmt,
+    AppLanguage, LutEntry, OverlayManifest, PresetSummary, ProfileSummary, ReferenceMatchReport,
+    ReferenceTransferControls, RemoteReleaseInfo, ResolvedLanguage, StudioRecipe, UserStore,
+    WorkingColorSpace, WorkflowMode, apply_stock_physical_defaults, compose_matched_recipe,
+    is_raw_extension, prettify_profile_id, read_overlay_manifest, tr, tr_catalog, tr_fmt,
 };
 
 use crate::theme::StudioThemeConfig;
@@ -59,6 +59,7 @@ pub enum CompareMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     Film,
+    Match,
     Optics,
     Grain,
     Darkroom,
@@ -72,6 +73,7 @@ pub enum InspectorTab {
 impl InspectorTab {
     pub const ALL: &'static [InspectorTab] = &[
         InspectorTab::Film,
+        InspectorTab::Match,
         InspectorTab::Optics,
         InspectorTab::Grain,
         InspectorTab::Darkroom,
@@ -89,6 +91,7 @@ impl InspectorTab {
     pub fn label_for(self, lang: ResolvedLanguage) -> &'static str {
         let key = match self {
             Self::Film => "tab.film",
+            Self::Match => "tab.match",
             Self::Optics => "tab.optics",
             Self::Grain => "tab.grain",
             Self::Darkroom => "tab.darkroom",
@@ -145,6 +148,13 @@ pub struct StudioAppState {
     pub s9_export_size: usize,
     pub batch_input_dir: Option<PathBuf>,
     pub batch_output_dir: Option<PathBuf>,
+    // Analog Reference Look Match state (persisted across target photo swaps for quick reuse)
+    pub reference_image_path: Option<PathBuf>,
+    pub reference_match_busy: bool,
+    pub reference_match_report: Option<ReferenceMatchReport>,
+    pub selected_match_index: Option<usize>,
+    pub reference_controls: ReferenceTransferControls,
+    pub reference_thumb_tex: Option<egui::TextureHandle>,
     // Spektrafilm data/profile updater state
     pub overlay_manifest: Option<OverlayManifest>,
     pub updater_repo: String,
@@ -214,6 +224,12 @@ impl StudioAppState {
             s9_export_size: 33,
             batch_input_dir: None,
             batch_output_dir: None,
+            reference_image_path: None,
+            reference_match_busy: false,
+            reference_match_report: None,
+            selected_match_index: None,
+            reference_controls: ReferenceTransferControls::default(),
+            reference_thumb_tex: None,
             overlay_manifest,
             updater_repo: "andreavolpato/spektrafilm".to_string(),
             updater_remote: None,
@@ -283,8 +299,15 @@ impl StudioAppState {
     }
 
     pub fn select_film_profile(&mut self, id: &str) {
+        // Switching manually to "Original" or another film stock always clears a previous
+        // stock-specific / B&W residual reference grade so it never silently alters the new look.
+        let had_match_grade = self.recipe.reference_grade.active;
+        self.recipe.reference_grade.active = false;
         if id.is_empty() || id == "none" {
             self.recipe.film_active = false;
+            if had_match_grade {
+                self.recipe.preconditioning.softening_sigma = 0.0;
+            }
             self.mark_dirty();
             return;
         }
@@ -297,6 +320,55 @@ impl StudioAppState {
             self.recipe.runtime.film_render.development_time = None;
         }
         self.mark_dirty();
+    }
+
+    /// Apply candidate `index` (0..3) from the active `reference_match_report` using current transfer controls.
+    pub fn apply_matched_candidate(&mut self, index: usize) -> bool {
+        let Some(cand) = self
+            .reference_match_report
+            .as_ref()
+            .and_then(|r| r.candidates.get(index))
+            .cloned()
+        else {
+            return false;
+        };
+        let composed = compose_matched_recipe(&cand, &self.reference_controls, &self.recipe);
+        self.recipe = composed;
+        self.selected_match_index = Some(index);
+        self.mark_dirty();
+        true
+    }
+
+    /// Re-compose the currently selected match candidate after adjusting any transfer slider/toggle.
+    pub fn recompose_active_match(&mut self) {
+        if let Some(idx) = self.selected_match_index {
+            let _ = self.apply_matched_candidate(idx);
+        } else if self.recipe.reference_grade.active {
+            let f = self.reference_controls.color_fidelity.clamp(0.0, 1.0);
+            self.recipe.reference_grade.strength = f;
+            self.recipe.reference_grade.active = f > 1e-4;
+            self.mark_dirty();
+        }
+    }
+
+    /// Turn off the residual OKLab reference color grade while keeping all matched physical film sliders.
+    pub fn clear_reference_grade(&mut self) {
+        self.recipe.reference_grade.active = false;
+        self.status_message = self.tr("status.match_grade_off").to_string();
+        self.mark_dirty();
+    }
+
+    /// Clear loaded reference image & match results.
+    pub fn clear_reference_match(&mut self) {
+        self.reference_image_path = None;
+        self.reference_match_report = None;
+        self.selected_match_index = None;
+        self.reference_thumb_tex = None;
+        self.reference_match_busy = false;
+        if self.recipe.reference_grade.active {
+            self.recipe.reference_grade.active = false;
+            self.mark_dirty();
+        }
     }
 
     /// Reset to a clean neutral Original image state whenever a new photo is imported,

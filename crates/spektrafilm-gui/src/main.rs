@@ -25,12 +25,13 @@ use spektrafilm_gui::theme::{self, StudioThemeConfig};
 use spektrafilm_lut::sanitize_lumix_filename;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DepthMapBuf, DepthSource, ExportBackend, ExportFormat, LoadedImage, RemoteReleaseInfo,
-    ResolvedLanguage, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
-    check_github_latest_release,
+    DepthMapBuf, DepthSource, ExportBackend, ExportFormat, LoadedImage, ReferenceMatchOptions,
+    ReferenceMatchReport, RemoteReleaseInfo, ResolvedLanguage, StudioEngine, StudioRecipe,
+    UserStore, WorkingColorSpace, analyze_reference_image, check_github_latest_release,
     download_and_install_release, encode_linear_rec2020_to_space, import_profile_json,
     import_spektrafilm_archive, import_spektrafilm_directory, is_raw_extension, load_image,
-    render_image_tiled_with_depth, reset_overlay, rollback_overlay, save_image, tr, tr_fmt,
+    match_reference_look, render_image_tiled_with_depth, reset_overlay, rollback_overlay,
+    save_image, tr, tr_fmt,
 };
 
 const PREVIEW_MAX_DIM: u32 = 1600;
@@ -53,6 +54,11 @@ enum WorkerMsg {
     JobFinished(String),
     GithubReleaseFound(RemoteReleaseInfo),
     SpektrafilmUpdated(String),
+    ReferenceMatchDone {
+        path: PathBuf,
+        report: Box<ReferenceMatchReport>,
+        thumb: ColorImage,
+    },
     Error(String),
 }
 
@@ -638,6 +644,62 @@ impl SpektrafilmStudioApp {
         });
     }
 
+    fn spawn_reference_match(&mut self, path: PathBuf, ctx: egui::Context) {
+        let engine = self.engine.clone();
+        let store = self.state.store.clone();
+        let target_preview = self.preview_input.clone();
+        let tx = self.tx.clone();
+        let lang = self.state.lang();
+        let fname = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        self.state.reference_image_path = Some(path.clone());
+        self.state.reference_match_busy = true;
+        self.state.error_message = None;
+        self.state.status_message = tr_fmt(lang, "status.match_analyzing", &[("name", &fname)]);
+
+        std::thread::spawn(move || {
+            let outcome = (|| -> anyhow::Result<(ReferenceMatchReport, ColorImage)> {
+                let ref_loaded = load_image(&path, WorkingColorSpace::Srgb)?;
+                let thumb_buf =
+                    spektrafilm_studio::engine::resize_max_dim(&ref_loaded.linear_rec2020, 320);
+                let thumb = imagebuf_to_egui_color_image(&thumb_buf);
+                let sig = analyze_reference_image(&ref_loaded.linear_rec2020, &fname);
+                drop(ref_loaded);
+
+                let report = match_reference_look(
+                    &engine,
+                    &store,
+                    &sig,
+                    target_preview.as_deref(),
+                    &ReferenceMatchOptions::default(),
+                )?;
+                Ok((report, thumb))
+            })();
+
+            match outcome {
+                Ok((report, thumb)) => {
+                    let _ = tx.send(WorkerMsg::ReferenceMatchDone {
+                        path,
+                        report: Box::new(report),
+                        thumb,
+                    });
+                }
+                Err(e) => {
+                    let es = format!("{e:#}");
+                    let _ = tx.send(WorkerMsg::Error(tr_fmt(
+                        lang,
+                        "status.match_err",
+                        &[("error", &es)],
+                    )));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     fn poll_worker(&mut self, ctx: &egui::Context) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -715,11 +777,42 @@ impl SpektrafilmStudioApp {
                     self.reload_profile_catalogs();
                     self.state.mark_dirty();
                 }
+                WorkerMsg::ReferenceMatchDone {
+                    path,
+                    report,
+                    thumb,
+                } => {
+                    self.state.reference_match_busy = false;
+                    self.state.reference_image_path = Some(path);
+                    self.state.reference_thumb_tex = Some(ctx.load_texture(
+                        "reference_match_thumb",
+                        thumb,
+                        TextureOptions::LINEAR,
+                    ));
+                    let summary = report.candidates.first().map(|c| {
+                        (
+                            c.film_name.clone(),
+                            format!("{:.0}", c.score_pct),
+                            report.elapsed_ms.to_string(),
+                        )
+                    });
+                    self.state.reference_match_report = Some(*report);
+                    if self.state.apply_matched_candidate(0) {
+                        self.state.commit_undo_if_pending(false);
+                    }
+                    if let Some((film, score, ms)) = summary {
+                        self.state.status_message = self.state.tr_fmt(
+                            "status.match_done",
+                            &[("film", &film), ("score", &score), ("ms", &ms)],
+                        );
+                    }
+                }
                 WorkerMsg::Error(err) => {
                     self.busy_export = false;
                     self.state.export_progress = None;
                     self.state.updater_busy = false;
                     self.state.preview_rendering = false;
+                    self.state.reference_match_busy = false;
                     self.state.error_message = Some(err);
                 }
             }
@@ -1106,6 +1199,30 @@ impl SpektrafilmStudioApp {
                 self.state.recipe.vintage_bokeh.depth_source = DepthSource::RadialZone;
                 self.state.status_message = self.state.tr("status.depth_cleared").into();
                 self.state.mark_dirty();
+            }
+            PanelAction::LoadReferenceImageDialog => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter(
+                        tr(lang, "dialog.filter_photos_raw"),
+                        &[
+                            "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw",
+                            "cr2", "cr3", "nef", "orf",
+                        ],
+                    )
+                    .pick_file()
+                {
+                    self.spawn_reference_match(path, ctx.clone());
+                }
+            }
+            PanelAction::RerunReferenceMatch => {
+                if let Some(path) = self.state.reference_image_path.clone() {
+                    self.spawn_reference_match(path, ctx.clone());
+                }
+            }
+            PanelAction::SaveMatchPreset => {
+                if let Err(e) = self.state.save_current_preset() {
+                    self.state.error_message = Some(format!("{e:#}"));
+                }
             }
         }
     }
