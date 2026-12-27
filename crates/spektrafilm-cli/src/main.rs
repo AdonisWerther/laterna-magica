@@ -12,8 +12,9 @@ use spektrafilm_core::profile;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DepthMapBuf, ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
-    inspect_image,
+    DepthMapBuf, ExportBackend, ReferenceMatchOptions, ReferenceTransferControls, StudioEngine,
+    StudioRecipe, UserStore, WorkingColorSpace, analyze_reference_image, compose_matched_recipe,
+    inspect_image, load_image as studio_load_image, match_reference_look,
 };
 
 #[derive(Parser)]
@@ -212,6 +213,52 @@ enum Commands {
         /// Path to the data directory.
         #[arg(long, default_value = "data")]
         data_dir: PathBuf,
+    },
+    /// Analyze an analog reference photograph, find Top-3 matching Spektrafilm recipes,
+    /// and optionally export a recipe JSON, Lumix S9 .cube LUT, and/or rendered target image.
+    MatchReference {
+        /// Path to the analog reference photograph (JPG, PNG, TIFF, RAW).
+        #[arg(long)]
+        reference: PathBuf,
+        /// Optional digital target photograph (used for target-relative softness and --render-out).
+        #[arg(short, long)]
+        input: Option<PathBuf>,
+        /// Residual color grade strength (0.0..=1.0, default 0.45).
+        #[arg(long, default_value_t = 0.45)]
+        color_fidelity: f32,
+        /// Softness & optical blur multiplier (0.0..=1.5, default 1.0; 0 disables softness transfer).
+        #[arg(long, default_value_t = 1.0)]
+        softness: f32,
+        /// Grain & halation multiplier (0.0..=1.5, default 1.0; 0 disables grain/halation).
+        #[arg(long, default_value_t = 1.0)]
+        grain_halation: f32,
+        /// Candidate rank to compose/export (1, 2, or 3; default 1).
+        #[arg(long, default_value_t = 1)]
+        candidate: usize,
+        /// Optional output path for the composed .sfrecipe.json file.
+        #[arg(long)]
+        out_recipe: Option<PathBuf>,
+        /// Optional output path for a Lumix S9 33-point .cube 3D LUT.
+        #[arg(long)]
+        out_lut: Option<PathBuf>,
+        /// Input color space for --out-lut (vlog, srgb, adobe-rgb; default srgb).
+        #[arg(long, default_value = "srgb")]
+        lut_input_space: String,
+        /// Optional rendered output image path (requires --input).
+        #[arg(long)]
+        render_out: Option<PathBuf>,
+        /// Allow overwriting existing output files.
+        #[arg(long)]
+        overwrite: bool,
+        /// Emit machine-readable JSON summary.
+        #[arg(long)]
+        json: bool,
+        /// Path to the data directory.
+        #[arg(long, default_value = "data")]
+        data_dir: PathBuf,
+        /// Optional path to the portable user library directory.
+        #[arg(long)]
+        user_dir: Option<PathBuf>,
     },
 }
 
@@ -498,6 +545,65 @@ fn main() -> Result<()> {
         } => {
             let data_dir = resolve_data_dir(&data_dir);
             cmd_export_lut(&film, paper.as_deref(), size, &output, &data_dir)?;
+        }
+        Commands::MatchReference {
+            reference,
+            input,
+            color_fidelity,
+            softness,
+            grain_halation,
+            candidate,
+            out_recipe,
+            out_lut,
+            lut_input_space,
+            render_out,
+            overwrite,
+            json: as_json,
+            data_dir,
+            user_dir,
+        } => {
+            let data_dir = resolve_data_dir(&data_dir);
+            let store = resolve_user_store(user_dir);
+            let lut_space = match lut_input_space.to_ascii_lowercase().as_str() {
+                "vlog" | "v-log" => LutColorSpace::VLog,
+                "adobe-rgb" | "adobe_rgb" | "adobergb" => LutColorSpace::AdobeRgb,
+                _ => LutColorSpace::Srgb,
+            };
+            let controls = ReferenceTransferControls {
+                color_fidelity: color_fidelity.clamp(0.0, 1.0),
+                apply_softness: softness > 0.001,
+                softness_amount: softness.clamp(0.0, 1.5),
+                apply_grain_halation: grain_halation > 0.001,
+                grain_halation_amount: grain_halation.clamp(0.0, 1.5),
+            };
+            let payload = run_match_reference_cmd(
+                &reference,
+                input.as_deref(),
+                &controls,
+                candidate,
+                out_recipe.as_deref(),
+                out_lut.as_deref(),
+                lut_space,
+                render_out.as_deref(),
+                overwrite,
+                &data_dir,
+                &store,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("Matched analog reference: {}", reference.display());
+                if let Some(cands) = payload.get("candidates").and_then(|v| v.as_array()) {
+                    for c in cands {
+                        println!(
+                            "  #{} {} ({:.0}%)",
+                            c["rank"].as_u64().unwrap_or(0),
+                            c["film_name"].as_str().unwrap_or(""),
+                            c["score_pct"].as_f64().unwrap_or(0.0)
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -996,4 +1102,203 @@ fn save_png(img: &ImageBuf, path: &Path) -> Result<()> {
     buf.save(path)
         .with_context(|| format!("saving PNG: {}", path.display()))?;
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_match_reference_cmd(
+    reference: &Path,
+    input: Option<&Path>,
+    controls: &ReferenceTransferControls,
+    candidate_rank: usize,
+    out_recipe: Option<&Path>,
+    out_lut: Option<&Path>,
+    lut_input_space: LutColorSpace,
+    render_out: Option<&Path>,
+    overwrite: bool,
+    data_dir: &Path,
+    store: &UserStore,
+) -> Result<serde_json::Value> {
+    if render_out.is_some() && input.is_none() {
+        bail!("--render-out requires --input <TARGET_IMAGE>");
+    }
+    for out_path in [out_recipe, out_lut, render_out].into_iter().flatten() {
+        if out_path.exists() && !overwrite {
+            bail!(
+                "output file already exists (pass --overwrite to replace): {}",
+                out_path.display()
+            );
+        }
+    }
+
+    let engine = StudioEngine::new_cpu_only(data_dir)?;
+    let ref_loaded = studio_load_image(reference, WorkingColorSpace::Srgb)
+        .with_context(|| format!("failed to load reference image '{}'", reference.display()))?;
+    let ref_name = reference
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("reference")
+        .to_string();
+    let ref_sig = analyze_reference_image(&ref_loaded.linear_rec2020, &ref_name);
+    drop(ref_loaded);
+
+    let target_loaded = match input {
+        Some(p) => Some(
+            studio_load_image(p, WorkingColorSpace::AdobeRgb)
+                .with_context(|| format!("failed to load target image '{}'", p.display()))?,
+        ),
+        None => None,
+    };
+
+    let report = match_reference_look(
+        &engine,
+        store,
+        &ref_sig,
+        target_loaded.as_ref().map(|t| &t.linear_rec2020),
+        &ReferenceMatchOptions::default(),
+    )?;
+    if report.candidates.is_empty() {
+        bail!("no matching analog film candidates found");
+    }
+    let idx = candidate_rank
+        .saturating_sub(1)
+        .min(report.candidates.len() - 1);
+    let chosen = &report.candidates[idx];
+    let composed = compose_matched_recipe(chosen, controls, &StudioRecipe::neutral_original());
+
+    if let Some(p) = out_recipe {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(p, composed.to_json_pretty()?)
+            .with_context(|| format!("failed to write recipe '{}'", p.display()))?;
+    }
+
+    if let Some(p) = out_lut {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        engine.bake_lumix_lut(&composed, store, lut_input_space, 33, p)?;
+    }
+
+    let render_summary = if let (Some(inp), Some(outp)) = (input, render_out) {
+        let mut render_rec = composed.clone();
+        render_rec.export.format =
+            spektrafilm_studio::engine::infer_export_format(outp, render_rec.export.format);
+        Some(engine.render_file_to_file(
+            inp,
+            outp,
+            &render_rec,
+            store,
+            None,
+            Some(ExportBackend::CpuF64),
+            overwrite,
+        )?)
+    } else {
+        None
+    };
+
+    let cand_summaries: Vec<serde_json::Value> = report
+        .candidates
+        .iter()
+        .map(|c| {
+            json!({
+                "rank": c.rank,
+                "film_id": c.film_id,
+                "film_name": c.film_name,
+                "print_profile": c.print_profile,
+                "print_name": c.print_name,
+                "scan_film": c.scan_film,
+                "score_pct": c.score_pct,
+                "is_bw": c.is_bw,
+                "is_positive": c.is_positive,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "reference": reference.display().to_string(),
+        "selected_rank": chosen.rank,
+        "selected_film_id": chosen.film_id,
+        "elapsed_ms": report.elapsed_ms,
+        "signature": report.signature,
+        "target_sharpness_score": report.target_sharpness_score,
+        "candidates": cand_summaries,
+        "recipe": composed,
+        "out_recipe": out_recipe.map(|p| p.display().to_string()),
+        "out_lut": out_lut.map(|p| p.display().to_string()),
+        "render": render_summary,
+    }))
+}
+
+#[cfg(test)]
+mod match_reference_tests {
+    use super::*;
+    use spektrafilm_lut::Lut3D;
+
+    fn write_test_png(path: &Path, w: u32, h: u32, warm: bool) {
+        let mut img = image::RgbImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let u = (x as f32 / w.max(1) as f32 * 200.0) as u8;
+                let v = (y as f32 / h.max(1) as f32 * 200.0) as u8;
+                let px = if warm {
+                    image::Rgb([u.saturating_add(45), v.saturating_add(25), 50])
+                } else {
+                    image::Rgb([40, u.saturating_add(40), v.saturating_add(30)])
+                };
+                img.put_pixel(x, y, px);
+            }
+        }
+        img.save(path).expect("save test png");
+    }
+
+    #[test]
+    fn test_cli_match_reference_writes_recipe_lut_and_render() {
+        let tmp = std::env::temp_dir().join(format!("lm_cli_match_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let ref_png = tmp.join("ref.png");
+        let tgt_png = tmp.join("target.png");
+        write_test_png(&ref_png, 64, 48, true);
+        write_test_png(&tgt_png, 64, 48, false);
+
+        let out_recipe = tmp.join("matched.sfrecipe.json");
+        let out_lut = tmp.join("matched.cube");
+        let render_out = tmp.join("rendered.png");
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data");
+        let store = UserStore::new(tmp.join("user"));
+
+        let summary = run_match_reference_cmd(
+            &ref_png,
+            Some(&tgt_png),
+            &ReferenceTransferControls::default(),
+            1,
+            Some(&out_recipe),
+            Some(&out_lut),
+            LutColorSpace::Srgb,
+            Some(&render_out),
+            true,
+            &data_dir,
+            &store,
+        )
+        .expect("cli match-reference should succeed");
+
+        assert_eq!(summary["candidates"].as_array().map(|a| a.len()), Some(3));
+        let rec = StudioRecipe::from_json_str(&std::fs::read_to_string(&out_recipe).unwrap())
+            .expect("parse written recipe");
+        assert!(rec.film_active);
+        assert!(rec.reference_grade.active);
+        let lut = Lut3D::from_file(&out_lut).expect("parse written lut");
+        assert_eq!(lut.size, 33);
+        let rendered = image::open(&render_out).expect("open rendered output");
+        assert_eq!((rendered.width(), rendered.height()), (64, 48));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

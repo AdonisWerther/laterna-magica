@@ -5,8 +5,9 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{
-    DepthMapBuf, ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
-    inspect_image, is_raw_extension,
+    DepthMapBuf, ExportBackend, ReferenceMatchOptions, ReferenceTransferControls, StudioEngine,
+    StudioRecipe, UserStore, WorkingColorSpace, analyze_reference_image, compose_matched_recipe,
+    inspect_image, is_raw_extension, load_image, match_reference_look,
 };
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -216,6 +217,27 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["output"]
             }
+        },
+        {
+            "name": "match_analog_reference",
+            "description": "Analyze an analog reference photograph offline, return Top-3 matching Spektrafilm film recipes plus a portable OKLab residual color grade, and optionally save a recipe JSON, Lumix S9 .cube LUT, or rendered target photo.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reference": { "type": "string" },
+                    "input": { "type": "string" },
+                    "color_fidelity": { "type": "number", "default": 0.45 },
+                    "softness": { "type": "number", "default": 1.0 },
+                    "grain_halation": { "type": "number", "default": 1.0 },
+                    "candidate": { "type": "integer", "default": 1 },
+                    "out_recipe": { "type": "string" },
+                    "out_lut": { "type": "string" },
+                    "lut_input_space": { "type": "string", "enum": ["vlog", "srgb", "adobe_rgb"], "default": "srgb" },
+                    "render_out": { "type": "string" },
+                    "overwrite": { "type": "boolean", "default": false }
+                },
+                "required": ["reference"]
+            }
         }
     ])
 }
@@ -371,6 +393,175 @@ fn dispatch_tool(
                 "output_path": output.display().to_string(),
                 "size": size,
                 "input_space": space
+            }))
+        }
+        "match_analog_reference" => {
+            let reference = req_path(args, "reference")?;
+            enforce_allowed_existing(&reference, allowed_dirs)?;
+            let input = args
+                .get("input")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            if let Some(ref inp) = input {
+                enforce_allowed_existing(inp, allowed_dirs)?;
+            }
+            let out_recipe = args
+                .get("out_recipe")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            let out_lut = args
+                .get("out_lut")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            let render_out = args
+                .get("render_out")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from);
+            let overwrite = args
+                .get("overwrite")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            for p in [&out_recipe, &out_lut, &render_out].into_iter().flatten() {
+                enforce_allowed_output(p, allowed_dirs)?;
+                if p.exists() && !overwrite {
+                    bail!(
+                        "refusing to overwrite existing output '{}' (pass overwrite=true to allow)",
+                        p.display()
+                    );
+                }
+            }
+            if render_out.is_some() && input.is_none() {
+                bail!("'render_out' requires 'input' target photo path");
+            }
+
+            let color_fidelity = args
+                .get("color_fidelity")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.45) as f32;
+            let softness = args
+                .get("softness")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0) as f32;
+            let grain_halation = args
+                .get("grain_halation")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0) as f32;
+            let candidate_rank = args
+                .get("candidate")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1) as usize;
+            let controls = ReferenceTransferControls {
+                color_fidelity: color_fidelity.clamp(0.0, 1.0),
+                apply_softness: softness > 0.001,
+                softness_amount: softness.clamp(0.0, 1.5),
+                apply_grain_halation: grain_halation > 0.001,
+                grain_halation_amount: grain_halation.clamp(0.0, 1.5),
+            };
+
+            let ref_loaded = load_image(&reference, WorkingColorSpace::Srgb)?;
+            let ref_name = reference
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("reference")
+                .to_string();
+            let ref_sig = analyze_reference_image(&ref_loaded.linear_rec2020, &ref_name);
+            drop(ref_loaded);
+
+            let target_loaded = match input {
+                Some(ref p) => Some(load_image(p, WorkingColorSpace::AdobeRgb)?),
+                None => None,
+            };
+            let report = match_reference_look(
+                engine,
+                store,
+                &ref_sig,
+                target_loaded.as_ref().map(|t| &t.linear_rec2020),
+                &ReferenceMatchOptions::default(),
+            )?;
+            if report.candidates.is_empty() {
+                bail!("no matching film candidates found");
+            }
+            let idx = candidate_rank
+                .saturating_sub(1)
+                .min(report.candidates.len() - 1);
+            let chosen = &report.candidates[idx];
+            let composed =
+                compose_matched_recipe(chosen, &controls, &StudioRecipe::neutral_original());
+
+            if let Some(ref p) = out_recipe {
+                if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                std::fs::write(p, composed.to_json_pretty()?)?;
+            }
+            if let Some(ref p) = out_lut {
+                let space = match args
+                    .get("lut_input_space")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("srgb")
+                {
+                    "vlog" | "v-log" => LutColorSpace::VLog,
+                    "adobe_rgb" | "adobe-rgb" => LutColorSpace::AdobeRgb,
+                    _ => LutColorSpace::Srgb,
+                };
+                if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                engine.bake_lumix_lut(&composed, store, space, 33, p)?;
+            }
+            let render_summary = if let (Some(ref inp), Some(ref outp)) = (input, render_out) {
+                let mut render_rec = composed.clone();
+                render_rec.export.format =
+                    spektrafilm_studio::engine::infer_export_format(outp, render_rec.export.format);
+                Some(engine.render_file_to_file(
+                    inp,
+                    outp,
+                    &render_rec,
+                    store,
+                    None,
+                    None,
+                    overwrite,
+                )?)
+            } else {
+                None
+            };
+
+            let cands: Vec<Value> = report
+                .candidates
+                .iter()
+                .map(|c| {
+                    json!({
+                        "rank": c.rank,
+                        "film_id": c.film_id,
+                        "film_name": c.film_name,
+                        "print_profile": c.print_profile,
+                        "print_name": c.print_name,
+                        "scan_film": c.scan_film,
+                        "score_pct": c.score_pct,
+                        "is_bw": c.is_bw,
+                        "is_positive": c.is_positive,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "selected_rank": chosen.rank,
+                "selected_film_id": chosen.film_id,
+                "elapsed_ms": report.elapsed_ms,
+                "signature": report.signature,
+                "target_sharpness_score": report.target_sharpness_score,
+                "candidates": cands,
+                "recipe": composed,
+                "out_recipe": out_recipe.map(|p| p.display().to_string()),
+                "out_lut": out_lut.map(|p| p.display().to_string()),
+                "render": render_summary,
             }))
         }
         other => bail!("unknown MCP tool '{other}'"),
@@ -533,5 +724,68 @@ fn enforce_allowed_output(path: &Path, allowed_dirs: &[PathBuf]) -> Result<()> {
             "access denied: '{}' is outside allowed directories",
             path.display()
         )
+    }
+}
+
+#[cfg(test)]
+mod mcp_match_tests {
+    use super::*;
+
+    #[test]
+    fn test_mcp_lists_and_dispatches_match_analog_reference() {
+        let defs = tool_definitions();
+        let names: Vec<&str> = defs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|v| v.as_str()))
+            .collect();
+        assert!(
+            names.contains(&"match_analog_reference"),
+            "MCP tool_definitions missing match_analog_reference: {names:?}"
+        );
+
+        let tmp = std::env::temp_dir().join(format!("lm_mcp_match_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let ref_png = tmp.join("ref.png");
+        let mut img = image::RgbImage::new(48, 48);
+        for y in 0..48 {
+            for x in 0..48 {
+                img.put_pixel(x, y, image::Rgb([(x * 4) as u8, (y * 4) as u8, 90]));
+            }
+        }
+        img.save(&ref_png).unwrap();
+
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data");
+        let engine = StudioEngine::new_cpu_only(&data_dir).unwrap();
+        let store = UserStore::new(tmp.join("user"));
+        let allowed = vec![tmp.canonicalize().unwrap()];
+
+        // Reject outside allowed_dirs
+        let bad = dispatch_tool(
+            "match_analog_reference",
+            &json!({ "reference": data_dir.join("..").join("README.md").to_string_lossy() }),
+            &engine,
+            &store,
+            &allowed,
+        );
+        assert!(bad.is_err(), "MCP must enforce allowed_dirs on reference path");
+
+        // Succeed inside allowed_dirs
+        let ok = dispatch_tool(
+            "match_analog_reference",
+            &json!({ "reference": ref_png.to_string_lossy() }),
+            &engine,
+            &store,
+            &allowed,
+        )
+        .expect("MCP match_analog_reference should succeed");
+        assert_eq!(ok["candidates"].as_array().map(|a| a.len()), Some(3));
+        assert!(ok.get("signature").is_some());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
