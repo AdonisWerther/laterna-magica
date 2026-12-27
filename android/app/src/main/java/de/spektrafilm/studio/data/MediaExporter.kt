@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -54,7 +56,28 @@ object MediaExporter {
         } ?: error(StudioI18n.tr(lang, "status.err_output_stream"))
     }
 
-    /** Decode a memory-safe thumbnail (<= maxDim px) for Android UI preview cards. */
+    internal fun scaleDimensionsToMax(width: Int, height: Int, maxDim: Int): Pair<Int, Int> {
+        if (width <= 0 || height <= 0 || maxDim <= 0) return width.coerceAtLeast(1) to height.coerceAtLeast(1)
+        val longest = maxOf(width, height)
+        if (longest <= maxDim) return width to height
+        val scale = maxDim.toDouble() / longest.toDouble()
+        val outW = (width * scale).toInt().coerceIn(1, maxDim)
+        val outH = (height * scale).toInt().coerceIn(1, maxDim)
+        return outW to outH
+    }
+
+    internal fun exifOrientationTransform(orientation: Int): Pair<Float, Boolean> = when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> 0f to true
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f to false
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> 180f to true
+        ExifInterface.ORIENTATION_TRANSPOSE -> 90f to true
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f to false
+        ExifInterface.ORIENTATION_TRANSVERSE -> 270f to true
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f to false
+        else -> 0f to false
+    }
+
+    /** Decode an EXIF-oriented, memory-safe thumbnail strictly capped at <= maxDim px. */
     fun decodeSampledThumbnail(file: File, maxDim: Int = 320): Bitmap? {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -63,11 +86,35 @@ object MediaExporter {
             val h = bounds.outHeight
             if (w <= 0 || h <= 0) return@runCatching null
             var sample = 1
-            while ((w / sample) > maxDim * 2 || (h / sample) > maxDim * 2) {
+            while ((w / (sample * 2)) >= maxDim || (h / (sample * 2)) >= maxDim) {
                 sample *= 2
             }
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
+            var bmp = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+
+            val (scaledW, scaledH) = scaleDimensionsToMax(bmp.width, bmp.height, maxDim)
+            if (scaledW != bmp.width || scaledH != bmp.height) {
+                val scaled = Bitmap.createScaledBitmap(bmp, scaledW, scaledH, true)
+                if (scaled !== bmp) bmp.recycle()
+                bmp = scaled
+            }
+
+            val orientation = runCatching {
+                ExifInterface(file.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            val (rotDeg, flipH) = exifOrientationTransform(orientation)
+            if (rotDeg != 0f || flipH) {
+                val m = Matrix()
+                if (flipH) m.postScale(-1f, 1f)
+                if (rotDeg != 0f) m.postRotate(rotDeg)
+                val oriented = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                if (oriented !== bmp) bmp.recycle()
+                bmp = oriented
+            }
+            bmp
         }.getOrNull()
     }
 

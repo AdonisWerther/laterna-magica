@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
@@ -83,6 +84,7 @@ data class StudioUiState(
     val referenceThumbBitmap: Bitmap? = null,
     val referenceMatchReport: ReferenceMatchReportDto? = null,
     val selectedMatchIndex: Int? = null,
+    val matchAppliedSoftening: Boolean = false,
     val referenceControls: ReferenceTransferControlsDto = ReferenceTransferControlsDto(),
     val showS9LutDialog: Boolean = false,
     val s9ExportSpace: String = "vlog",
@@ -98,6 +100,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var previewJob: Job? = null
     private var matchComposeJob: Job? = null
     private val previewMaxDim = 1280
+    private val historyLock = Any()
     private val undoStack = ArrayDeque<String>()
     private val redoStack = ArrayDeque<String>()
     private var lastUndoPushMs = 0L
@@ -382,18 +385,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undo() {
-        val prev = undoStack.removeLastOrNull() ?: return
-        val cur = _state.value.recipeJson
-        if (cur.length >= 2) {
-            redoStack.addLast(cur)
-            if (redoStack.size > 50) redoStack.removeFirst()
+        val (prev, canUndoNext, canRedoNext) = synchronized(historyLock) {
+            val p = undoStack.removeLastOrNull() ?: return
+            val cur = _state.value.recipeJson
+            if (cur.length >= 2) {
+                redoStack.addLast(cur)
+                if (redoStack.size > 50) redoStack.removeFirst()
+            }
+            Triple(p, undoStack.isNotEmpty(), redoStack.isNotEmpty())
         }
         _state.update {
             it.copy(
                 recipeJson = prev,
                 recipeRevision = it.recipeRevision + 1,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                canUndo = canUndoNext,
+                canRedo = canRedoNext,
                 focusPickMode = false,
                 statusMessage = s("status.undo")
             )
@@ -402,18 +408,21 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun redo() {
-        val next = redoStack.removeLastOrNull() ?: return
-        val cur = _state.value.recipeJson
-        if (cur.length >= 2) {
-            undoStack.addLast(cur)
-            if (undoStack.size > 50) undoStack.removeFirst()
+        val (next, canUndoNext, canRedoNext) = synchronized(historyLock) {
+            val n = redoStack.removeLastOrNull() ?: return
+            val cur = _state.value.recipeJson
+            if (cur.length >= 2) {
+                undoStack.addLast(cur)
+                if (undoStack.size > 50) undoStack.removeFirst()
+            }
+            Triple(n, undoStack.isNotEmpty(), redoStack.isNotEmpty())
         }
         _state.update {
             it.copy(
                 recipeJson = next,
                 recipeRevision = it.recipeRevision + 1,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                canUndo = canUndoNext,
+                canRedo = canRedoNext,
                 focusPickMode = false,
                 statusMessage = s("status.redo")
             )
@@ -423,18 +432,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun pushUndoSnapshot(prevJson: String) {
         if (prevJson.length < 2) return
-        val now = System.currentTimeMillis()
-        // Coalesce rapid slider drags within 450 ms into a single undo step
-        if (undoStack.isNotEmpty() && now - lastUndoPushMs < 450L) {
+        synchronized(historyLock) {
+            val now = System.currentTimeMillis()
+            // Coalesce rapid slider drags within 450 ms into a single undo step
+            if (undoStack.isNotEmpty() && now - lastUndoPushMs < 450L) {
+                lastUndoPushMs = now
+                return
+            }
             lastUndoPushMs = now
-            return
+            if (undoStack.lastOrNull() != prevJson) {
+                undoStack.addLast(prevJson)
+                if (undoStack.size > 50) undoStack.removeFirst()
+                redoStack.clear()
+            }
         }
-        lastUndoPushMs = now
-        if (undoStack.lastOrNull() != prevJson) {
-            undoStack.addLast(prevJson)
-            if (undoStack.size > 50) undoStack.removeFirst()
-            redoStack.clear()
-        }
+    }
+
+    private fun historyFlags(): Pair<Boolean, Boolean> = synchronized(historyLock) {
+        undoStack.isNotEmpty() to redoStack.isNotEmpty()
     }
 
     fun editRecipe(mutator: (RecipeEditor) -> Unit) {
@@ -446,12 +461,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (updatedJson != current) {
             pushUndoSnapshot(current)
         }
+        val (hasUndo, hasRedo) = historyFlags()
         _state.update {
             it.copy(
                 recipeJson = updatedJson,
                 recipeRevision = it.recipeRevision + 1,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                canUndo = hasUndo,
+                canRedo = hasRedo,
                 errorMessage = null
             )
         }
@@ -478,15 +494,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectFilmStock(filmId: String) {
+        val hadAppliedSoftening = _state.value.matchAppliedSoftening
+        _state.update { it.copy(selectedMatchIndex = null) }
         if (filmId.isEmpty() || filmId == "none") {
             editRecipe { ed ->
                 val hadMatchGrade = ed.getBool("reference_grade", "active", default = false)
                 ed.setBool(false, "film_active")
                 ed.setBool(false, "reference_grade", "active")
-                if (hadMatchGrade) {
+                if (hadMatchGrade || hadAppliedSoftening) {
                     ed.setFloat(0f, "preconditioning", "softening_sigma")
                 }
             }
+            _state.update { it.copy(matchAppliedSoftening = false) }
             return
         }
         val info = _state.value.catalog.films.firstOrNull { it.id == filmId }
@@ -582,12 +601,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             randomizeDefectSeedsInPlace(this)
         }
         val lookName = StudioI18n.trCatalog(_state.value.resolvedLanguage, "catalog.starter.${look.id}.label", look.label)
+        val (hasUndo, hasRedo) = historyFlags()
         _state.update {
             it.copy(
                 recipeJson = next.toJson(),
                 recipeRevision = it.recipeRevision + 1,
-                canUndo = undoStack.isNotEmpty(),
-                canRedo = redoStack.isNotEmpty(),
+                canUndo = hasUndo,
+                canRedo = hasRedo,
+                selectedMatchIndex = null,
+                matchAppliedSoftening = false,
                 focusPickMode = false,
                 statusMessage = sFmt("status.starter_loaded", "name" to lookName),
                 errorMessage = null
@@ -621,8 +643,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     setString(curCs, "export", "output_color_space")
                     randomizeDefectSeedsInPlace(this)
                 }.toJson()
-                undoStack.clear()
-                redoStack.clear()
+                synchronized(historyLock) {
+                    undoStack.clear()
+                    redoStack.clear()
+                }
                 _state.update {
                     it.copy(
                         imageName = name,
@@ -634,6 +658,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         canUndo = false,
                         canRedo = false,
                         selectedMatchIndex = null,
+                        matchAppliedSoftening = false,
                         depthMapName = null,
                         focusPickMode = false,
                         statusMessage = sFmt(
@@ -1062,6 +1087,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             val ctx = getApplication<Application>()
             val displayName = MediaExporter.queryDisplayName(ctx, uri, "reference.jpg")
+            val prevPath = _state.value.referenceCachedPath
             _state.update {
                 it.copy(
                     referenceMatchBusy = true,
@@ -1069,18 +1095,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     statusMessage = sFmt("status.match_analyzing", "name" to displayName)
                 )
             }
+            var stagedFile: File? = null
             runCatching {
-                val prevPath = _state.value.referenceCachedPath
-                val cached = MediaExporter.copyUriToCache(ctx, uri, "reference_match", displayName)
-                if (prevPath != null && prevPath != cached.absolutePath) {
-                    runCatching { File(prevPath).delete() }
-                }
+                val safeStageName = "ref_${System.currentTimeMillis()}_${displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
+                val dir = File(ctx.cacheDir, "reference_match").apply { mkdirs() }
+                val cached = File(dir, safeStageName)
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    cached.outputStream().use { output -> input.copyTo(output) }
+                } ?: error(s("status.err_file_read"))
+                stagedFile = cached
                 val thumb = MediaExporter.decodeSampledThumbnail(cached, maxDim = 320)
                 val useTarget = _state.value.imageWidth > 0
                 val rawResp = NativeBridge.nativeAnalyzeReference(cached.absolutePath, useTarget)
                 val report = ReferenceMatchParser.parseReport(rawResp).getOrThrow()
                 Triple(cached.absolutePath, thumb, report)
             }.onSuccess { (cachedPath, thumb, report) ->
+                if (prevPath != null && prevPath != cachedPath) {
+                    runCatching { File(prevPath).delete() }
+                }
                 _state.update {
                     it.copy(
                         referenceMatchBusy = false,
@@ -1105,6 +1137,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }.onFailure { err ->
+                // Clean up failed staging file while preserving any previous working reference!
+                stagedFile?.let { runCatching { it.delete() } }
                 _state.update {
                     it.copy(
                         referenceMatchBusy = false,
@@ -1173,29 +1207,35 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val controlsJson = st.referenceControls.toJson()
         val currentJson = st.recipeJson
         matchComposeJob?.cancel()
-        matchComposeJob = viewModelScope.launch(Dispatchers.Default) {
+        matchComposeJob = viewModelScope.launch {
             runCatching {
-                val resp = JSONObject(
-                    NativeBridge.nativeComposeMatchedRecipe(
-                        cand.rawCandidateJson,
-                        controlsJson,
-                        currentJson
+                withContext(Dispatchers.Default) {
+                    val resp = JSONObject(
+                        NativeBridge.nativeComposeMatchedRecipe(
+                            cand.rawCandidateJson,
+                            controlsJson,
+                            currentJson
+                        )
                     )
-                )
-                if (!resp.optBoolean("ok", false)) {
-                    error(resp.optString("error", "Compose failed"))
+                    if (!resp.optBoolean("ok", false)) {
+                        error(resp.optString("error", "Compose failed"))
+                    }
+                    resp.getJSONObject("data").getString("recipe_json")
                 }
-                resp.getJSONObject("data").getString("recipe_json")
             }.onSuccess { nextJson ->
                 if (!isActive) return@onSuccess
+                val appliedSoft = RecipeEditor(nextJson)
+                    .getFloat("preconditioning", "softening_sigma", default = 0f) > 1e-4f
                 pushUndoSnapshot(currentJson)
+                val (hasUndo, hasRedo) = historyFlags()
                 _state.update {
                     it.copy(
                         recipeJson = nextJson,
                         recipeRevision = it.recipeRevision + 1,
                         selectedMatchIndex = index,
-                        canUndo = undoStack.isNotEmpty(),
-                        canRedo = redoStack.isNotEmpty()
+                        matchAppliedSoftening = appliedSoft,
+                        canUndo = hasUndo,
+                        canRedo = hasRedo
                     )
                 }
                 schedulePreviewRender(immediate = true)
@@ -1213,7 +1253,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val idx = st.selectedMatchIndex
         if (idx != null && st.referenceMatchReport?.candidates?.getOrNull(idx) != null) {
             applyMatchCandidate(idx)
-        } else {
+        } else if (RecipeEditor(st.recipeJson).getBool("reference_grade", "active", default = false)) {
             editRecipe { ed ->
                 val f = nextControls.colorFidelity.coerceIn(0f, 1f)
                 ed.setFloat(f, "reference_grade", "strength")
@@ -1223,8 +1263,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearReferenceGrade() {
+        _state.update {
+            it.copy(
+                referenceControls = it.referenceControls.copy(colorFidelity = 0f),
+                statusMessage = s("status.match_grade_off")
+            )
+        }
         editRecipe { ed -> ed.setBool(false, "reference_grade", "active") }
-        _state.update { it.copy(statusMessage = s("status.match_grade_off")) }
     }
 
     fun clearReferenceMatch() {

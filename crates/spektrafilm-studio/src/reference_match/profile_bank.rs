@@ -137,15 +137,10 @@ pub fn build_neutral_probe_chart() -> ImageBuf {
     img
 }
 
-/// Strip all spatial/stochastic stages so a recipe renders pure color science on the 16x16 probe.
-/// Uses the fast analytical `mallett2019` spectral basis for probe screening/optimization (~30x faster
-/// than rebuilding the Hanatos 3D TC-LUT on every 256-pixel probe); returned user recipes retain
-/// full default `hanatos2025` spectral upsampling.
-pub(crate) fn strip_spatial_for_probe(recipe: &mut StudioRecipe) {
+/// Strip only spatial/stochastic stages while preserving the full default `hanatos2025` spectral
+/// upsampling and enlarger/scanner LUT pipeline used by real user renders and `.cube` LUT exports.
+pub(crate) fn strip_spatial_keep_spectral(recipe: &mut StudioRecipe) {
     recipe.film_active = true;
-    recipe.runtime.settings.rgb_to_raw_method = "mallett2019".to_string();
-    recipe.runtime.settings.use_enlarger_lut = false;
-    recipe.runtime.settings.use_scanner_lut = false;
     recipe.runtime.camera.auto_exposure = false;
     recipe.runtime.camera.lens_blur_um = 0.0;
     recipe.runtime.camera.diffusion_filter.active = false;
@@ -165,6 +160,17 @@ pub(crate) fn strip_spatial_for_probe(recipe: &mut StudioRecipe) {
     recipe.scanner_fx.light_noise_amount = 0.0;
     recipe.scanner_fx.shadow_noise_amount = 0.0;
     recipe.reference_grade.active = false;
+}
+
+/// Strip all spatial/stochastic stages so a recipe renders pure color science on the 16x16 probe.
+/// Uses the fast analytical `mallett2019` spectral basis for probe screening/optimization (~30x faster
+/// than rebuilding the Hanatos 3D TC-LUT on every 256-pixel probe); Top-3 finalists are re-evaluated
+/// with full `hanatos2025` spectral upsampling before fitting `ReferenceGradeParams`.
+pub(crate) fn strip_spatial_for_probe(recipe: &mut StudioRecipe) {
+    strip_spatial_keep_spectral(recipe);
+    recipe.runtime.settings.rgb_to_raw_method = "mallett2019".to_string();
+    recipe.runtime.settings.use_enlarger_lut = false;
+    recipe.runtime.settings.use_scanner_lut = false;
 }
 
 pub(crate) fn scalar_stock_rms(film_id: &str) -> f32 {

@@ -898,8 +898,12 @@ fn estimate_sharpness(
         }
     }
 
-    // Combine ESF rise width and noise-compensated FFT MTF into unified [0, 1] sharpness score
-    let s_esf = 1.0 / (1.0 + ((median_rise_px - 1.1).max(0.0) / 3.0).powf(1.35));
+    // Combine frame-normalized ESF rise width and noise-compensated FFT MTF into unified [0, 1] sharpness score.
+    // Scaling excess blur above the discrete 1.1-px pixel-sampling floor to the 1200 px reference frame ensures
+    // 500..1080 px vintage web scans score consistently soft with 1200+ px scans while crisp 1-px edges stay sharp.
+    let frame_scale = (1200.0 / long_edge.max(1.0)).clamp(1.0, 2.5);
+    let norm_excess_rise = (median_rise_px - 1.1).max(0.0) * frame_scale;
+    let s_esf = 1.0 / (1.0 + (norm_excess_rise / 3.0).powf(1.35));
     let s_mtf = (hf_mf_ratio / 0.20).clamp(0.0, 1.0).powf(0.60);
     let sharpness_score = (0.65 * s_esf + 0.35 * s_mtf).clamp(0.0, 1.0) as f32;
 
@@ -1225,6 +1229,32 @@ mod tests {
             "grain fooled sharpness estimator! grainy_blurred={}, clean_sharp={}",
             gb.sharpness.sharpness_score,
             sharp.sharpness.sharpness_score
+        );
+    }
+
+    #[test]
+    fn test_web_res_600px_soft_scan_matches_1200px_relative_softness() {
+        let sharp_600 = make_checker_edges(600, 600);
+        let soft_600 = blur_img(&sharp_600, 1.3); // 0.217% of frame width
+        let sharp_1200 = make_checker_edges(1200, 1200);
+        let soft_1200 = blur_img(&sharp_1200, 2.6); // identical 0.217% of frame width
+
+        let s_sharp_600 = analyze_reference_image(&sharp_600, "sharp_600.jpg");
+        let s_soft_600 = analyze_reference_image(&soft_600, "soft_600.jpg");
+        let s_soft_1200 = analyze_reference_image(&soft_1200, "soft_1200.jpg");
+
+        assert!(
+            s_soft_600.sharpness.sharpness_score < s_sharp_600.sharpness.sharpness_score - 0.15,
+            "600px soft web scan should score markedly softer than crisp 600px: soft={}, sharp={}",
+            s_soft_600.sharpness.sharpness_score,
+            s_sharp_600.sharpness.sharpness_score
+        );
+        let gap = (s_soft_600.sharpness.sharpness_score - s_soft_1200.sharpness.sharpness_score).abs();
+        assert!(
+            gap < 0.10,
+            "600px and 1200px scans with identical relative blur diverged too far: soft_600={}, soft_1200={} (gap={gap})",
+            s_soft_600.sharpness.sharpness_score,
+            s_soft_1200.sharpness.sharpness_score
         );
     }
 

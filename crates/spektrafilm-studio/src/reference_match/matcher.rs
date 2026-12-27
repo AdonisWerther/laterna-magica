@@ -20,7 +20,7 @@ use super::analyze::{
 };
 use super::profile_bank::{
     ProfileFingerprint, build_neutral_probe_chart, get_or_build_profile_bank, scalar_stock_rms,
-    strip_spatial_for_probe,
+    strip_spatial_for_probe, strip_spatial_keep_spectral,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -479,19 +479,26 @@ fn fit_reference_grade(
 
     // 3. Regularized 2x2 Linear Monge-Kantorovich chroma transform
     let chroma_matrix = fit_monge_kantorovich_2x2(cand_sig.chroma_cov, r.chroma_cov);
+    // Extract the global isotropic chroma scale already applied by `chroma_matrix` so zone_sat
+    // and hue_sat_gain represent only relative zone roll-off & per-hue adjustments (never double-counted).
+    let det_m = (chroma_matrix[0][0] * chroma_matrix[1][1]
+        - chroma_matrix[0][1] * chroma_matrix[1][0])
+        .abs();
+    let global_m_scale = det_m.sqrt().clamp(0.55, 1.45);
 
-    // 4. Per-zone saturation roll-off ratio (damped 0.65, clamped [0.45, 1.55])
+    // 4. Per-zone saturation roll-off ratio relative to `chroma_matrix` (damped 0.65, clamped [0.45, 1.55])
     let zone_sat = |rc: f32, cc: f32| -> f32 {
-        let ratio = rc / cc.max(0.015);
+        let ratio = rc / (cc.max(0.015) * global_m_scale);
         (1.0 + 0.65 * (ratio - 1.0)).clamp(0.45, 1.55)
     };
     let sat_shadow = zone_sat(r.chroma_zones[0], cand_sig.chroma_zones[0]);
     let sat_mid = zone_sat(r.chroma_zones[1], cand_sig.chroma_zones[1]);
     let sat_highlight = zone_sat(r.chroma_zones[2], cand_sig.chroma_zones[2]);
 
-    // 5. Coverage-gated 6-sector hue shift & chroma gain (unobserved sectors stay 0.0 / 1.0!)
+    // 5. Coverage-gated 6-sector hue shift & relative chroma gain (unobserved sectors stay 0.0 / 1.0!)
     let mut hue_shift_rad = [0.0_f32; 6];
     let mut hue_sat_gain = [1.0_f32; 6];
+    let mid_total_scale = (global_m_scale * sat_mid).clamp(0.45, 1.65);
     for k in 0..6 {
         let cov = r.hue_coverage[k];
         if cov < 0.03 {
@@ -506,7 +513,7 @@ fn fit_reference_grade(
             dh += 2.0 * PI;
         }
         hue_shift_rad[k] = ((dh as f32) * 0.65 * conf).clamp(-0.24, 0.24);
-        let c_ratio = r.hue_median_chroma[k] / cand_sig.hue_median_chroma[k].max(0.02);
+        let c_ratio = r.hue_median_chroma[k] / (cand_sig.hue_median_chroma[k].max(0.02) * mid_total_scale);
         hue_sat_gain[k] = (1.0 + 0.55 * conf * (c_ratio - 1.0)).clamp(0.75, 1.32);
     }
 
@@ -662,12 +669,27 @@ pub fn match_reference_look(
     stage2.sort_by(|a, b| a.3.total_cmp(&b.3).then_with(|| a.0.film_id.cmp(&b.0.film_id)));
     stage2.truncate(max_cands);
 
+    // Re-evaluate only the Top-3 finalists with the exact `hanatos2025` spectral pipeline (+ default
+    // enlarger/scanner LUTs) so `fit_reference_grade` cancels the true user-render / LUT color delta
+    // with zero mallett2019-vs-hanatos2025 basis bias.
     let candidates: Vec<ReferenceMatchCandidate> = stage2
-        .into_iter()
+        .into_par_iter()
         .enumerate()
         .map(|(idx, (fp, darkroom_recipe, opt_sig, rank_loss))| {
             let score_pct = (100.0 * (-rank_loss * 2.4).exp()).clamp(20.0, 99.0) as f32;
-            let reference_grade = fit_reference_grade(&opt_sig, ref_sig);
+            let mut hanatos_probe_rec = darkroom_recipe.clone();
+            strip_spatial_keep_spectral(&mut hanatos_probe_rec);
+            let final_sig = engine
+                .render_image(
+                    &probe,
+                    &hanatos_probe_rec,
+                    store,
+                    None,
+                    Some(ExportBackend::CpuF64),
+                )
+                .map(|r| analyze_color_signature(&r.linear_rec2020))
+                .unwrap_or(opt_sig);
+            let reference_grade = fit_reference_grade(&final_sig, ref_sig);
             ReferenceMatchCandidate {
                 rank: idx + 1,
                 film_id: fp.film_id.clone(),
@@ -1255,5 +1277,148 @@ mod tests {
         assert!(!r3.runtime.camera.diffusion_filter.active);
         assert!(!r3.runtime.film_render.grain.active);
         assert!(!r3.runtime.film_render.halation.active);
+    }
+
+    #[test]
+    fn test_finalist_reference_grade_fits_hanatos2025_pipeline() {
+        let engine = StudioEngine::new_cpu_only(repo_data_dir()).expect("engine init");
+        let tmp = std::env::temp_dir().join(format!("lm_match_hanatos_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store = UserStore::new(&tmp);
+
+        let probe = build_neutral_probe_chart();
+        let mut reala_rec = StudioRecipe::default();
+        reala_rec.film_profile = "fujifilm_reala_100".to_string();
+        reala_rec.print_profile = Some("fujifilm_crystal_archive_typeii".to_string());
+        reala_rec.scan_film = false;
+        reala_rec.runtime.enlarger.print_exposure_compensation = true;
+        reala_rec.runtime.camera.exposure_compensation_ev = 0.0;
+        reala_rec.runtime.camera.auto_exposure = false;
+        reala_rec.runtime.camera.lens_blur_um = 0.0;
+        reala_rec.runtime.camera.diffusion_filter.active = false;
+        reala_rec.runtime.film_render.grain.active = false;
+        reala_rec.runtime.film_render.halation.active = false;
+        reala_rec.runtime.enlarger.lens_blur = 0.0;
+        reala_rec.runtime.enlarger.diffusion_filter.active = false;
+        reala_rec.runtime.scanner.lens_blur = 0.0;
+        reala_rec.runtime.scanner.unsharp_mask = [0.0, 0.0];
+        reala_rec.preconditioning.softening_sigma = 0.0;
+        reala_rec.preconditioning.highlight_headroom = 0.0;
+        reala_rec.scanner_fx.light_noise_amount = 0.0;
+        reala_rec.scanner_fx.shadow_noise_amount = 0.0;
+        // Real user pipeline uses hanatos2025 + default enlarger/scanner LUTs
+        assert_eq!(reala_rec.runtime.settings.rgb_to_raw_method, "hanatos2025");
+
+        let rendered_hanatos = engine
+            .render_image(&probe, &reala_rec, &store, None, Some(ExportBackend::CpuF64))
+            .expect("hanatos render")
+            .linear_rec2020;
+        let hanatos_sig = analyze_color_signature(&rendered_hanatos);
+
+        // Compare hanatos probe vs mallett probe on identical darkroom recipe
+        let mut mallett_rec = reala_rec.clone();
+        strip_spatial_for_probe(&mut mallett_rec);
+        let rendered_mallett = engine
+            .render_image(&probe, &mallett_rec, &store, None, Some(ExportBackend::CpuF64))
+            .expect("mallett render")
+            .linear_rec2020;
+        let mallett_sig = analyze_color_signature(&rendered_mallett);
+
+        let ref_sig = analyze_reference_image(&rendered_hanatos, "reala_hanatos_probe.png");
+        let report = match_reference_look(
+            &engine,
+            &store,
+            &ref_sig,
+            None,
+            &ReferenceMatchOptions::default(),
+        )
+        .expect("match");
+        let cand = report
+            .candidates
+            .first()
+            .expect("expected at least 1 finalist candidate");
+        assert_eq!(
+            cand.darkroom_recipe.runtime.settings.rgb_to_raw_method,
+            "hanatos2025"
+        );
+        // Render the finalist under both the real `hanatos2025` pipeline and the fast `mallett2019`
+        // screening surrogate, and verify `cand.reference_grade` matches the exact `hanatos2025` fit
+        // (and reduces real-pipeline residual tint error vs. the old `mallett2019` fit).
+        let mut cand_hanatos_rec = cand.darkroom_recipe.clone();
+        strip_spatial_keep_spectral(&mut cand_hanatos_rec);
+        let cand_hanatos_raw = engine
+            .render_image(&probe, &cand_hanatos_rec, &store, None, Some(ExportBackend::CpuF64))
+            .expect("cand hanatos raw")
+            .linear_rec2020;
+        let cand_hanatos_sig = analyze_color_signature(&cand_hanatos_raw);
+        let expected_hanatos_grade = fit_reference_grade(&cand_hanatos_sig, &ref_sig);
+
+        let mut cand_mallett_rec = cand.darkroom_recipe.clone();
+        strip_spatial_for_probe(&mut cand_mallett_rec);
+        let cand_mallett_raw = engine
+            .render_image(&probe, &cand_mallett_rec, &store, None, Some(ExportBackend::CpuF64))
+            .expect("cand mallett raw")
+            .linear_rec2020;
+        let cand_mallett_sig = analyze_color_signature(&cand_mallett_raw);
+        let legacy_mallett_grade = fit_reference_grade(&cand_mallett_sig, &ref_sig);
+
+        let fit_match_diff = (cand.reference_grade.midtone_tint[0]
+            - expected_hanatos_grade.midtone_tint[0])
+            .abs()
+            .max(
+                (cand.reference_grade.midtone_tint[1] - expected_hanatos_grade.midtone_tint[1])
+                    .abs(),
+            );
+        assert!(
+            fit_match_diff < 1e-6,
+            "finalist reference_grade was not fitted against hanatos2025! diff={fit_match_diff}"
+        );
+
+        let graded_hanatos = crate::reference_match::apply_reference_grade(
+            &cand_hanatos_raw,
+            &ReferenceGradeParams {
+                active: true,
+                strength: 1.0,
+                ..cand.reference_grade.clone()
+            },
+        );
+        let graded_legacy = crate::reference_match::apply_reference_grade(
+            &cand_hanatos_raw,
+            &ReferenceGradeParams {
+                active: true,
+                strength: 1.0,
+                ..legacy_mallett_grade
+            },
+        );
+        // Compare full 256-patch probe pixelwise OKLab ΔE against the real `hanatos2025` target
+        let mean_oklab_de = |a: &ImageBuf, b: &ImageBuf| -> f64 {
+            let mut sum = 0.0_f64;
+            let n = (a.width * a.height) as usize;
+            for (pa, pb) in a.pixels().zip(b.pixels()) {
+                let la = crate::reference_match::oklab::linear_rec2020_to_oklab([
+                    spektrafilm_math::precision::to_f64(pa[0]).max(0.0),
+                    spektrafilm_math::precision::to_f64(pa[1]).max(0.0),
+                    spektrafilm_math::precision::to_f64(pa[2]).max(0.0),
+                ]);
+                let lb = crate::reference_match::oklab::linear_rec2020_to_oklab([
+                    spektrafilm_math::precision::to_f64(pb[0]).max(0.0),
+                    spektrafilm_math::precision::to_f64(pb[1]).max(0.0),
+                    spektrafilm_math::precision::to_f64(pb[2]).max(0.0),
+                ]);
+                sum += ((la[0] - lb[0]).powi(2) + (la[1] - lb[1]).powi(2) + (la[2] - lb[2]).powi(2))
+                    .sqrt();
+            }
+            sum / (n.max(1) as f64)
+        };
+        let de_new = mean_oklab_de(&graded_hanatos, &rendered_hanatos);
+        let de_old = mean_oklab_de(&graded_legacy, &rendered_hanatos);
+        let de_raw = mean_oklab_de(&cand_hanatos_raw, &rendered_hanatos);
+        let _ = (&mallett_sig, &hanatos_sig);
+        assert!(
+            de_new <= de_old + 5e-4 && de_new < 0.035 && de_new <= de_raw + 0.005,
+            "hanatos2025 finalist fit regressed full-probe OKLab ΔE: de_new={de_new:.5}, de_old={de_old:.5}, de_raw={de_raw:.5}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -359,6 +359,28 @@ mod tests {
     }
 
     #[test]
+    fn test_grade_sanitized_prevents_negative_diagonal_chroma_inversion() {
+        let mut hostile = ReferenceGradeParams::default();
+        hostile.active = true;
+        hostile.strength = 1.0;
+        hostile.chroma_matrix = [[-1.5, 0.0], [0.0, -1.5]];
+        let sane = hostile.sanitized();
+        assert!(
+            sane.chroma_matrix[0][0] >= 0.0 && sane.chroma_matrix[1][1] >= 0.0,
+            "negative chroma_matrix diagonal survived sanitized(): {:?}",
+            sane.chroma_matrix
+        );
+        // Green input must never invert into magenta (positive OKLab a)
+        let green = [0.08, 0.36, 0.07];
+        let out = eval_reference_grade_pixel(green, &sane);
+        let out_lab = linear_rec2020_to_oklab(out);
+        assert!(
+            out_lab[1] <= 0.01,
+            "green pixel inverted into magenta under hostile chroma_matrix: {out_lab:?}"
+        );
+    }
+
+    #[test]
     fn test_reference_grade_tiled_matches_full_frame_and_bakes_into_lut() {
         let engine = StudioEngine::new_cpu_only(repo_data_dir()).expect("engine init");
         let tmp = std::env::temp_dir().join(format!("lm_ref_grade_t1_{}", std::process::id()));

@@ -1,5 +1,6 @@
 package de.spektrafilm.studio
 
+import de.spektrafilm.studio.data.MediaExporter
 import de.spektrafilm.studio.data.ReferenceMatchParser
 import de.spektrafilm.studio.data.ReferenceTransferControlsDto
 import org.json.JSONObject
@@ -87,5 +88,21 @@ class ReferenceMatchParserTest {
         val ctrlJson = JSONObject(ReferenceTransferControlsDto(colorFidelity = 0.6f).toJson())
         assertEquals(0.6, ctrlJson.getDouble("color_fidelity"), 1e-4)
         assertTrue(ctrlJson.getBoolean("apply_softness"))
+    }
+
+    @Test
+    fun thumbnailScalingStaysWithin320PxAndMapsExifOrientations() {
+        val (w1, h1) = MediaExporter.scaleDimensionsToMax(4000, 3000, 320)
+        assertEquals(320, w1)
+        assertEquals(240, h1)
+        val (w2, h2) = MediaExporter.scaleDimensionsToMax(180, 240, 320)
+        assertEquals(180, w2)
+        assertEquals(240, h2)
+
+        assertEquals(90f to false, MediaExporter.exifOrientationTransform(6))
+        assertEquals(180f to false, MediaExporter.exifOrientationTransform(3))
+        assertEquals(270f to false, MediaExporter.exifOrientationTransform(8))
+        assertEquals(0f to true, MediaExporter.exifOrientationTransform(2))
+        assertEquals(0f to false, MediaExporter.exifOrientationTransform(1))
     }
 }

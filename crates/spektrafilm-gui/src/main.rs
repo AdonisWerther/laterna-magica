@@ -655,7 +655,7 @@ impl SpektrafilmStudioApp {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        self.state.reference_image_path = Some(path.clone());
+        // Keep previous reference_image_path untouched until decode & analysis succeed.
         self.state.reference_match_busy = true;
         self.state.error_message = None;
         self.state.status_message = tr_fmt(lang, "status.match_analyzing", &[("name", &fname)]);

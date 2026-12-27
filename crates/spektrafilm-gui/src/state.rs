@@ -153,6 +153,7 @@ pub struct StudioAppState {
     pub reference_match_busy: bool,
     pub reference_match_report: Option<ReferenceMatchReport>,
     pub selected_match_index: Option<usize>,
+    pub match_applied_softening: bool,
     pub reference_controls: ReferenceTransferControls,
     pub reference_thumb_tex: Option<egui::TextureHandle>,
     // Spektrafilm data/profile updater state
@@ -228,6 +229,7 @@ impl StudioAppState {
             reference_match_busy: false,
             reference_match_report: None,
             selected_match_index: None,
+            match_applied_softening: false,
             reference_controls: ReferenceTransferControls::default(),
             reference_thumb_tex: None,
             overlay_manifest,
@@ -300,13 +302,16 @@ impl StudioAppState {
 
     pub fn select_film_profile(&mut self, id: &str) {
         // Switching manually to "Original" or another film stock always clears a previous
-        // stock-specific / B&W residual reference grade so it never silently alters the new look.
+        // stock-specific / B&W residual reference grade and active match selection so dragging
+        // Match sliders later can never silently revert the manually chosen film.
         let had_match_grade = self.recipe.reference_grade.active;
         self.recipe.reference_grade.active = false;
+        self.selected_match_index = None;
         if id.is_empty() || id == "none" {
             self.recipe.film_active = false;
-            if had_match_grade {
+            if had_match_grade || self.match_applied_softening {
                 self.recipe.preconditioning.softening_sigma = 0.0;
+                self.match_applied_softening = false;
             }
             self.mark_dirty();
             return;
@@ -335,6 +340,7 @@ impl StudioAppState {
         let composed = compose_matched_recipe(&cand, &self.reference_controls, &self.recipe);
         self.recipe = composed;
         self.selected_match_index = Some(index);
+        self.match_applied_softening = self.recipe.preconditioning.softening_sigma > 1e-4;
         self.mark_dirty();
         true
     }
@@ -354,6 +360,7 @@ impl StudioAppState {
     /// Turn off the residual OKLab reference color grade while keeping all matched physical film sliders.
     pub fn clear_reference_grade(&mut self) {
         self.recipe.reference_grade.active = false;
+        self.reference_controls.color_fidelity = 0.0;
         self.status_message = self.tr("status.match_grade_off").to_string();
         self.mark_dirty();
     }
@@ -386,6 +393,8 @@ impl StudioAppState {
         self.redo_stack.clear();
         self.pending_undo_commit = false;
         self.selected_preset_id = None;
+        self.selected_match_index = None;
+        self.match_applied_softening = false;
         self.focus_pick_mode = false;
         self.depth_map_name = None;
     }

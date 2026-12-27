@@ -357,11 +357,50 @@ fn test_manual_film_change_and_original_clear_reference_grade() {
         !state.recipe.reference_grade.active,
         "manually changing film stock must clear previous reference_grade.active"
     );
+    assert_eq!(
+        state.selected_match_index, None,
+        "manual film switch must clear selected_match_index"
+    );
+
+    // Dragging a Match slider after manually switching film must NOT revert back to Ilford HP5!
+    state.reference_controls.softness_amount = 0.75;
+    state.recompose_active_match();
+    assert_eq!(state.recipe.film_profile, "kodak_portra_400");
+    assert!(!state.recipe.reference_grade.active);
 
     // Undo restores the matched state cleanly
     assert!(state.undo());
     assert!(state.recipe.reference_grade.active);
     assert_eq!(state.recipe.film_profile, "ilford_hp5_plus");
+
+    // 3b. Disable Color Grade -> tweaking softness must NOT silently re-enable reference_grade,
+    //     and then selecting "Original" ("none") must still clear match-applied softening!
+    assert!(state.apply_matched_candidate(0));
+    assert!(state.recipe.preconditioning.softening_sigma > 0.0);
+    state.clear_reference_grade();
+    assert!(!state.recipe.reference_grade.active);
+    assert_eq!(state.reference_controls.color_fidelity, 0.0);
+    state.reference_controls.softness_amount = 0.6;
+    state.recompose_active_match();
+    assert!(
+        !state.recipe.reference_grade.active,
+        "adjusting softness after disabling color grade must not re-enable grade"
+    );
+    state.select_film_profile("none");
+    assert_eq!(
+        state.recipe.preconditioning.softening_sigma, 0.0,
+        "selecting Original after disabling color grade must clear match-applied softening"
+    );
+    assert!(state.recipe.is_pure_passthrough());
+
+    // 3c. Importing a new target photo resets selected_match_index while keeping cached report
+    state.reference_controls.color_fidelity = 0.45;
+    assert!(state.apply_matched_candidate(0));
+    assert_eq!(state.selected_match_index, Some(0));
+    state.reset_to_original_for_import();
+    assert_eq!(state.selected_match_index, None);
+    assert!(state.reference_match_report.is_some());
+    assert!(state.recipe.is_pure_passthrough());
 
     // 4. Mode 3 (LutPlusAnalogOptics): applying matched candidate switches to Spektrafilm (or SpektrafilmPlusLut with LUT)
     state.set_mode(WorkflowMode::LutPlusAnalogOptics);

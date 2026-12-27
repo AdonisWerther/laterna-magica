@@ -624,12 +624,12 @@ impl ReferenceGradeParams {
 
         let mut m = [
             [
-                fin(self.chroma_matrix[0][0], 1.0, -1.5, 1.5),
+                fin(self.chroma_matrix[0][0], 1.0, 0.0, 1.5),
                 fin(self.chroma_matrix[0][1], 0.0, -0.6, 0.6),
             ],
             [
                 fin(self.chroma_matrix[1][0], 0.0, -0.6, 0.6),
-                fin(self.chroma_matrix[1][1], 1.0, -1.5, 1.5),
+                fin(self.chroma_matrix[1][1], 1.0, 0.0, 1.5),
             ],
         ];
         // Bound matrix Frobenius norm so hostile matrices cannot explode chroma
