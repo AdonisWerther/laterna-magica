@@ -21,7 +21,7 @@ use crate::store::UserStore;
 
 use super::analyze::{ColorSignature, analyze_color_signature};
 
-const BANK_VERSION: u32 = 1;
+const BANK_VERSION: u32 = 2;
 
 const REPRESENTATIVE_COLOR_PAPERS: &[&str] = &[
     "fujifilm_crystal_archive_typeii",
@@ -41,9 +41,26 @@ pub struct ProfileFingerprint {
     pub is_bw: bool,
     pub is_positive: bool,
     pub is_approximate: bool,
+    #[serde(default)]
+    pub is_false_color: bool,
+    #[serde(default)]
+    pub is_experimental_creative: bool,
     pub stock_rms: f32,
     pub antihalation: String,
     pub color: ColorSignature,
+}
+
+pub(crate) fn classify_experimental_stock(film_id: &str, display_name: &str) -> (bool, bool) {
+    let low = format!("{film_id} {display_name}").to_lowercase();
+    let is_false_color = low.contains("infrared")
+        || low.contains("aerochrome")
+        || low.contains("turquoise")
+        || low.contains("lomochrome_purple")
+        || low.contains("redscale");
+    let is_experimental_creative = is_false_color
+        || low.contains("metropolis")
+        || low.contains("phoenix");
+    (is_false_color, is_experimental_creative)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,18 +74,19 @@ static BANK_CACHE: LazyLock<Mutex<HashMap<String, Arc<ProfileColorBank>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static BANK_BUILD_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-/// Build the deterministic 16x16 (256-patch) scene-neutral linear Rec.2020 probe chart:
-/// - 16 neutral gray ramp patches (-3.5..+2.5 EV around 18.4% midgray)
-/// - 24 Macbeth-inspired balanced color patches (skin, sky, foliage, primaries, neutrals)
-/// - 216 uniform 6x6x6 sRGB cube samples
+/// Build the deterministic 16x16 (256-patch) natural-photography linear Rec.2020 probe chart:
+/// - 32 pure neutral gray ramp patches spanning sRGB 0.03..0.97 (clean shadow/mid/highlight tint anchor)
+/// - 24 Macbeth ColorChecker natural reflectance patches (skin, sky, foliage, wood, primaries, neutrals)
+/// - 200 realistic photographic-gamut patches (6x6x6 grid softly desaturated 42% toward neutral gray so
+///   probe chroma matches real photography instead of extreme neon RGB corners)
 pub fn build_neutral_probe_chart() -> ImageBuf {
     let mut img = ImageBuf::new(16, 16);
     let mut patches: Vec<[f64; 3]> = Vec::with_capacity(256);
 
-    // 1. 16 neutral gray ramp patches spanning -3.5 to +2.5 EV around 0.184 midgray
-    for i in 0..16 {
-        let ev = -3.5 + (i as f64 / 15.0) * 6.0;
-        let g = (0.184 * 2.0_f64.powf(ev)).clamp(0.004, 1.0);
+    // 1. 32 pure neutral gray ramp patches evenly spanning display sRGB 0.03..0.97
+    for i in 0..32 {
+        let s = 0.03 + (i as f64 / 31.0) * 0.94;
+        let g = srgb_decode_f64(s).clamp(0.002, 1.0);
         patches.push([g, g, g]);
     }
 
@@ -113,12 +131,18 @@ pub fn build_neutral_probe_chart() -> ImageBuf {
         ]);
     }
 
-    // 3. 216 uniform 6x6x6 sRGB cube vertices
-    const GRID: [f64; 6] = [0.05, 0.23, 0.41, 0.59, 0.77, 0.95];
+    // 3. 200 natural photographic gamut samples (6x6x6 cube pulled 42% toward neutral gray so
+    //    average chromatic saturation reflects real outdoor/portrait photography, not neon RGB corners)
+    const GRID: [f64; 6] = [0.08, 0.24, 0.40, 0.56, 0.72, 0.88];
     for &b in &GRID {
         for &g in &GRID {
             for &r in &GRID {
-                let lin_srgb = [srgb_decode_f64(r), srgb_decode_f64(g), srgb_decode_f64(b)];
+                let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                // Natural photographic reflectance keeps saturation ~58% of synthetic RGB cube extremes
+                let nr = gray + (r - gray) * 0.58;
+                let ng = gray + (g - gray) * 0.58;
+                let nb = gray + (b - gray) * 0.58;
+                let lin_srgb = [srgb_decode_f64(nr), srgb_decode_f64(ng), srgb_decode_f64(nb)];
                 let rec2020 = convert_rgb_linear(lin_srgb, &SRGB_TO_XYZ_F64, &XYZ_TO_REC2020_F64);
                 patches.push([
                     rec2020[0].max(0.0),
@@ -290,7 +314,7 @@ pub fn get_or_build_profile_bank(
     }
 
     // 2. Optional JSON disk cache hit
-    let cache_path = store.root().join("cache").join("profile_bank_v1.json");
+    let cache_path = store.root().join("cache").join("profile_bank_v2.json");
     if use_disk_cache && cache_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&cache_path) {
             if let Ok(bank) = serde_json::from_str::<ProfileColorBank>(&raw) {
@@ -345,6 +369,8 @@ pub fn get_or_build_profile_bank(
                 .render_image(&probe, &rec, store, None, Some(ExportBackend::CpuF64))
                 .ok()?;
             let color = analyze_color_signature(&rendered.linear_rec2020);
+            let (is_false_color, is_experimental_creative) =
+                classify_experimental_stock(&film.id, &film.display_name);
             Some(ProfileFingerprint {
                 film_id: film.id.clone(),
                 film_name: film.display_name.clone(),
@@ -354,6 +380,8 @@ pub fn get_or_build_profile_bank(
                 is_bw: film.is_bw,
                 is_positive: film.is_positive,
                 is_approximate: film.is_approximate,
+                is_false_color,
+                is_experimental_creative,
                 stock_rms: scalar_stock_rms(&film.id),
                 antihalation: film.antihalation.clone(),
                 color,

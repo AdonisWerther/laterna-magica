@@ -103,6 +103,7 @@ fn make_all_active_test_state() -> StudioAppState {
                 hue_coverage: [0.2, 0.2, 0.2, 0.15, 0.15, 0.1],
                 hue_mean_offset_rad: [0.0; 6],
                 hue_median_chroma: [0.08; 6],
+                ..Default::default()
             },
             sharpness: spektrafilm_studio::SharpnessSignature {
                 median_edge_width_norm: 0.004,

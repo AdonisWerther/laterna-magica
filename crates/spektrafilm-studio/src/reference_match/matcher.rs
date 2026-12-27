@@ -97,8 +97,8 @@ pub struct ReferenceMatchReport {
     pub elapsed_ms: u64,
 }
 
-/// Weighted perceptual OKLab distance between a candidate's neutral-probe `ColorSignature`
-/// and the reference photograph's `ColorSignature` (+ physical grain/halation compatibility).
+/// Exposure- & scene-area-invariant perceptual OKLab distance between a candidate's natural-probe
+/// `ColorSignature` and the reference photograph's `ColorSignature` (+ physical grain/halation prior).
 fn score_candidate(
     cand: &ColorSignature,
     ref_sig: &ReferenceSignature,
@@ -109,40 +109,44 @@ fn score_candidate(
 ) -> f64 {
     let r = &ref_sig.color;
 
-    // 1. Tonal curve (9 OKLab L quantiles: black lift, contrast slope, highlight roll-off)
-    let mut d_curve = 0.0_f64;
-    for i in 0..9 {
-        let w = if i == 0 || i == 4 || i == 8 { 1.4 } else { 1.0 };
-        d_curve += w * (cand.luma_quantiles[i] - r.luma_quantiles[i]).abs() as f64;
-    }
-    d_curve /= 10.2;
+    // 1. Exposure-invariant tonal character: true black floor (q001), highlight ceiling (q995),
+    //    and normalized contrast spread (never hijacked by high-key snow or low-key night scenes!).
+    let d_black = (cand.black_floor - r.black_floor).abs() as f64;
+    let d_white = (cand.white_ceiling - r.white_ceiling).abs() as f64;
+    let d_contrast = (cand.contrast_spread - r.contrast_spread).abs() as f64;
+    let d_tone = (1.6 * d_black + 1.3 * d_white + 1.3 * d_contrast) / 4.2;
 
-    // 2. 3-zone OKLab split-toning tint distance
+    // 2. Neutral-confidence-weighted 3-zone OKLab split-toning tint distance
+    let w_sh = (r.neutral_zone_conf[0] as f64).max(0.15);
+    let w_mid = (r.neutral_zone_conf[1] as f64).max(0.20) * 1.3;
+    let w_hi = (r.neutral_zone_conf[2] as f64).max(0.15);
     let d_sh = (cand.shadow_tint[0] - r.shadow_tint[0])
         .hypot(cand.shadow_tint[1] - r.shadow_tint[1]) as f64;
     let d_mid = (cand.midtone_tint[0] - r.midtone_tint[0])
         .hypot(cand.midtone_tint[1] - r.midtone_tint[1]) as f64;
     let d_hi = (cand.highlight_tint[0] - r.highlight_tint[0])
         .hypot(cand.highlight_tint[1] - r.highlight_tint[1]) as f64;
-    let d_split = (d_sh + 1.3 * d_mid + d_hi) / 3.3;
+    let d_split = (w_sh * d_sh + w_mid * d_mid + w_hi * d_hi) / (w_sh + w_mid + w_hi);
 
-    // 3. Per-zone chroma / saturation roll-off
+    // 3. Snow-/neutral-area-invariant chromatic richness + highlight/shadow roll-off ratio
     let d_chroma = if r.is_monochrome {
         0.0
     } else {
-        ((cand.chroma_zones[0] - r.chroma_zones[0]).abs()
-            + 1.3 * (cand.chroma_zones[1] - r.chroma_zones[1]).abs()
-            + (cand.chroma_zones[2] - r.chroma_zones[2]).abs()) as f64
-            / 3.3
+        let d_rich = 0.5 * (cand.chromatic_c75 - r.chromatic_c75).abs() as f64
+            + 0.5 * (cand.chromatic_c90 - r.chromatic_c90).abs() as f64;
+        let cand_hi_roll = (cand.chroma_zones[2] / cand.chroma_zones[1].max(0.02)) as f64;
+        let ref_hi_roll = (r.chroma_zones[2] / r.chroma_zones[1].max(0.02)) as f64;
+        let d_roll = (cand_hi_roll - ref_hi_roll).abs().min(0.8) * 0.12;
+        d_rich + d_roll
     };
 
-    // 4. Observed 6-sector hue shift & chroma fidelity (weighted only where reference has coverage)
+    // 4. Observed 6-sector hue shift & relative chroma fidelity (weighted only where reference has coverage)
     let mut d_hue = 0.0_f64;
     if !r.is_monochrome {
         let mut w_sum = 0.0_f64;
         for k in 0..6 {
             let cov = r.hue_coverage[k] as f64;
-            if cov < 0.03 {
+            if cov < 0.04 {
                 continue;
             }
             let tgt_boost = target_hue_cov
@@ -151,7 +155,7 @@ fn score_candidate(
             let wk = cov * tgt_boost;
             let dh = (cand.hue_mean_offset_rad[k] - r.hue_mean_offset_rad[k]).abs() as f64;
             let dc = (cand.hue_median_chroma[k] - r.hue_median_chroma[k]).abs() as f64;
-            d_hue += wk * (0.22 * dh + 1.2 * dc);
+            d_hue += wk * (0.28 * dh + 0.85 * dc);
             w_sum += wk;
         }
         if w_sum > 1e-6 {
@@ -159,7 +163,7 @@ fn score_candidate(
         }
     }
 
-    // 5. Physical grain & halation prior
+    // 5. Physical grain & halation prior + strong preference for authentic datasheet-measured stocks
     let expected_rms = (ref_sig.grain.grain_rms_luma * 220.0).clamp(3.0, 26.0);
     let d_grain = ((stock_rms - expected_rms).abs() / 25.0) as f64;
     let halation_bonus = if ref_sig.halation.halation_detected
@@ -167,13 +171,13 @@ fn score_candidate(
     {
         -0.025
     } else if !ref_sig.halation.halation_detected && antihalation.eq_ignore_ascii_case("removed") {
-        0.012
+        0.015
     } else {
         0.0
     };
-    let approx_tiebreak = if is_approximate { 0.008 } else { 0.0 };
+    let approx_tiebreak = if is_approximate { 0.035 } else { 0.0 };
 
-    (2.1 * d_curve + 3.6 * d_split + 1.6 * d_chroma + 1.5 * d_hue + 0.14 * d_grain
+    (1.8 * d_tone + 3.8 * d_split + 1.5 * d_chroma + 1.6 * d_hue + 0.14 * d_grain
         + halation_bonus
         + approx_tiebreak)
         .max(0.0)
@@ -247,88 +251,61 @@ fn optimize_candidate_darkroom(
         }
     };
 
-    // 2 rounds of coarse -> fine coordinate search over physical darkroom knobs
+    // 2 rounds of coarse -> fine coordinate search over exposure-safe physical darkroom knobs.
+    // Deliberately keep enlarger.print_exposure = 1.0 and camera.exposure_compensation_ev = 0.0
+    // so bright high-key (snow) or dark low-key (night) reference scenes never over/underexpose target photos!
     for round in 0..2 {
-        // 1. Midtone brightness alignment
-        if !fp.scan_film {
-            // Printed negative: optimize enlarger.print_exposure (keeping camera EV = 0 and print_exposure_compensation = true)
-            let cur = best_rec.runtime.enlarger.print_exposure;
-            let factors: &[f32] = if round == 0 {
-                &[0.72, 0.86, 1.16, 1.38]
-            } else {
-                &[0.91, 1.10]
-            };
-            for &f in factors {
-                let mut r = best_rec.clone();
-                r.runtime.enlarger.print_exposure = (cur * f).clamp(0.55, 1.80);
-                try_recipe(r, &mut best_rec, &mut best_sig, &mut best_loss);
-            }
-        } else {
-            // Positive slide: optimize camera.exposure_compensation_ev
-            let cur = best_rec.runtime.camera.exposure_compensation_ev;
-            let steps: &[f32] = if round == 0 {
-                &[-0.6, -0.3, 0.3, 0.6]
-            } else {
-                &[-0.15, 0.15]
-            };
-            for &d in steps {
-                let mut r = best_rec.clone();
-                r.runtime.camera.exposure_compensation_ev = (cur + d).clamp(-1.2, 1.2);
-                try_recipe(r, &mut best_rec, &mut best_sig, &mut best_loss);
-            }
-        }
-
-        // 2. Contrast slope: film_render.density_curve_gamma
+        // 1. Contrast slope: film_render.density_curve_gamma
         {
             let cur = best_rec.runtime.film_render.density_curve_gamma;
             let steps: &[f32] = if round == 0 {
-                &[-0.16, -0.08, 0.08, 0.16]
+                &[-0.12, -0.06, 0.06, 0.12]
             } else {
-                &[-0.04, 0.04]
+                &[-0.03, 0.03]
             };
             for &d in steps {
                 let mut r = best_rec.clone();
-                r.runtime.film_render.density_curve_gamma = (cur + d).clamp(0.78, 1.32);
+                r.runtime.film_render.density_curve_gamma = (cur + d).clamp(0.86, 1.18);
                 try_recipe(r, &mut best_rec, &mut best_sig, &mut best_loss);
             }
         }
 
-        // 3. Dichroic enlarger Y/M color filters (color negatives only)
+        // 2. Gentle dichroic enlarger Y/M color filters (color negatives only, bounded +/-10)
         if !fp.scan_film && !fp.is_bw {
             let cur_y = best_rec.runtime.enlarger.y_filter_shift;
             let y_steps: &[f32] = if round == 0 {
-                &[-14.0, -7.0, 7.0, 14.0]
+                &[-8.0, -4.0, 4.0, 8.0]
             } else {
-                &[-3.5, 3.5]
+                &[-2.0, 2.0]
             };
             for &d in y_steps {
                 let mut r = best_rec.clone();
-                r.runtime.enlarger.y_filter_shift = (cur_y + d).clamp(-25.0, 25.0);
+                r.runtime.enlarger.y_filter_shift = (cur_y + d).clamp(-10.0, 10.0);
                 try_recipe(r, &mut best_rec, &mut best_sig, &mut best_loss);
             }
 
             let cur_m = best_rec.runtime.enlarger.m_filter_shift;
             let m_steps: &[f32] = if round == 0 {
-                &[-14.0, -7.0, 7.0, 14.0]
+                &[-8.0, -4.0, 4.0, 8.0]
             } else {
-                &[-3.5, 3.5]
+                &[-2.0, 2.0]
             };
             for &d in m_steps {
                 let mut r = best_rec.clone();
-                r.runtime.enlarger.m_filter_shift = (cur_m + d).clamp(-25.0, 25.0);
+                r.runtime.enlarger.m_filter_shift = (cur_m + d).clamp(-10.0, 10.0);
                 try_recipe(r, &mut best_rec, &mut best_sig, &mut best_loss);
             }
         }
 
-        // 4. Black lift (preflash on printed negatives; scanner black_correction on crushed slides)
+        // 3. True black lift (only if genuine p0.1% shadow floor is lifted > 0.08!)
         if round == 0 {
-            if !fp.scan_film && ref_sig.color.luma_quantiles[0] > 0.05 {
-                for preflash in [0.015_f32, 0.04, 0.07] {
+            if !fp.scan_film && ref_sig.color.black_floor > 0.08 {
+                for preflash in [0.015_f32, 0.035, 0.06] {
                     let mut r = best_rec.clone();
                     r.runtime.enlarger.preflash_exposure = preflash;
                     try_recipe(r, &mut best_rec, &mut best_sig, &mut best_loss);
                 }
-            } else if fp.scan_film && ref_sig.color.luma_quantiles[0] < 0.015 {
+            } else if fp.scan_film && ref_sig.color.black_floor < 0.015 {
                 let mut r = best_rec.clone();
                 r.runtime.scanner.black_correction = true;
                 r.runtime.scanner.black_level = 0.015;
@@ -429,34 +406,48 @@ fn fit_monge_kantorovich_2x2(cov_cand: [[f32; 2]; 2], cov_ref: [[f32; 2]; 2]) ->
     ]
 }
 
-/// Fit a portable, motif-safe `ReferenceGradeParams` strictly as the residual delta between
-/// the Stage-2 neutral-probe render `cand_sig` and `ref_sig`.
+/// Fit a portable, exposure-preserving, motif-safe `ReferenceGradeParams` strictly as the residual
+/// delta between the finalist `hanatos2025` natural-probe render `cand_sig` and `ref_sig`.
 fn fit_reference_grade(
     cand_sig: &ColorSignature,
     ref_sig: &ReferenceSignature,
 ) -> ReferenceGradeParams {
     let r = &ref_sig.color;
 
-    // 1. Monotonic 9-knot OKLab L residual tone curve (damped 0.75, delta clamped +/-0.12)
+    // 1. Exposure-preserving 9-knot OKLab L residual tone curve:
+    //    Anchors midtone exposure (`x = 0.50 -> 0.50`) so bright snow or dark night reference scenes
+    //    never over/underexpose the target photo, transferring ONLY true black-floor lift, highlight
+    //    ceiling roll-off, and gentle symmetric contrast S-curve!
+    let black_lift_delta = if r.black_floor > 0.07 {
+        ((r.black_floor - cand_sig.black_floor) * 0.55).clamp(-0.03, 0.07)
+    } else {
+        ((r.black_floor - cand_sig.black_floor) * 0.35).clamp(-0.03, 0.025)
+    };
+    let white_ceil_delta = ((r.white_ceiling - cand_sig.white_ceiling) * 0.55).clamp(-0.06, 0.035);
+    let contrast_delta = ((r.contrast_spread - cand_sig.contrast_spread) * 0.14).clamp(-0.035, 0.035);
+
     let mut luma_knots = [0.0_f32; 9];
     for i in 0..9 {
         let x = i as f32 / 8.0;
-        // Interpolate cand_sig.luma_quantiles -> r.luma_quantiles at x
-        let mapped = interpolate_quantile_map(x, &cand_sig.luma_quantiles, &r.luma_quantiles);
-        let delta = ((mapped - x) * 0.75).clamp(-0.12, 0.12);
+        let w_black = (1.0 - x / 0.375).clamp(0.0, 1.0).powi(2);
+        let w_white = ((x - 0.625) / 0.375).clamp(0.0, 1.0).powi(2);
+        // Smooth symmetric S-curve: negative in shadows, zero at 0.5, positive in highlights
+        let s_curve = -contrast_delta * (std::f32::consts::TAU * x).sin() * 0.5;
+        let delta = w_black * black_lift_delta + w_white * white_ceil_delta + s_curve;
         luma_knots[i] = (x + delta).clamp(0.0, 1.0);
     }
 
-    // 2. 3-zone OKLab split-toning residual (damped 0.70, clamped +/-0.045)
-    let clamp_tint = |rt: [f32; 2], ct: [f32; 2]| -> [f32; 2] {
+    // 2. True neutral-confidence-weighted 3-zone OKLab split-toning residual (clamped +/-0.032)
+    let clamp_tint = |rt: [f32; 2], ct: [f32; 2], conf: f32| -> [f32; 2] {
+        let w = 0.65 * conf.clamp(0.0, 1.0);
         [
-            ((rt[0] - ct[0]) * 0.70).clamp(-0.045, 0.045),
-            ((rt[1] - ct[1]) * 0.70).clamp(-0.045, 0.045),
+            ((rt[0] - ct[0]) * w).clamp(-0.032, 0.032),
+            ((rt[1] - ct[1]) * w).clamp(-0.032, 0.032),
         ]
     };
-    let shadow_tint = clamp_tint(r.shadow_tint, cand_sig.shadow_tint);
-    let midtone_tint = clamp_tint(r.midtone_tint, cand_sig.midtone_tint);
-    let highlight_tint = clamp_tint(r.highlight_tint, cand_sig.highlight_tint);
+    let shadow_tint = clamp_tint(r.shadow_tint, cand_sig.shadow_tint, r.neutral_zone_conf[0]);
+    let midtone_tint = clamp_tint(r.midtone_tint, cand_sig.midtone_tint, r.neutral_zone_conf[1]);
+    let highlight_tint = clamp_tint(r.highlight_tint, cand_sig.highlight_tint, r.neutral_zone_conf[2]);
 
     if r.is_monochrome {
         return ReferenceGradeParams {
@@ -477,19 +468,20 @@ fn fit_reference_grade(
         .sanitized();
     }
 
-    // 3. Regularized 2x2 Linear Monge-Kantorovich chroma transform
+    // 3. Regularized 2x2 Linear Monge-Kantorovich chroma transform (fitted on chromatic pixels only)
     let chroma_matrix = fit_monge_kantorovich_2x2(cand_sig.chroma_cov, r.chroma_cov);
-    // Extract the global isotropic chroma scale already applied by `chroma_matrix` so zone_sat
-    // and hue_sat_gain represent only relative zone roll-off & per-hue adjustments (never double-counted).
     let det_m = (chroma_matrix[0][0] * chroma_matrix[1][1]
         - chroma_matrix[0][1] * chroma_matrix[1][0])
         .abs();
-    let global_m_scale = det_m.sqrt().clamp(0.55, 1.45);
+    let global_m_scale = det_m.sqrt().clamp(0.70, 1.35);
 
-    // 4. Per-zone saturation roll-off ratio relative to `chroma_matrix` (damped 0.65, clamped [0.45, 1.55])
+    // 4. Snow-proof per-zone saturation roll-off relative to `chroma_matrix` (gentle [0.74, 1.30]
+    //    bounds so pale daylight/snow photos never bleach colorful target portraits!)
+    let rich_ratio = (r.chromatic_c90 / cand_sig.chromatic_c90.max(0.03)).clamp(0.70, 1.35);
     let zone_sat = |rc: f32, cc: f32| -> f32 {
-        let ratio = rc / (cc.max(0.015) * global_m_scale);
-        (1.0 + 0.65 * (ratio - 1.0)).clamp(0.45, 1.55)
+        let raw_ratio = rc / (cc.max(0.025) * global_m_scale);
+        let blended = 0.55 * (rich_ratio / global_m_scale) + 0.45 * raw_ratio;
+        (1.0 + 0.45 * (blended - 1.0)).clamp(0.74, 1.30)
     };
     let sat_shadow = zone_sat(r.chroma_zones[0], cand_sig.chroma_zones[0]);
     let sat_mid = zone_sat(r.chroma_zones[1], cand_sig.chroma_zones[1]);
@@ -498,13 +490,13 @@ fn fit_reference_grade(
     // 5. Coverage-gated 6-sector hue shift & relative chroma gain (unobserved sectors stay 0.0 / 1.0!)
     let mut hue_shift_rad = [0.0_f32; 6];
     let mut hue_sat_gain = [1.0_f32; 6];
-    let mid_total_scale = (global_m_scale * sat_mid).clamp(0.45, 1.65);
+    let mid_total_scale = (global_m_scale * sat_mid).clamp(0.65, 1.45);
     for k in 0..6 {
         let cov = r.hue_coverage[k];
-        if cov < 0.03 {
+        if cov < 0.04 {
             continue;
         }
-        let conf = (cov / 0.12).min(1.0);
+        let conf = (cov / 0.14).min(1.0);
         let mut dh = (r.hue_mean_offset_rad[k] - cand_sig.hue_mean_offset_rad[k]) as f64;
         while dh > PI {
             dh -= 2.0 * PI;
@@ -512,9 +504,9 @@ fn fit_reference_grade(
         while dh < -PI {
             dh += 2.0 * PI;
         }
-        hue_shift_rad[k] = ((dh as f32) * 0.65 * conf).clamp(-0.24, 0.24);
-        let c_ratio = r.hue_median_chroma[k] / (cand_sig.hue_median_chroma[k].max(0.02) * mid_total_scale);
-        hue_sat_gain[k] = (1.0 + 0.55 * conf * (c_ratio - 1.0)).clamp(0.75, 1.32);
+        hue_shift_rad[k] = ((dh as f32) * 0.60 * conf).clamp(-0.22, 0.22);
+        let c_ratio = r.hue_median_chroma[k] / (cand_sig.hue_median_chroma[k].max(0.025) * mid_total_scale);
+        hue_sat_gain[k] = (1.0 + 0.45 * conf * (c_ratio - 1.0)).clamp(0.80, 1.28);
     }
 
     ReferenceGradeParams {
@@ -533,23 +525,6 @@ fn fit_reference_grade(
         hue_sat_gain,
     }
     .sanitized()
-}
-
-fn interpolate_quantile_map(x: f32, xs: &[f32; 9], ys: &[f32; 9]) -> f32 {
-    if x <= xs[0] {
-        return (ys[0] + (x - xs[0])).clamp(0.0, 1.0);
-    }
-    if x >= xs[8] {
-        return (ys[8] + (x - xs[8])).clamp(0.0, 1.0);
-    }
-    for i in 0..8 {
-        if x >= xs[i] && x <= xs[i + 1] {
-            let span = (xs[i + 1] - xs[i]).max(1e-5);
-            let t = ((x - xs[i]) / span).clamp(0.0, 1.0);
-            return ys[i] + t * (ys[i + 1] - ys[i]);
-        }
-    }
-    x
 }
 
 /// Match an analyzed analog reference photograph against all bundled + overlay Spektrafilm
@@ -578,10 +553,19 @@ pub fn match_reference_look(
     let softness_delta =
         (baseline_target_sharpness - ref_sig.sharpness.sharpness_score).clamp(0.0, 0.85);
 
-    // Stage 1: Fast whole-catalog screening with strict monochrome parity
+    // Stage 1: Fast whole-catalog screening with strict monochrome parity & exclusion of
+    // false-color infrared/channel-swap stocks (and extreme bleach-bypass stocks unless reference
+    // is genuinely ultra-desaturated even on its chromatic pixels!).
+    let allow_bleach_bypass = !ref_sig.color.is_monochrome && ref_sig.color.chromatic_c90 < 0.052;
     let mut best_per_film: HashMap<String, (&ProfileFingerprint, f64)> = HashMap::new();
     for entry in &bank.entries {
         if entry.is_bw != ref_sig.color.is_monochrome {
+            continue;
+        }
+        if entry.is_false_color {
+            continue;
+        }
+        if entry.is_experimental_creative && !allow_bleach_bypass {
             continue;
         }
         if !options.include_approximate && entry.is_approximate {
@@ -676,7 +660,7 @@ pub fn match_reference_look(
         .into_par_iter()
         .enumerate()
         .map(|(idx, (fp, darkroom_recipe, opt_sig, rank_loss))| {
-            let score_pct = (100.0 * (-rank_loss * 2.4).exp()).clamp(20.0, 99.0) as f32;
+            let score_pct = (100.0 * (-rank_loss * 1.15).exp()).clamp(25.0, 99.0) as f32;
             let mut hanatos_probe_rec = darkroom_recipe.clone();
             strip_spatial_keep_spectral(&mut hanatos_probe_rec);
             let final_sig = engine
@@ -823,8 +807,12 @@ pub fn compose_matched_recipe(
                 (0.4 + candidate.estimated_halation_strength * 1.5 * gh_amt).clamp(0.0, 2.2);
             rec.runtime.film_render.halation.protect_ev = 1.75;
         } else {
+            // Reference showed no halation glow: keep only subtle natural emulsion scatter even on remjet-free stocks
             rec.runtime.film_render.halation.halation_amount =
-                (rec.runtime.film_render.halation.halation_amount * gh_amt as f64).clamp(0.0, 2.5);
+                (rec.runtime.film_render.halation.halation_amount.min(0.85) * gh_amt as f64)
+                    .clamp(0.0, 1.2);
+            rec.runtime.film_render.halation.boost_ev =
+                rec.runtime.film_render.halation.boost_ev.min(0.4);
         }
     } else {
         rec.runtime.film_render.grain.active = false;
@@ -1417,6 +1405,123 @@ mod tests {
         assert!(
             de_new <= de_old + 5e-4 && de_new < 0.035 && de_new <= de_raw + 0.005,
             "hanatos2025 finalist fit regressed full-probe OKLab ΔE: de_new={de_new:.5}, de_old={de_old:.5}, de_raw={de_raw:.5}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_high_key_snow_scene_never_matches_experimental_metropolis_or_overexposes() {
+        let engine = StudioEngine::new_cpu_only(repo_data_dir()).expect("engine init");
+        let tmp = std::env::temp_dir().join(format!("lm_match_snow_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let store = UserStore::new(&tmp);
+
+        // Realistic high-key daylight snow + pastel blue sky + warm brown twigs + dark car shadow
+        let mut snow = ImageBuf::new(256, 256);
+        for y in 0..256_u32 {
+            for x in 0..256_u32 {
+                if y < 105 {
+                    let is_twig = ((x as i32 * 3 + y as i32) % 21).abs() < 3;
+                    if is_twig {
+                        snow.set(x, y, [from_f64(0.18), from_f64(0.09), from_f64(0.045)]);
+                    } else {
+                        // Crisp pastel sky blue
+                        snow.set(x, y, [from_f64(0.46), from_f64(0.64), from_f64(0.88)]);
+                    }
+                } else if y < 126 && (80..180).contains(&x) {
+                    // Warm cream car body + subtle rust trim
+                    if y > 120 {
+                        snow.set(x, y, [from_f64(0.32), from_f64(0.18), from_f64(0.06)]);
+                    } else {
+                        snow.set(x, y, [from_f64(0.76), from_f64(0.73), from_f64(0.64)]);
+                    }
+                } else if (126..136).contains(&y) && (80..180).contains(&x) {
+                    // Deep neutral shadow under the car (~1.5% of image)
+                    snow.set(x, y, [from_f64(0.012), from_f64(0.012), from_f64(0.014)]);
+                } else {
+                    // Bright cool-white snow (~55% of image)
+                    snow.set(x, y, [from_f64(0.74), from_f64(0.78), from_f64(0.86)]);
+                }
+            }
+        }
+
+        let sig = analyze_reference_image(&snow, "buick_in_snow.jpg");
+        assert!(
+            !sig.halation.halation_detected,
+            "snow daylight scene falsely triggered halation: {:?}",
+            sig.halation
+        );
+
+        let opts = ReferenceMatchOptions {
+            use_disk_cache: false,
+            ..Default::default()
+        };
+        let rep = match_reference_look(&engine, &store, &sig, None, &opts).expect("match snow");
+        assert_eq!(rep.candidates.len(), 3);
+
+        let forbidden = [
+            "lomography_lomochrome_metropolis",
+            "fotufilm_infrared_color",
+            "kodak_aerochrome_1443",
+            "lomography_lomochrome_turquoise",
+        ];
+        for c in &rep.candidates {
+            assert!(
+                !forbidden.contains(&c.film_id.as_str()),
+                "normal daylight snow photo matched experimental/false-color stock: {} (rank #{})",
+                c.film_id,
+                c.rank
+            );
+        }
+
+        let top = &rep.candidates[0];
+        // Must NOT overexpose the target photo just because snow has bright q50!
+        if !top.scan_film {
+            assert!(
+                (0.92..=1.08).contains(&top.darkroom_recipe.runtime.enlarger.print_exposure),
+                "high-key snow scene hijacked print_exposure to {} (should stay near 1.0)",
+                top.darkroom_recipe.runtime.enlarger.print_exposure
+            );
+        } else {
+            assert!(
+                top.darkroom_recipe.runtime.camera.exposure_compensation_ev.abs() <= 0.2,
+                "high-key snow scene hijacked camera EV to {}",
+                top.darkroom_recipe.runtime.camera.exposure_compensation_ev
+            );
+        }
+        assert!(
+            (top.reference_grade.luma_knots[4] - 0.50).abs() < 0.06,
+            "high-key snow scene warped midtone luma_knot[4] to {} (causes overexposure)",
+            top.reference_grade.luma_knots[4]
+        );
+
+        // Applying Top-1 onto a warm yellow banana swatch must keep rich yellow color (NOT zombie gray!)
+        let mut banana = ImageBuf::new(32, 32);
+        for y in 0..32 {
+            for x in 0..32 {
+                banana.set(x, y, [from_f64(0.66), from_f64(0.50), from_f64(0.14)]);
+            }
+        }
+        let rec = compose_matched_recipe(
+            top,
+            &ReferenceTransferControls::default(),
+            &StudioRecipe::neutral_original(),
+        );
+        let out = engine
+            .render_image(&banana, &rec, &store, None, Some(ExportBackend::CpuF64))
+            .expect("render banana")
+            .linear_rec2020;
+        let px = out.get(16, 16);
+        let out_lab = crate::reference_match::oklab::linear_rec2020_to_oklab([
+            spektrafilm_math::precision::to_f64(px[0]).max(0.0),
+            spektrafilm_math::precision::to_f64(px[1]).max(0.0),
+            spektrafilm_math::precision::to_f64(px[2]).max(0.0),
+        ]);
+        assert!(
+            out_lab[2] > 0.08,
+            "snow match bleached warm yellow target into gray! film={} OKLab={out_lab:?}",
+            top.film_id
         );
 
         let _ = std::fs::remove_dir_all(&tmp);

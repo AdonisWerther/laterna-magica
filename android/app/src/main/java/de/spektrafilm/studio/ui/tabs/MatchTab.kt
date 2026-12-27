@@ -182,7 +182,7 @@ fun MatchTab(
                 if (sig.halationDetected) {
                     TraitBadge(tr("match.trait_halation"), Color(0xFFDC6C4E))
                 }
-                if (sig.blackLift > 0.055f) {
+                if (sig.blackLift > 0.075f) {
                     TraitBadge(tr("match.trait_lifted"), Color(0xFF9A92BC))
                 }
             }

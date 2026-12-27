@@ -148,7 +148,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     Color32::from_rgb(220, 108, 78),
                 );
             }
-            if sig.color.luma_quantiles[0] > 0.055 {
+            if sig.color.black_floor > 0.075 {
                 pill_badge(
                     ui,
                     tr(lang, "match.trait_lifted"),

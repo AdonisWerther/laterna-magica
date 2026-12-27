@@ -420,11 +420,12 @@ object ReferenceMatchParser {
         val grain = sig.getJSONObject("grain")
         val hal = sig.getJSONObject("halation")
         val quantiles = color.optJSONArray("luma_quantiles")
-        val blackLift = if (quantiles != null && quantiles.length() > 0) {
-            quantiles.optDouble(0, 0.0).toFloat()
+        val fallbackQ01 = if (quantiles != null && quantiles.length() > 0) {
+            quantiles.optDouble(0, 0.0)
         } else {
-            0f
+            0.0
         }
+        val blackLift = color.optDouble("black_floor", fallbackQ01).toFloat()
         val sigDto = ReferenceSignatureDto(
             referenceName = sig.optString("reference_name", "reference"),
             sourceWidth = sig.optInt("source_width", 0),

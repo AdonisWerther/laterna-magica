@@ -20,20 +20,33 @@ use crate::engine::resize_max_dim;
 
 use super::oklab::linear_rec2020_to_oklab;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ColorSignature {
     pub is_monochrome: bool,
     /// OKLab L quantiles at `[p1, p5, p15, p30, p50, p70, p85, p95, p99]`.
     pub luma_quantiles: [f32; 9],
-    /// Trimmed mean OKLab `(a, b)` in shadows (`L in [0.04, 0.30]`).
+    /// True dark shadow black floor (`p0.1%` OKLab L — immune to bright high-key snow scenes).
+    pub black_floor: f32,
+    /// Highlight ceiling (`p99.5%` OKLab L).
+    pub white_ceiling: f32,
+    /// Exposure-invariant normalized tonal contrast `(p85 - p15) / (p99.5 - p0.1)`.
+    pub contrast_spread: f32,
+    /// Median OKLab `(a, b)` of near-neutral pixels in shadows (`L in [0.04, 0.30]`), scaled by confidence.
     pub shadow_tint: [f32; 2],
-    /// Trimmed mean OKLab `(a, b)` in midtones (`L in [0.30, 0.70]`).
+    /// Median OKLab `(a, b)` of near-neutral pixels in midtones (`L in [0.30, 0.70]`), scaled by confidence.
     pub midtone_tint: [f32; 2],
-    /// Trimmed mean OKLab `(a, b)` in highlights (`L in [0.70, 0.96]`).
+    /// Median OKLab `(a, b)` of near-neutral pixels in highlights (`L in [0.70, 0.96]`), scaled by confidence.
     pub highlight_tint: [f32; 2],
-    /// Median OKLab chroma in `[shadows, midtones, highlights]`.
+    /// Confidence `[0, 1]` of genuine near-neutral pixel support in `[shadows, midtones, highlights]`.
+    pub neutral_zone_conf: [f32; 3],
+    /// Representative chromatic OKLab chroma in `[shadows, midtones, highlights]` (immune to neutral snow/wall area).
     pub chroma_zones: [f32; 3],
-    /// 2x2 OKLab `(a, b)` covariance matrix over midtones (`L in [0.15, 0.85]`).
+    /// 75th percentile OKLab chroma over chromatic pixels (`C > 0.03`).
+    pub chromatic_c75: f32,
+    /// 90th percentile OKLab chroma over chromatic pixels (`C > 0.03`).
+    pub chromatic_c90: f32,
+    /// 2x2 OKLab `(a, b)` covariance matrix over chromatic midtones (`L in [0.15, 0.85]`).
     pub chroma_cov: [[f32; 2]; 2],
     /// Fraction of chromatic pixels (`C > 0.03`) in each 60-degree OKLab hue sector.
     pub hue_coverage: [f32; 6],
@@ -134,24 +147,51 @@ fn wrap_pi(mut a: f64) -> f64 {
     a
 }
 
-fn trimmed_zone_stats(zone: &mut [(f64, f64, f64)]) -> ([f32; 2], f32) {
+/// Compute true neutral-axis split-toning tint from genuinely near-neutral pixels (`C < neutral_thresh`)
+/// together with neutral support confidence `[0, 1]` and chromatic-pixel representative chroma
+/// (immune to huge neutral white-snow or gray-wall areas diluting the zone chroma!).
+fn neutral_zone_stats(zone: &[(f64, f64, f64)], is_monochrome: bool) -> ([f32; 2], f32, f32) {
     if zone.is_empty() {
-        return ([0.0, 0.0], 0.0);
+        return ([0.0, 0.0], 0.0, 0.0);
     }
-    zone.sort_by(|x, y| x.2.total_cmp(&y.2));
-    let n = zone.len();
-    let lo = (n as f64 * 0.20) as usize;
-    let hi = ((n as f64 * 0.80).ceil() as usize).clamp(lo + 1, n);
-    let slice = &zone[lo..hi];
-    let mut sa = 0.0_f64;
-    let mut sb = 0.0_f64;
-    for &(a, b, _) in slice {
-        sa += a;
-        sb += b;
+    let neutral_thresh = if is_monochrome { 0.085 } else { 0.042 };
+    let mut na = Vec::new();
+    let mut nb = Vec::new();
+    let mut chrom_cs = Vec::new();
+    let mut all_cs = Vec::with_capacity(zone.len());
+    for &(a, b, c) in zone {
+        all_cs.push(c);
+        if c < neutral_thresh {
+            na.push(a);
+            nb.push(b);
+        }
+        if c > 0.025 {
+            chrom_cs.push(c);
+        }
     }
-    let inv = 1.0 / (slice.len().max(1) as f64);
-    let med_c = zone[n / 2].2;
-    ([(sa * inv) as f32, (sb * inv) as f32], med_c as f32)
+    let n = zone.len() as f64;
+    let conf = if is_monochrome {
+        (na.len() as f64 / (n * 0.15).max(3.0)).min(1.0)
+    } else {
+        (na.len() as f64 / (n * 0.08).max(4.0)).min(1.0)
+    };
+    let tint = if na.len() >= 2 {
+        let ma = median_in_place(&mut na) * conf;
+        let mb = median_in_place(&mut nb) * conf;
+        [ma as f32, mb as f32]
+    } else {
+        [0.0, 0.0]
+    };
+
+    let zone_chroma = if is_monochrome {
+        median_in_place(&mut all_cs)
+    } else if chrom_cs.len() >= 4 {
+        median_in_place(&mut chrom_cs)
+    } else {
+        all_cs.sort_by(|x, y| x.total_cmp(y));
+        quantile_sorted(&all_cs, 0.75)
+    };
+    (tint, conf as f32, zone_chroma as f32)
 }
 
 /// Analyze OKLab color, tonal quantiles, split-toning, chroma covariance, and 6-sector hue stats.
@@ -226,12 +266,31 @@ pub fn analyze_color_signature(img_linear_rec2020: &ImageBuf) -> ColorSignature 
     for i in 0..9 {
         luma_quantiles[i] = quantile_sorted(&ls, qs[i]) as f32;
     }
+    let black_floor = quantile_sorted(&ls, 0.001) as f32;
+    let white_ceiling = quantile_sorted(&ls, 0.995) as f32;
+    let contrast_spread = ((luma_quantiles[6] - luma_quantiles[2])
+        / (white_ceiling - black_floor).max(0.25))
+    .clamp(0.15, 1.0);
 
     // Monochrome + sepia-toned B&W detection via both absolute chroma and centered chroma spread
     let mut chromas_sorted = chromas;
     chromas_sorted.sort_by(|a, b| a.total_cmp(b));
     let c95 = quantile_sorted(&chromas_sorted, 0.95);
     let mean_c = sum_c / (n as f64);
+
+    let mut chromatic_cs: Vec<f64> = chromas_sorted.iter().copied().filter(|&c| c > 0.03).collect();
+    let (chromatic_c75, chromatic_c90) = if chromatic_cs.len() >= 4 {
+        (
+            quantile_sorted(&chromatic_cs, 0.75) as f32,
+            quantile_sorted(&chromatic_cs, 0.90) as f32,
+        )
+    } else {
+        chromatic_cs.clear();
+        (
+            quantile_sorted(&chromas_sorted, 0.75) as f32,
+            quantile_sorted(&chromas_sorted, 0.90) as f32,
+        )
+    };
 
     let (a_med, b_med) = if !ab_mid_all.is_empty() {
         let mut a_vals: Vec<f64> = ab_mid_all.iter().map(|p| p.0).collect();
@@ -252,19 +311,34 @@ pub fn analyze_color_signature(img_linear_rec2020: &ImageBuf) -> ColorSignature 
     };
     let is_monochrome = c95 < 0.025 || (c_spread_95 < 0.018 && mean_c < 0.060);
 
-    let (shadow_tint, c_sh) = trimmed_zone_stats(&mut sh_zone);
-    let (midtone_tint, c_mid) = trimmed_zone_stats(&mut mid_zone);
-    let (highlight_tint, c_hi) = trimmed_zone_stats(&mut hi_zone);
+    let (shadow_tint, conf_sh, c_sh) = neutral_zone_stats(&sh_zone, is_monochrome);
+    let (midtone_tint, conf_mid, c_mid) = neutral_zone_stats(&mid_zone, is_monochrome);
+    let (highlight_tint, conf_hi, c_hi) = neutral_zone_stats(&hi_zone, is_monochrome);
 
-    // 2x2 OKLab (a, b) covariance over midtone pixels
-    let chroma_cov = if ab_mid_all.len() >= 4 {
-        let inv = 1.0 / (ab_mid_all.len() as f64);
-        let ma = ab_mid_all.iter().map(|p| p.0).sum::<f64>() * inv;
-        let mb = ab_mid_all.iter().map(|p| p.1).sum::<f64>() * inv;
+    // 2x2 OKLab (a, b) covariance over chromatic midtone pixels (so white snow / gray walls don't
+    // collapse the chromatic covariance and desaturate the target photo!)
+    let ab_cov_src: Vec<(f64, f64)> = if !is_monochrome {
+        let chrom_ab: Vec<(f64, f64)> = ab_mid_all
+            .iter()
+            .copied()
+            .filter(|&(a, b)| a.hypot(b) > 0.025)
+            .collect();
+        if chrom_ab.len() >= 12 {
+            chrom_ab
+        } else {
+            ab_mid_all
+        }
+    } else {
+        ab_mid_all
+    };
+    let chroma_cov = if ab_cov_src.len() >= 4 {
+        let inv = 1.0 / (ab_cov_src.len() as f64);
+        let ma = ab_cov_src.iter().map(|p| p.0).sum::<f64>() * inv;
+        let mb = ab_cov_src.iter().map(|p| p.1).sum::<f64>() * inv;
         let mut c00 = 0.0_f64;
         let mut c01 = 0.0_f64;
         let mut c11 = 0.0_f64;
-        for &(a, b) in &ab_mid_all {
+        for &(a, b) in &ab_cov_src {
             let da = a - ma;
             let db = b - mb;
             c00 += da * da;
@@ -297,10 +371,16 @@ pub fn analyze_color_signature(img_linear_rec2020: &ImageBuf) -> ColorSignature 
     ColorSignature {
         is_monochrome,
         luma_quantiles,
+        black_floor,
+        white_ceiling,
+        contrast_spread,
         shadow_tint,
         midtone_tint,
         highlight_tint,
+        neutral_zone_conf: [conf_sh, conf_mid, conf_hi],
         chroma_zones: [c_sh, c_mid, c_hi],
+        chromatic_c75,
+        chromatic_c90,
         chroma_cov,
         hue_coverage,
         hue_mean_offset_rad,
@@ -533,7 +613,8 @@ fn estimate_grain_and_noise_psd(
                 }
             }
             let mean_l = sum_l / 256.0;
-            if (0.12..=0.88).contains(&mean_l) && clipped <= 12 {
+            // Exclude near-white clipped snow/clouds (>0.80) where film grain is compressed/absent
+            if (0.14..=0.80).contains(&mean_l) && clipped <= 8 {
                 cands.push(BlockCand {
                     bx,
                     by,
@@ -944,6 +1025,7 @@ fn estimate_halation_and_bloom(img_linear_rec2020: &ImageBuf) -> (HalationSignat
     let mut dist = vec![u8::MAX; n];
     let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
 
+    let mut bright_cnt = 0_usize;
     for y in 0..h {
         for x in 0..w {
             let px = small.get(x as u32, y as u32);
@@ -962,8 +1044,9 @@ fn estimate_halation_and_bloom(img_linear_rec2020: &ImageBuf) -> (HalationSignat
             srgb_g.push(g);
             srgb_b.push(b);
             luma.push(l);
-            if l > 0.88 {
+            if l > 0.92 {
                 dist[idx] = 0;
+                bright_cnt += 1;
                 queue.push_back((x, y));
             }
         }
@@ -993,8 +1076,10 @@ fn estimate_halation_and_bloom(img_linear_rec2020: &ImageBuf) -> (HalationSignat
         }
     }
 
-    let mut near_red_sum = 0.0_f64;
-    let mut near_cnt = 0_usize;
+    let mut inner_red_sum = 0.0_f64;
+    let mut inner_cnt = 0_usize;
+    let mut outer_red_sum = 0.0_f64;
+    let mut outer_cnt = 0_usize;
     let mut far_red_sum = 0.0_f64;
     let mut far_cnt = 0_usize;
 
@@ -1008,9 +1093,12 @@ fn estimate_halation_and_bloom(img_linear_rec2020: &ImageBuf) -> (HalationSignat
         let d = dist[idx];
         let red_excess = srgb_r[idx] - 0.5 * (srgb_g[idx] + srgb_b[idx]);
         if l < 0.58 {
-            if (2..=12).contains(&d) {
-                near_red_sum += red_excess;
-                near_cnt += 1;
+            if (1..=4).contains(&d) {
+                inner_red_sum += red_excess;
+                inner_cnt += 1;
+            } else if (8..=14).contains(&d) {
+                outer_red_sum += red_excess;
+                outer_cnt += 1;
             } else if d == u8::MAX {
                 far_red_sum += red_excess;
                 far_cnt += 1;
@@ -1027,14 +1115,39 @@ fn estimate_halation_and_bloom(img_linear_rec2020: &ImageBuf) -> (HalationSignat
         }
     }
 
-    let excess = if near_cnt >= 16 && far_cnt >= 32 {
-        (near_red_sum / near_cnt as f64 - far_red_sum / far_cnt as f64).max(0.0)
+    // Real halation occurs around localized bright sources (<28% of frame, NOT bright snowscapes!)
+    // AND shows a genuine radial outward decay gradient (inner ring d=1..4 strictly redder than
+    // outer ring d=8..14 — rejecting uniform warm/brown twigs silhouetted against winter sky).
+    let bright_frac = bright_cnt as f64 / (n.max(1) as f64);
+    let inner_mean = if inner_cnt >= 12 {
+        inner_red_sum / inner_cnt as f64
     } else {
         0.0
     };
-    let halation_detected = near_cnt >= 16 && excess > 0.035;
+    let outer_mean = if outer_cnt >= 12 {
+        outer_red_sum / outer_cnt as f64
+    } else {
+        inner_mean
+    };
+    let far_mean = if far_cnt >= 32 {
+        far_red_sum / far_cnt as f64
+    } else {
+        outer_mean
+    };
+    let radial_decay = (inner_mean - outer_mean).max(0.0);
+    let far_excess = (inner_mean - far_mean).max(0.0);
+    let excess = if bright_frac < 0.28 && inner_cnt >= 12 && radial_decay > 0.020 {
+        far_excess.min(radial_decay * 2.2)
+    } else {
+        0.0
+    };
+    let halation_detected = bright_frac < 0.28
+        && inner_cnt >= 12
+        && outer_cnt >= 12
+        && radial_decay > 0.022
+        && far_excess > 0.040;
     let halation_strength = if halation_detected {
-        ((excess - 0.025) / 0.18).clamp(0.0, 1.0) as f32
+        ((excess - 0.025) / 0.16).clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
@@ -1370,6 +1483,39 @@ mod tests {
             s_halo.halation.halation_detected && s_halo.halation.halation_strength > 0.25,
             "expected red-orange halation detection: {:?}",
             s_halo.halation
+        );
+    }
+
+    #[test]
+    fn test_daylight_twigs_against_bright_sky_do_not_trigger_false_halation() {
+        // Reproduces a bright daylight winter snow/sky photo with warm brown tree branches next to sky
+        // and dark neutral shadows far from bright sky (e.g. car underbody). Must NOT trigger halation!
+        let mut winter = ImageBuf::new(256, 256);
+        for y in 0..256_u32 {
+            for x in 0..256_u32 {
+                if y < 110 {
+                    // Bright daylight blue-white sky with warm brown vertical/diagonal twigs
+                    let is_twig = ((x as i32 * 3 + y as i32) % 23).abs() < 3
+                        || ((x as i32 * 5 - y as i32 * 2) % 31).abs() < 2;
+                    if is_twig {
+                        winter.set(x, y, [from_f64(0.16), from_f64(0.08), from_f64(0.04)]);
+                    } else {
+                        winter.set(x, y, [from_f64(0.76), from_f64(0.84), from_f64(0.95)]);
+                    }
+                } else if y < 175 && (70..190).contains(&x) {
+                    // Dark neutral car underbody / shadow far from sky
+                    winter.set(x, y, [from_f64(0.02), from_f64(0.02), from_f64(0.022)]);
+                } else {
+                    // Bright cool-white daylight snow (~55% of image)
+                    winter.set(x, y, [from_f64(0.82), from_f64(0.85), from_f64(0.92)]);
+                }
+            }
+        }
+        let sig = analyze_reference_image(&winter, "winter_snow_twigs.jpg");
+        assert!(
+            !sig.halation.halation_detected,
+            "daylight brown twigs against snow/sky falsely triggered halation: {:?}",
+            sig.halation
         );
     }
 

@@ -305,6 +305,7 @@ fn test_manual_film_change_and_original_clear_reference_grade() {
                 hue_coverage: [0.0; 6],
                 hue_mean_offset_rad: [0.0; 6],
                 hue_median_chroma: [0.0; 6],
+                ..Default::default()
             },
             sharpness: SharpnessSignature {
                 median_edge_width_norm: 0.004,
