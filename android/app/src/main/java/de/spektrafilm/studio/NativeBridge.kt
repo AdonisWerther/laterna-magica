@@ -55,6 +55,12 @@ object NativeBridge {
     external fun nativeClearDepthMap(): String
     external fun nativeSampleDepthMap(u: Float, v: Float): Float
     external fun nativeFreshRandomSeed(): Long
+    external fun nativeAnalyzeReference(referencePath: String, useLoadedTarget: Boolean): String
+    external fun nativeComposeMatchedRecipe(
+        candidateJson: String,
+        controlsJson: String,
+        currentRecipeJson: String
+    ): String
 
     data class DecodedPreview(
         val bitmap: Bitmap,

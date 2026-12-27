@@ -360,3 +360,101 @@ class RecipeEditor(jsonString: String) {
         arr.put(index, value.toDouble())
     }
 }
+
+data class ReferenceSignatureDto(
+    val referenceName: String,
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val isMonochrome: Boolean,
+    val blackLift: Float,
+    val sharpnessScore: Float,
+    val grainRmsLuma: Float,
+    val halationDetected: Boolean
+)
+
+data class ReferenceMatchCandidateDto(
+    val rank: Int,
+    val filmId: String,
+    val filmName: String,
+    val printProfile: String?,
+    val printName: String?,
+    val scanFilm: Boolean,
+    val scorePct: Float,
+    val isBw: Boolean,
+    val isPositive: Boolean,
+    val rawCandidateJson: String
+)
+
+data class ReferenceMatchReportDto(
+    val signature: ReferenceSignatureDto,
+    val candidates: List<ReferenceMatchCandidateDto>,
+    val elapsedMs: Long
+)
+
+data class ReferenceTransferControlsDto(
+    val colorFidelity: Float = 0.45f,
+    val applySoftness: Boolean = true,
+    val softnessAmount: Float = 1.0f,
+    val applyGrainHalation: Boolean = true,
+    val grainHalationAmount: Float = 1.0f
+) {
+    fun toJson(): String = JSONObject().apply {
+        put("color_fidelity", colorFidelity.toDouble())
+        put("apply_softness", applySoftness)
+        put("softness_amount", softnessAmount.toDouble())
+        put("apply_grain_halation", applyGrainHalation)
+        put("grain_halation_amount", grainHalationAmount.toDouble())
+    }.toString()
+}
+
+object ReferenceMatchParser {
+    fun parseReport(envelopeJson: String): Result<ReferenceMatchReportDto> = runCatching {
+        val root = JSONObject(envelopeJson)
+        if (!root.optBoolean("ok", false)) {
+            error(root.optString("error", "Unknown reference match error"))
+        }
+        val d = root.getJSONObject("data")
+        val sig = d.getJSONObject("signature")
+        val color = sig.getJSONObject("color")
+        val sharp = sig.getJSONObject("sharpness")
+        val grain = sig.getJSONObject("grain")
+        val hal = sig.getJSONObject("halation")
+        val quantiles = color.optJSONArray("luma_quantiles")
+        val blackLift = if (quantiles != null && quantiles.length() > 0) {
+            quantiles.optDouble(0, 0.0).toFloat()
+        } else {
+            0f
+        }
+        val sigDto = ReferenceSignatureDto(
+            referenceName = sig.optString("reference_name", "reference"),
+            sourceWidth = sig.optInt("source_width", 0),
+            sourceHeight = sig.optInt("source_height", 0),
+            isMonochrome = color.optBoolean("is_monochrome", false),
+            blackLift = blackLift,
+            sharpnessScore = sharp.optDouble("sharpness_score", 0.55).toFloat(),
+            grainRmsLuma = grain.optDouble("grain_rms_luma", 0.02).toFloat(),
+            halationDetected = hal.optBoolean("halation_detected", false)
+        )
+        val candsArr = d.optJSONArray("candidates") ?: JSONArray()
+        val cands = List(candsArr.length()) { i ->
+            val o = candsArr.getJSONObject(i)
+            ReferenceMatchCandidateDto(
+                rank = o.optInt("rank", i + 1),
+                filmId = o.getString("film_id"),
+                filmName = o.optString("film_name", o.getString("film_id")),
+                printProfile = o.optString("print_profile").takeIf { it.isNotBlank() && it != "null" },
+                printName = o.optString("print_name").takeIf { it.isNotBlank() && it != "null" },
+                scanFilm = o.optBoolean("scan_film", false),
+                scorePct = o.optDouble("score_pct", 0.0).toFloat(),
+                isBw = o.optBoolean("is_bw", false),
+                isPositive = o.optBoolean("is_positive", false),
+                rawCandidateJson = o.toString()
+            )
+        }
+        ReferenceMatchReportDto(
+            signature = sigDto,
+            candidates = cands,
+            elapsedMs = d.optLong("elapsed_ms", 0L)
+        )
+    }
+}

@@ -28,7 +28,8 @@ import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 fun LutTab(
     state: StudioUiState,
     vm: StudioViewModel,
-    onImportLutClick: () -> Unit
+    onImportLutClick: () -> Unit,
+    onExportS9LutClick: () -> Unit
 ) {
     val palette = LocalDarkroomPalette.current
     val ed = RecipeEditor(state.recipeJson)
@@ -62,14 +63,24 @@ fun LutTab(
             title = tr("lut.card_main_title"),
             subtitle = tr("lut.card_main_sub")
         ) {
-            Button(
-                onClick = onImportLutClick,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.accent,
-                    contentColor = Color(0xFF100F0D)
-                )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(tr("lut.import_mobile_btn"))
+                Button(
+                    onClick = onImportLutClick,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accent,
+                        contentColor = Color(0xFF100F0D)
+                    )
+                ) {
+                    Text(tr("lut.import_mobile_btn"))
+                }
+                PillChip(
+                    label = tr("lut.export_s9_mobile_btn"),
+                    selected = false,
+                    onClick = onExportS9LutClick
+                )
             }
 
             if (state.catalog.luts.isNotEmpty()) {

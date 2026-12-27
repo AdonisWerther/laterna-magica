@@ -11,6 +11,9 @@ import de.spektrafilm.studio.data.CatalogParser
 import de.spektrafilm.studio.data.MediaExporter
 import de.spektrafilm.studio.data.RawPresetDto
 import de.spektrafilm.studio.data.RecipeEditor
+import de.spektrafilm.studio.data.ReferenceMatchParser
+import de.spektrafilm.studio.data.ReferenceMatchReportDto
+import de.spektrafilm.studio.data.ReferenceTransferControlsDto
 import de.spektrafilm.studio.data.ScannerPresetDto
 import de.spektrafilm.studio.data.StarterLookDto
 import de.spektrafilm.studio.data.StudioCatalog
@@ -32,6 +35,7 @@ import java.io.File
 
 enum class AndroidStudioTab(val key: String) {
     Film("tab.film"),
+    Match("tab.match"),
     Optics("tab.optics"),
     Grain("tab.grain"),
     Darkroom("tab.darkroom"),
@@ -74,6 +78,15 @@ data class StudioUiState(
     val exportProgress: Float = 0f,
     val isUpdatingSpektra: Boolean = false,
     val remoteRelease: MediaExporter.GithubRelease? = null,
+    val referenceMatchBusy: Boolean = false,
+    val referenceCachedPath: String? = null,
+    val referenceThumbBitmap: Bitmap? = null,
+    val referenceMatchReport: ReferenceMatchReportDto? = null,
+    val selectedMatchIndex: Int? = null,
+    val referenceControls: ReferenceTransferControlsDto = ReferenceTransferControlsDto(),
+    val showS9LutDialog: Boolean = false,
+    val s9ExportSpace: String = "vlog",
+    val s9ExportSize: Int = 33,
     val statusMessage: String = "Initialisiere Laterna Magica…",
     val errorMessage: String? = null
 )
@@ -83,6 +96,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val state: StateFlow<StudioUiState> = _state.asStateFlow()
 
     private var previewJob: Job? = null
+    private var matchComposeJob: Job? = null
     private val previewMaxDim = 1280
     private val undoStack = ArrayDeque<String>()
     private val redoStack = ArrayDeque<String>()
@@ -465,11 +479,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectFilmStock(filmId: String) {
         if (filmId.isEmpty() || filmId == "none") {
-            editRecipe { ed -> ed.setBool(false, "film_active") }
+            editRecipe { ed ->
+                val hadMatchGrade = ed.getBool("reference_grade", "active", default = false)
+                ed.setBool(false, "film_active")
+                ed.setBool(false, "reference_grade", "active")
+                if (hadMatchGrade) {
+                    ed.setFloat(0f, "preconditioning", "softening_sigma")
+                }
+            }
             return
         }
         val info = _state.value.catalog.films.firstOrNull { it.id == filmId }
         editRecipe { ed ->
+            ed.setBool(false, "reference_grade", "active")
             ed.setBool(true, "film_active")
             ed.setString(filmId, "film_profile")
             ed.setString(null, "print_profile")
@@ -611,6 +633,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         recipeRevision = it.recipeRevision + 1,
                         canUndo = false,
                         canRedo = false,
+                        selectedMatchIndex = null,
                         depthMapName = null,
                         focusPickMode = false,
                         statusMessage = sFmt(
@@ -964,6 +987,261 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _state.update { it.copy(errorMessage = err.message) }
             }
         }
+    }
+
+    fun openS9LutDialog() {
+        _state.update { it.copy(showS9LutDialog = true) }
+    }
+
+    fun dismissS9LutDialog() {
+        _state.update { it.copy(showS9LutDialog = false) }
+    }
+
+    fun setS9ExportSpace(space: String) {
+        _state.update { it.copy(s9ExportSpace = space) }
+    }
+
+    fun setS9ExportSize(size: Int) {
+        _state.update { it.copy(s9ExportSize = size.coerceIn(17, 33)) }
+    }
+
+    fun suggestedS9LutFilename(): String {
+        val raw = runCatching {
+            RecipeEditor(_state.value.recipeJson).getString("name", default = "LaternaMagica")
+        }.getOrDefault("LaternaMagica")
+        val safe = raw.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').ifBlank { "LaternaMagica" }
+        return "${safe.take(28)}.cube"
+    }
+
+    fun exportLumixS9LutToUri(destUri: Uri) {
+        val st = _state.value
+        val size = st.s9ExportSize.coerceIn(17, 33)
+        val space = st.s9ExportSpace
+        val recipeJson = st.recipeJson
+        _state.update {
+            it.copy(
+                showS9LutDialog = false,
+                errorMessage = null,
+                statusMessage = sFmt("status.s9_baking", "size" to size.toString())
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val ctx = getApplication<Application>()
+                val tmpDir = File(ctx.cacheDir, "lut_out").apply { mkdirs() }
+                val tmpCube = File(tmpDir, "export_${System.currentTimeMillis()}.cube")
+                try {
+                    val resp = JSONObject(
+                        NativeBridge.nativeExportLumixS9Lut(
+                            recipeJson,
+                            space,
+                            size,
+                            tmpCube.absolutePath
+                        )
+                    )
+                    if (!resp.optBoolean("ok", false)) {
+                        error(resp.optString("error", s("error.export_failed")))
+                    }
+                    MediaExporter.copyFileToUri(ctx, tmpCube, destUri, _state.value.resolvedLanguage)
+                } finally {
+                    tmpCube.delete()
+                }
+            }.onSuccess {
+                _state.update {
+                    it.copy(statusMessage = sFmt("status.s9_mobile_ok", "size" to size.toString()))
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(errorMessage = sFmt("status.err_export", "error" to (err.message ?: "")))
+                }
+            }
+        }
+    }
+
+    fun analyzeReferenceUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val displayName = MediaExporter.queryDisplayName(ctx, uri, "reference.jpg")
+            _state.update {
+                it.copy(
+                    referenceMatchBusy = true,
+                    errorMessage = null,
+                    statusMessage = sFmt("status.match_analyzing", "name" to displayName)
+                )
+            }
+            runCatching {
+                val prevPath = _state.value.referenceCachedPath
+                val cached = MediaExporter.copyUriToCache(ctx, uri, "reference_match", displayName)
+                if (prevPath != null && prevPath != cached.absolutePath) {
+                    runCatching { File(prevPath).delete() }
+                }
+                val thumb = MediaExporter.decodeSampledThumbnail(cached, maxDim = 320)
+                val useTarget = _state.value.imageWidth > 0
+                val rawResp = NativeBridge.nativeAnalyzeReference(cached.absolutePath, useTarget)
+                val report = ReferenceMatchParser.parseReport(rawResp).getOrThrow()
+                Triple(cached.absolutePath, thumb, report)
+            }.onSuccess { (cachedPath, thumb, report) ->
+                _state.update {
+                    it.copy(
+                        referenceMatchBusy = false,
+                        referenceCachedPath = cachedPath,
+                        referenceThumbBitmap = thumb,
+                        referenceMatchReport = report,
+                        selectedMatchIndex = null
+                    )
+                }
+                if (report.candidates.isNotEmpty()) {
+                    applyMatchCandidate(0)
+                    val top = report.candidates[0]
+                    _state.update {
+                        it.copy(
+                            statusMessage = sFmt(
+                                "status.match_done",
+                                "film" to top.filmName,
+                                "score" to top.scorePct.toInt().toString(),
+                                "ms" to report.elapsedMs.toString()
+                            )
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        referenceMatchBusy = false,
+                        errorMessage = sFmt("status.match_err", "error" to (err.message ?: ""))
+                    )
+                }
+            }
+        }
+    }
+
+    fun rerunReferenceMatch() {
+        val cachedPath = _state.value.referenceCachedPath ?: return
+        val file = File(cachedPath)
+        if (!file.isFile) {
+            _state.update { it.copy(referenceCachedPath = null) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update {
+                it.copy(
+                    referenceMatchBusy = true,
+                    errorMessage = null,
+                    statusMessage = sFmt("status.match_analyzing", "name" to file.name)
+                )
+            }
+            runCatching {
+                val useTarget = _state.value.imageWidth > 0
+                val rawResp = NativeBridge.nativeAnalyzeReference(file.absolutePath, useTarget)
+                ReferenceMatchParser.parseReport(rawResp).getOrThrow()
+            }.onSuccess { report ->
+                _state.update {
+                    it.copy(
+                        referenceMatchBusy = false,
+                        referenceMatchReport = report
+                    )
+                }
+                if (report.candidates.isNotEmpty()) {
+                    val idx = (_state.value.selectedMatchIndex ?: 0).coerceIn(0, report.candidates.lastIndex)
+                    applyMatchCandidate(idx)
+                    val c = report.candidates[idx]
+                    _state.update {
+                        it.copy(
+                            statusMessage = sFmt(
+                                "status.match_done",
+                                "film" to c.filmName,
+                                "score" to c.scorePct.toInt().toString(),
+                                "ms" to report.elapsedMs.toString()
+                            )
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _state.update {
+                    it.copy(
+                        referenceMatchBusy = false,
+                        errorMessage = sFmt("status.match_err", "error" to (err.message ?: ""))
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyMatchCandidate(index: Int) {
+        val st = _state.value
+        val cand = st.referenceMatchReport?.candidates?.getOrNull(index) ?: return
+        val controlsJson = st.referenceControls.toJson()
+        val currentJson = st.recipeJson
+        matchComposeJob?.cancel()
+        matchComposeJob = viewModelScope.launch(Dispatchers.Default) {
+            runCatching {
+                val resp = JSONObject(
+                    NativeBridge.nativeComposeMatchedRecipe(
+                        cand.rawCandidateJson,
+                        controlsJson,
+                        currentJson
+                    )
+                )
+                if (!resp.optBoolean("ok", false)) {
+                    error(resp.optString("error", "Compose failed"))
+                }
+                resp.getJSONObject("data").getString("recipe_json")
+            }.onSuccess { nextJson ->
+                if (!isActive) return@onSuccess
+                pushUndoSnapshot(currentJson)
+                _state.update {
+                    it.copy(
+                        recipeJson = nextJson,
+                        recipeRevision = it.recipeRevision + 1,
+                        selectedMatchIndex = index,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty()
+                    )
+                }
+                schedulePreviewRender(immediate = true)
+            }.onFailure { err ->
+                if (isActive) {
+                    _state.update { it.copy(errorMessage = err.message) }
+                }
+            }
+        }
+    }
+
+    fun updateReferenceControls(nextControls: ReferenceTransferControlsDto) {
+        val st = _state.value
+        _state.update { it.copy(referenceControls = nextControls) }
+        val idx = st.selectedMatchIndex
+        if (idx != null && st.referenceMatchReport?.candidates?.getOrNull(idx) != null) {
+            applyMatchCandidate(idx)
+        } else {
+            editRecipe { ed ->
+                val f = nextControls.colorFidelity.coerceIn(0f, 1f)
+                ed.setFloat(f, "reference_grade", "strength")
+                ed.setBool(f > 0.0001f, "reference_grade", "active")
+            }
+        }
+    }
+
+    fun clearReferenceGrade() {
+        editRecipe { ed -> ed.setBool(false, "reference_grade", "active") }
+        _state.update { it.copy(statusMessage = s("status.match_grade_off")) }
+    }
+
+    fun clearReferenceMatch() {
+        val oldPath = _state.value.referenceCachedPath
+        if (oldPath != null) {
+            runCatching { File(oldPath).delete() }
+        }
+        _state.update {
+            it.copy(
+                referenceCachedPath = null,
+                referenceThumbBitmap = null,
+                referenceMatchReport = null,
+                selectedMatchIndex = null,
+                referenceMatchBusy = false
+            )
+        }
+        editRecipe { ed -> ed.setBool(false, "reference_grade", "active") }
     }
 
     private fun refreshCatalogSync() {

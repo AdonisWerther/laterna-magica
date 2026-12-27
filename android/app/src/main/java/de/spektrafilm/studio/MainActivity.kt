@@ -49,6 +49,7 @@ import de.spektrafilm.studio.ui.StudioViewModel
 import de.spektrafilm.studio.ui.components.ASCII_LOGO_COMPACT
 import de.spektrafilm.studio.ui.components.EngravedDivider
 import de.spektrafilm.studio.ui.components.PillChip
+import de.spektrafilm.studio.ui.components.S9LutExportDialog
 import de.spektrafilm.studio.ui.components.TactileAccentButton
 import de.spektrafilm.studio.ui.components.ZoomableCompareCanvas
 import de.spektrafilm.studio.ui.i18n.tr
@@ -58,6 +59,7 @@ import de.spektrafilm.studio.ui.tabs.FilmTab
 import de.spektrafilm.studio.ui.tabs.FrameTab
 import de.spektrafilm.studio.ui.tabs.GrainTab
 import de.spektrafilm.studio.ui.tabs.LutTab
+import de.spektrafilm.studio.ui.tabs.MatchTab
 import de.spektrafilm.studio.ui.tabs.OpticsTab
 import de.spektrafilm.studio.ui.tabs.ScannerTab
 import de.spektrafilm.studio.ui.tabs.SetupTab
@@ -122,6 +124,14 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
     val depthMapPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.loadDepthMapUri(uri) }
+
+    val referencePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) vm.analyzeReferenceUri(uri) }
+
+    val s9LutCreateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri -> if (uri != null) vm.exportLumixS9LutToUri(uri) }
 
     val ed = if (state.recipeJson.length > 2) RecipeEditor(state.recipeJson) else null
     val filmActive = ed?.getBool("film_active", default = true) ?: false
@@ -310,6 +320,12 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 ) {
                     when (state.activeTab) {
                         AndroidStudioTab.Film -> FilmTab(state, vm)
+                        AndroidStudioTab.Match -> MatchTab(
+                            state = state,
+                            vm = vm,
+                            onPickReferenceClick = { referencePicker.launch(arrayOf("image/*")) },
+                            onExportS9LutClick = { vm.openS9LutDialog() }
+                        )
                         AndroidStudioTab.Optics -> OpticsTab(
                             state = state,
                             vm = vm,
@@ -323,7 +339,8 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                         AndroidStudioTab.Lut -> LutTab(
                             state = state,
                             vm = vm,
-                            onImportLutClick = { lutPicker.launch(arrayOf("*/*")) }
+                            onImportLutClick = { lutPicker.launch(arrayOf("*/*")) },
+                            onExportS9LutClick = { vm.openS9LutDialog() }
                         )
                         AndroidStudioTab.Setup -> SetupTab(
                             state = state,
@@ -479,5 +496,18 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     .background(palette.panel)
             )
         }
+    }
+
+    if (state.showS9LutDialog) {
+        S9LutExportDialog(
+            selectedSpace = state.s9ExportSpace,
+            selectedSize = state.s9ExportSize,
+            onSelectSpace = { vm.setS9ExportSpace(it) },
+            onSelectSize = { vm.setS9ExportSize(it) },
+            onDismiss = { vm.dismissS9LutDialog() },
+            onConfirmSave = {
+                s9LutCreateLauncher.launch(vm.suggestedS9LutFilename())
+            }
+        )
     }
 }

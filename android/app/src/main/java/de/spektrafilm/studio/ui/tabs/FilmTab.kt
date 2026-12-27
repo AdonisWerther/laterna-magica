@@ -1,13 +1,18 @@
 package de.spektrafilm.studio.ui.tabs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,6 +30,7 @@ import de.spektrafilm.studio.ui.components.StudioSlider
 import de.spektrafilm.studio.ui.components.StudioToggleRow
 import de.spektrafilm.studio.ui.i18n.tr
 import de.spektrafilm.studio.ui.i18n.trCatalog
+import de.spektrafilm.studio.ui.i18n.trFmt
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 import kotlin.math.abs
 
@@ -36,8 +42,37 @@ fun FilmTab(state: StudioUiState, vm: StudioViewModel) {
     val filmActive = ed.getBool("film_active", default = true)
     val selectedFilmId = ed.getString("film_profile", default = "kodak_portra_400")
     val activeFilm = if (filmActive) state.catalog.films.firstOrNull { it.id == selectedFilmId } else null
+    val refGradeActive = ed.getBool("reference_grade", "active", default = false)
+    val refGradeName = ed.getString("reference_grade", "reference_name", default = "Match").ifBlank { "Match" }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (refGradeActive) {
+            Surface(
+                color = palette.accent.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = trFmt("film.ref_grade_active_banner", "name" to refGradeName),
+                        color = palette.textPrimary,
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PillChip(
+                        label = tr("film.ref_grade_disable_btn"),
+                        selected = false,
+                        onClick = { vm.clearReferenceGrade() }
+                    )
+                }
+            }
+        }
+
         // 1. Film stock catalog with category chips & badges
         StudioCard(
             title = tr("film.card_stock_title"),

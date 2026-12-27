@@ -4118,6 +4118,7 @@ dependencies = [
  "kamadak-exif",
  "rawler",
  "rayon",
+ "rustfft",
  "serde",
  "serde_json",
  "spektrafilm-core",

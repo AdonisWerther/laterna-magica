@@ -2,6 +2,8 @@ package de.spektrafilm.studio.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -38,6 +40,35 @@ object MediaExporter {
             target.outputStream().use { output -> input.copyTo(output) }
         } ?: error(StudioI18n.tr(StudioI18n.detectOsLanguage(), "status.err_file_read"))
         return target
+    }
+
+    /** Copy a generated temp file (e.g. Lumix S9 .cube LUT) into a SAF CreateDocument URI. */
+    fun copyFileToUri(
+        context: Context,
+        sourceFile: File,
+        destUri: Uri,
+        lang: String = StudioI18n.detectOsLanguage()
+    ) {
+        context.contentResolver.openOutputStream(destUri)?.use { out ->
+            sourceFile.inputStream().use { inp -> inp.copyTo(out) }
+        } ?: error(StudioI18n.tr(lang, "status.err_output_stream"))
+    }
+
+    /** Decode a memory-safe thumbnail (<= maxDim px) for Android UI preview cards. */
+    fun decodeSampledThumbnail(file: File, maxDim: Int = 320): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) return@runCatching null
+            var sample = 1
+            while ((w / sample) > maxDim * 2 || (h / sample) > maxDim * 2) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        }.getOrNull()
     }
 
     /**

@@ -10,18 +10,19 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
-use jni::sys::{jbyteArray, jfloat, jint, jlong, jstring};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 use once_cell::sync::Lazy;
 use serde::Serialize;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DepthMapBuf, ExportBackend, LoadedImage, StudioEngine, StudioRecipe, UserStore,
-    WorkingColorSpace, bokeh_presets, ca_presets, encode_linear_rec2020_to_space,
-    film_format_presets, frame_presets, halation_presets, import_profile_json,
-    import_spektrafilm_archive, light_leak_presets, load_image, read_overlay_manifest,
-    render_image_tiled_with_depth, reset_overlay, rollback_overlay, save_image, scanner_presets,
-    scratch_presets, starter_looks,
+    DepthMapBuf, ExportBackend, LoadedImage, ReferenceMatchCandidate, ReferenceMatchOptions,
+    ReferenceTransferControls, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
+    analyze_reference_image, bokeh_presets, ca_presets, compose_matched_recipe,
+    encode_linear_rec2020_to_space, film_format_presets, frame_presets, halation_presets,
+    import_profile_json, import_spektrafilm_archive, light_leak_presets, load_image,
+    match_reference_look, read_overlay_manifest, render_image_tiled_with_depth, reset_overlay,
+    rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
 };
 
 struct BridgeSession {
@@ -149,6 +150,58 @@ pub fn clear_depth_map_in_session() -> Result<serde_json::Value> {
     let sess = guard.as_mut().ok_or_else(|| anyhow!("Spektrafilm engine not initialized"))?;
     sess.depth_map = None;
     Ok(serde_json::json!({ "cleared": true }))
+}
+
+pub fn analyze_reference_in_session(
+    reference_path: &Path,
+    use_loaded_target: bool,
+) -> Result<serde_json::Value> {
+    let (engine, store, target_preview) = {
+        let guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+        let sess = guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("Spektrafilm engine not initialized"))?;
+        let tgt = if use_loaded_target {
+            sess.preview_source.clone()
+        } else {
+            None
+        };
+        (sess.engine.clone(), sess.store.clone(), tgt)
+    };
+
+    let ref_loaded = load_image(reference_path, WorkingColorSpace::Srgb)
+        .with_context(|| format!("failed to load reference '{}'", reference_path.display()))?;
+    let ref_name = reference_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("reference")
+        .to_string();
+    let sig = analyze_reference_image(&ref_loaded.linear_rec2020, &ref_name);
+    drop(ref_loaded);
+
+    let report = match_reference_look(
+        &engine,
+        &store,
+        &sig,
+        target_preview.as_ref(),
+        &ReferenceMatchOptions::default(),
+    )?;
+    Ok(serde_json::to_value(report)?)
+}
+
+pub fn compose_matched_recipe_json(
+    candidate_json: &str,
+    controls_json: &str,
+    current_recipe_json: &str,
+) -> Result<String> {
+    let candidate: ReferenceMatchCandidate = serde_json::from_str(candidate_json)
+        .context("failed to parse ReferenceMatchCandidate JSON")?;
+    let controls: ReferenceTransferControls = serde_json::from_str(controls_json)
+        .context("failed to parse ReferenceTransferControls JSON")?;
+    let current = StudioRecipe::from_json_str(current_recipe_json)
+        .unwrap_or_else(|_| StudioRecipe::neutral_original());
+    let composed = compose_matched_recipe(&candidate, &controls, &current);
+    composed.to_json_pretty()
 }
 
 pub fn sample_depth_map_in_session(u: f32, v: f32) -> f32 {
@@ -716,6 +769,45 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeSampleDepth
     sample_depth_map_in_session(u, v)
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeAnalyzeReference(
+    mut env: JNIEnv,
+    _cls: JClass,
+    reference_path: JString,
+    use_loaded_target: jboolean,
+) -> jstring {
+    let res = (|| -> Result<String> {
+        let path = PathBuf::from(jstr(&mut env, reference_path)?);
+        let payload = analyze_reference_in_session(&path, use_loaded_target != 0)?;
+        Ok(ok_json(&payload))
+    })();
+    match res {
+        Ok(s) => to_jstring(&mut env, &s),
+        Err(e) => to_jstring(&mut env, &err_json(e)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeComposeMatchedRecipe(
+    mut env: JNIEnv,
+    _cls: JClass,
+    candidate_json: JString,
+    controls_json: JString,
+    current_recipe_json: JString,
+) -> jstring {
+    let res = (|| -> Result<String> {
+        let c_str = jstr(&mut env, candidate_json)?;
+        let ctrl_str = jstr(&mut env, controls_json)?;
+        let cur_str = jstr(&mut env, current_recipe_json)?;
+        let recipe_json = compose_matched_recipe_json(&c_str, &ctrl_str, &cur_str)?;
+        Ok(ok_json(&serde_json::json!({ "recipe_json": recipe_json })))
+    })();
+    match res {
+        Ok(s) => to_jstring(&mut env, &s),
+        Err(e) => to_jstring(&mut env, &err_json(e)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -859,5 +951,58 @@ mod tests {
                 .expect("positive jlong seed must deserialize cleanly into u64 StudioRecipe");
             assert_eq!(rec.analog_defects.scratches.seed, s as u64);
         }
+    }
+
+    #[test]
+    fn test_ffi_analyze_reference_and_compose_recipe() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let data_dir = repo_root.join("data");
+        let tmp = std::env::temp_dir().join(format!("sf_ffi_match_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let ref_png = tmp.join("ref.png");
+        let mut rgb = image::RgbImage::new(64, 48);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            *px = image::Rgb([(x * 3 + 40) as u8, (y * 4 + 30) as u8, 95]);
+        }
+        rgb.save(&ref_png).unwrap();
+
+        init_session(&data_dir, &tmp.join("user")).expect("init ffi");
+        let report = analyze_reference_in_session(&ref_png, false).expect("analyze reference");
+        let cands = report["candidates"].as_array().expect("candidates array");
+        assert_eq!(cands.len(), 3);
+        assert!(cands[0]["film_id"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(cands[0]["score_pct"].as_f64().is_some_and(|s| s > 0.0));
+
+        let cand_json = serde_json::to_string(&cands[0]).unwrap();
+        let controls_json = serde_json::to_string(&ReferenceTransferControls::default()).unwrap();
+        let current_json = StudioRecipe::neutral_original().to_json_pretty().unwrap();
+        let composed_json =
+            compose_matched_recipe_json(&cand_json, &controls_json, &current_json)
+                .expect("compose matched recipe");
+        let composed = StudioRecipe::from_json_str(&composed_json).expect("valid StudioRecipe");
+        assert!(composed.film_active);
+        assert!(composed.reference_grade.active);
+
+        // Verify Lumix S9 LUT baking works on the FFI-composed matched recipe
+        let lut_path = tmp.join("ffi_match_17.cube");
+        let (engine, store) = {
+            let guard = SESSION.lock().unwrap();
+            let sess = guard.as_ref().unwrap();
+            (sess.engine.clone(), sess.store.clone())
+        };
+        engine
+            .bake_lumix_lut(&composed, &store, LutColorSpace::Srgb, 17, &lut_path)
+            .expect("bake lut");
+        assert!(lut_path.is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
