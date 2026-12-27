@@ -41,7 +41,11 @@ pub use recipe::{
     ReferenceGradeParams, ScannerFxParams, ScratchDustParams, StudioRecipe, VintageBokehParams,
     WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,
 };
-pub use reference_match::{apply_reference_grade, eval_reference_grade_pixel};
+pub use reference_match::{
+    ColorSignature, GrainSignature, HalationSignature, ReferenceSignature, SharpnessSignature,
+    analyze_color_signature, analyze_reference_image, apply_reference_grade,
+    eval_reference_grade_pixel, measure_sharpness_score,
+};
 pub use store::{LutEntry, PresetSummary, UserStore};
 pub use tiled::{render_image_tiled, render_image_tiled_with_depth, required_spatial_overlap};
 pub use vintage_bokeh::{DepthEstimator, DepthMapBuf};

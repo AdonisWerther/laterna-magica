@@ -21,6 +21,7 @@ spektrafilm-lut.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rayon.workspace = true
+rustfft.workspace = true
 image.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
