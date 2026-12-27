@@ -540,6 +540,143 @@ impl Default for LutStageParams {
     }
 }
 
+/// Pointwise OKLab residual color grade fitted from an analog reference photo (Stage 5b).
+/// Strictly self-contained (zero external file refs), tile-seamless (0 px overlap), and
+/// automatically included when baking Lumix S9 `.cube` LUTs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReferenceGradeParams {
+    pub active: bool,
+    /// Master blend strength in `0.0..=1.0` (`0.0` = pure Spektrafilm physics, default `0.45`).
+    pub strength: f32,
+    /// Display name of the analyzed reference photo (metadata only).
+    pub reference_name: String,
+    /// Monotonic 9-knot OKLab L tone-curve outputs for input knots `0.0, 0.125, ..., 1.0`.
+    pub luma_knots: [f32; 9],
+    /// OKLab `(a, b)` residual split-toning shifts per tonal zone (`[-0.045, 0.045]`).
+    pub shadow_tint: [f32; 2],
+    pub midtone_tint: [f32; 2],
+    pub highlight_tint: [f32; 2],
+    /// Regularized 2x2 Linear Monge-Kantorovich chroma transform in OKLab `(a, b)`.
+    pub chroma_matrix: [[f32; 2]; 2],
+    /// Per-zone chroma gain multipliers (`0.0..=1.55`).
+    pub sat_shadow: f32,
+    pub sat_mid: f32,
+    pub sat_highlight: f32,
+    /// Residual 6-sector OKLab hue shifts (radians, `[-0.24, 0.24]`) at 0, 60, 120, 180, 240, 300 deg.
+    pub hue_shift_rad: [f32; 6],
+    /// Residual 6-sector chroma gains (`[0.75, 1.32]`).
+    pub hue_sat_gain: [f32; 6],
+}
+
+impl Default for ReferenceGradeParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            strength: 0.45,
+            reference_name: String::new(),
+            luma_knots: [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0],
+            shadow_tint: [0.0, 0.0],
+            midtone_tint: [0.0, 0.0],
+            highlight_tint: [0.0, 0.0],
+            chroma_matrix: [[1.0, 0.0], [0.0, 1.0]],
+            sat_shadow: 1.0,
+            sat_mid: 1.0,
+            sat_highlight: 1.0,
+            hue_shift_rad: [0.0; 6],
+            hue_sat_gain: [1.0; 6],
+        }
+    }
+}
+
+impl ReferenceGradeParams {
+    pub fn is_effective(&self) -> bool {
+        self.active && self.strength.is_finite() && self.strength > 1e-4
+    }
+
+    pub fn sanitized(&self) -> Self {
+        #[inline]
+        fn fin(v: f32, default: f32, lo: f32, hi: f32) -> f32 {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                default
+            }
+        }
+
+        let mut knots = [0.0_f32; 9];
+        for i in 0..9 {
+            knots[i] = fin(self.luma_knots[i], i as f32 / 8.0, 0.0, 1.0);
+        }
+        knots[0] = knots[0].clamp(0.0, 0.35);
+        for i in 1..9 {
+            knots[i] = knots[i].max(knots[i - 1] + 0.015);
+        }
+        if knots[8] > 1.0 {
+            let base = knots[0];
+            let span = (knots[8] - base).max(1e-4);
+            let target_span = (1.0 - base).max(0.12);
+            for k in &mut knots {
+                *k = (base + (*k - base) * (target_span / span)).clamp(0.0, 1.0);
+            }
+            knots[8] = 1.0;
+        }
+
+        let mut m = [
+            [
+                fin(self.chroma_matrix[0][0], 1.0, -1.5, 1.5),
+                fin(self.chroma_matrix[0][1], 0.0, -0.6, 0.6),
+            ],
+            [
+                fin(self.chroma_matrix[1][0], 0.0, -0.6, 0.6),
+                fin(self.chroma_matrix[1][1], 1.0, -1.5, 1.5),
+            ],
+        ];
+        // Bound matrix Frobenius norm so hostile matrices cannot explode chroma
+        let frob = (m[0][0] * m[0][0] + m[0][1] * m[0][1] + m[1][0] * m[1][0] + m[1][1] * m[1][1])
+            .sqrt();
+        if frob > 2.2 {
+            let s = 2.2 / frob;
+            m[0][0] *= s;
+            m[0][1] *= s;
+            m[1][0] *= s;
+            m[1][1] *= s;
+        }
+
+        let mut hue_shift_rad = [0.0_f32; 6];
+        let mut hue_sat_gain = [1.0_f32; 6];
+        for i in 0..6 {
+            hue_shift_rad[i] = fin(self.hue_shift_rad[i], 0.0, -0.24, 0.24);
+            hue_sat_gain[i] = fin(self.hue_sat_gain[i], 1.0, 0.75, 1.32);
+        }
+
+        Self {
+            active: self.active,
+            strength: fin(self.strength, 0.0, 0.0, 1.0),
+            reference_name: self.reference_name.clone(),
+            luma_knots: knots,
+            shadow_tint: [
+                fin(self.shadow_tint[0], 0.0, -0.045, 0.045),
+                fin(self.shadow_tint[1], 0.0, -0.045, 0.045),
+            ],
+            midtone_tint: [
+                fin(self.midtone_tint[0], 0.0, -0.045, 0.045),
+                fin(self.midtone_tint[1], 0.0, -0.045, 0.045),
+            ],
+            highlight_tint: [
+                fin(self.highlight_tint[0], 0.0, -0.045, 0.045),
+                fin(self.highlight_tint[1], 0.0, -0.045, 0.045),
+            ],
+            chroma_matrix: m,
+            sat_shadow: fin(self.sat_shadow, 1.0, 0.0, 1.55),
+            sat_mid: fin(self.sat_mid, 1.0, 0.0, 1.55),
+            sat_highlight: fin(self.sat_highlight, 1.0, 0.0, 1.55),
+            hue_shift_rad,
+            hue_sat_gain,
+        }
+    }
+}
+
 /// Output format, color space, quality, and backend configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -611,6 +748,7 @@ pub struct StudioRecipe {
     pub grain_style: GrainStyleParams,
     pub scanner_fx: ScannerFxParams,
     pub lut: LutStageParams,
+    pub reference_grade: ReferenceGradeParams,
     pub export: ExportParams,
 }
 
@@ -635,6 +773,7 @@ impl Default for StudioRecipe {
             grain_style: GrainStyleParams::default(),
             scanner_fx: ScannerFxParams::default(),
             lut: LutStageParams::default(),
+            reference_grade: ReferenceGradeParams::default(),
             export: ExportParams::default(),
         }
     }
@@ -655,6 +794,7 @@ impl StudioRecipe {
         r.paper_frame.active = false;
         r.preconditioning = PreConditioningParams::default();
         r.scanner_fx = ScannerFxParams::default();
+        r.reference_grade = ReferenceGradeParams::default();
         r
     }
 
@@ -675,6 +815,7 @@ impl StudioRecipe {
             && !self.paper_frame.active
             && self.scanner_fx.light_noise_amount <= 0.0005
             && self.scanner_fx.shadow_noise_amount <= 0.0005
+            && !self.reference_grade.is_effective()
     }
 
     /// Roll fresh random seeds for any defect stage whose `auto_randomize_seed` is enabled.

@@ -32,6 +32,7 @@ use crate::recipe::{
     ExportBackend, LutPlacement, PreConditioningParams, StudioRecipe, WorkingColorSpace,
     WorkflowMode,
 };
+use crate::reference_match;
 use crate::scanner_fx;
 use crate::store::UserStore;
 use crate::vintage_bokeh::{self, DepthMapBuf};
@@ -546,6 +547,10 @@ impl StudioEngine {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(None);
         }
+
+        // 5b. Pointwise OKLab residual reference color grade (before scanner noise, scratches & paper border)
+        result_img =
+            reference_match::apply_reference_grade(&result_img, &effective_recipe.reference_grade);
 
         // 6. Post-scan photonic scanner light noise & shadow read noise (across all 3 modes)
         result_img = scanner_fx::apply_scanner_light_noise(

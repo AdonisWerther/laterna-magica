@@ -12,6 +12,7 @@ pub mod lut_bake;
 pub mod mode3;
 pub mod paper_frame;
 pub mod recipe;
+pub mod reference_match;
 pub mod scanner_fx;
 pub mod store;
 pub mod tiled;
@@ -37,9 +38,10 @@ pub use recipe::{
     ExportBackend, ExportFormat, ExportParams, FrameAspectRatio, FrameColorMode, FrameFitMode,
     GrainStyleParams, LightLeakEdge, LightLeakParams, LutPlacement, LutStageParams,
     PaperFrameParams, PaperSurfaceFinish, PreConditioningParams, RECIPE_SCHEMA_VERSION,
-    ScannerFxParams, ScratchDustParams, StudioRecipe, VintageBokehParams, WorkingColorSpace,
-    WorkflowMode, derive_batch_seed, fresh_random_seed,
+    ReferenceGradeParams, ScannerFxParams, ScratchDustParams, StudioRecipe, VintageBokehParams,
+    WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,
 };
+pub use reference_match::{apply_reference_grade, eval_reference_grade_pixel};
 pub use store::{LutEntry, PresetSummary, UserStore};
 pub use tiled::{render_image_tiled, render_image_tiled_with_depth, required_spatial_overlap};
 pub use vintage_bokeh::{DepthEstimator, DepthMapBuf};

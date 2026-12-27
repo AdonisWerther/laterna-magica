@@ -62,6 +62,7 @@ pub fn bake_lumix_lut(
     }
 
     // 2. Strip spatial & stochastic effects so the LUT captures pure color science cleanly
+    //    (Note: `reference_grade` stays active intentionally because it is pure pointwise color science.)
     let mut color_only = recipe.clone();
     color_only.runtime.camera.auto_exposure = false;
     color_only.runtime.camera.lens_blur_um = 0.0;
