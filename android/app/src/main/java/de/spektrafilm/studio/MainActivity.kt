@@ -55,6 +55,7 @@ import de.spektrafilm.studio.ui.components.ZoomableCompareCanvas
 import de.spektrafilm.studio.ui.i18n.tr
 import de.spektrafilm.studio.ui.tabs.DarkroomTab
 import de.spektrafilm.studio.ui.tabs.DefectsTab
+import de.spektrafilm.studio.ui.tabs.DoubleExposureTab
 import de.spektrafilm.studio.ui.tabs.FilmTab
 import de.spektrafilm.studio.ui.tabs.FrameTab
 import de.spektrafilm.studio.ui.tabs.GrainTab
@@ -128,6 +129,10 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
     val referencePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) vm.analyzeReferenceUri(uri) }
+
+    val secondExposurePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) vm.loadSecondExposureUri(uri) }
 
     val s9LutCreateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -325,6 +330,11 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                             vm = vm,
                             onPickReferenceClick = { referencePicker.launch(arrayOf("image/*")) },
                             onExportS9LutClick = { vm.openS9LutDialog() }
+                        )
+                        AndroidStudioTab.Double -> DoubleExposureTab(
+                            state = state,
+                            vm = vm,
+                            onPickSecondExposureClick = { secondExposurePicker.launch(arrayOf("image/*")) }
                         )
                         AndroidStudioTab.Optics -> OpticsTab(
                             state = state,

@@ -103,6 +103,13 @@ data class LutEntryDto(
     val detectedSpace: String
 )
 
+data class DoubleExposurePresetDto(
+    val id: String,
+    val label: String,
+    val description: String,
+    val rawJson: JSONObject
+)
+
 data class StudioCatalog(
     val hasGpu: Boolean = false,
     val films: List<ProfileSummaryDto> = emptyList(),
@@ -115,6 +122,7 @@ data class StudioCatalog(
     val lightLeakPresets: List<RawPresetDto> = emptyList(),
     val scratchPresets: List<RawPresetDto> = emptyList(),
     val framePresets: List<RawPresetDto> = emptyList(),
+    val doubleExposurePresets: List<DoubleExposurePresetDto> = emptyList(),
     val starterLooks: List<StarterLookDto> = emptyList(),
     val presets: List<PresetSummaryDto> = emptyList(),
     val luts: List<LutEntryDto> = emptyList(),
@@ -138,6 +146,7 @@ object CatalogParser {
         val leaks = parseRawPresets(d.optJSONArray("light_leak_presets"))
         val scratches = parseRawPresets(d.optJSONArray("scratch_presets"))
         val frames = parseRawPresets(d.optJSONArray("frame_presets"))
+        val doublePresets = parseDoubleExposurePresets(d.optJSONArray("double_exposure_presets"))
         val starters = parseStarterLooks(d.optJSONArray("starter_looks"))
         val presets = parsePresets(d.optJSONArray("presets"))
         val luts = parseLuts(d.optJSONArray("luts"))
@@ -156,6 +165,7 @@ object CatalogParser {
             lightLeakPresets = leaks,
             scratchPresets = scratches,
             framePresets = frames,
+            doubleExposurePresets = doublePresets,
             starterLooks = starters,
             presets = presets,
             luts = luts,
@@ -227,6 +237,19 @@ object CatalogParser {
                 label = o.getString("label"),
                 description = o.optString("description", ""),
                 paramsJson = o.optJSONObject("params") ?: JSONObject()
+            )
+        }
+    }
+
+    private fun parseDoubleExposurePresets(arr: JSONArray?): List<DoubleExposurePresetDto> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            DoubleExposurePresetDto(
+                id = o.getString("id"),
+                label = o.optString("label", o.getString("id")),
+                description = o.optString("description", ""),
+                rawJson = o
             )
         }
     }
@@ -327,6 +350,10 @@ class RecipeEditor(jsonString: String) {
 
     fun setLong(value: Long, vararg path: String) {
         obj(*path.dropLast(1).toTypedArray()).put(path.last(), value)
+    }
+
+    fun setNull(vararg path: String) {
+        obj(*path.dropLast(1).toTypedArray()).put(path.last(), JSONObject.NULL)
     }
 
     fun setObject(value: JSONObject, vararg path: String) {

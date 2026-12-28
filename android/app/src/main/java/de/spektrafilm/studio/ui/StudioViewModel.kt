@@ -37,6 +37,7 @@ import java.io.File
 enum class AndroidStudioTab(val key: String) {
     Film("tab.film"),
     Match("tab.match"),
+    Double("tab.double"),
     Optics("tab.optics"),
     Grain("tab.grain"),
     Darkroom("tab.darkroom"),
@@ -86,6 +87,11 @@ data class StudioUiState(
     val selectedMatchIndex: Int? = null,
     val matchAppliedSoftening: Boolean = false,
     val referenceControls: ReferenceTransferControlsDto = ReferenceTransferControlsDto(),
+    val secondExposureName: String? = null,
+    val secondExposureWidth: Int = 0,
+    val secondExposureHeight: Int = 0,
+    val secondExposureCachedPath: String? = null,
+    val secondExposureThumbBitmap: Bitmap? = null,
     val showS9LutDialog: Boolean = false,
     val s9ExportSpace: String = "vlog",
     val s9ExportSize: Int = 33,
@@ -1287,6 +1293,76 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         editRecipe { ed -> ed.setBool(false, "reference_grade", "active") }
+    }
+
+    fun loadSecondExposureUri(uri: Uri) {
+        val ctx = getApplication<Application>()
+        val prevPath = _state.value.secondExposureCachedPath
+        viewModelScope.launch(Dispatchers.IO) {
+            val displayName = MediaExporter.queryDisplayName(ctx, uri, "exposure2.jpg")
+            var stagedFile: File? = null
+            runCatching {
+                val safeName = "de_${System.currentTimeMillis()}_${displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")}"
+                val dir = File(ctx.cacheDir, "double_exposure").apply { mkdirs() }
+                val cached = File(dir, safeName)
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    cached.outputStream().use { output -> input.copyTo(output) }
+                } ?: error(s("status.err_file_read"))
+                stagedFile = cached
+                val thumb = MediaExporter.decodeSampledThumbnail(cached, maxDim = 320)
+                val fallbackCs = RecipeEditor(_state.value.recipeJson)
+                    .getString("export", "output_color_space", default = "adobe_rgb")
+                val rawResp = JSONObject(
+                    NativeBridge.nativeLoadSecondExposure(cached.absolutePath, previewMaxDim, fallbackCs)
+                )
+                if (!rawResp.optBoolean("ok", false)) {
+                    error(rawResp.optString("error", s("status.err_file_read")))
+                }
+                val d = rawResp.getJSONObject("data")
+                Triple(cached.absolutePath, thumb, d.optInt("width") to d.optInt("height"))
+            }.onSuccess { (cachedPath, thumb, dims) ->
+                if (prevPath != null && prevPath != cachedPath) {
+                    runCatching { File(prevPath).delete() }
+                }
+                _state.update {
+                    it.copy(
+                        secondExposureName = displayName,
+                        secondExposureWidth = dims.first,
+                        secondExposureHeight = dims.second,
+                        secondExposureCachedPath = cachedPath,
+                        secondExposureThumbBitmap = thumb,
+                        statusMessage = sFmt("double.status_loaded", "name" to displayName),
+                        errorMessage = null
+                    )
+                }
+                editRecipe { ed -> ed.setBool(true, "double_exposure", "active") }
+            }.onFailure { err ->
+                stagedFile?.let { runCatching { it.delete() } }
+                _state.update {
+                    it.copy(errorMessage = err.message ?: s("status.err_file_read"))
+                }
+            }
+        }
+    }
+
+    fun clearSecondExposure() {
+        val oldPath = _state.value.secondExposureCachedPath
+        if (oldPath != null) {
+            runCatching { File(oldPath).delete() }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { NativeBridge.nativeClearSecondExposure() }
+        }
+        _state.update {
+            it.copy(
+                secondExposureName = null,
+                secondExposureWidth = 0,
+                secondExposureHeight = 0,
+                secondExposureCachedPath = null,
+                secondExposureThumbBitmap = null
+            )
+        }
+        editRecipe { ed -> ed.setBool(false, "double_exposure", "active") }
     }
 
     private fun refreshCatalogSync() {

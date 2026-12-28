@@ -87,6 +87,13 @@ fn make_all_active_test_state() -> StudioAppState {
     state.recipe.reference_grade.strength = 0.55;
     state.recipe.reference_grade.reference_name =
         "vintage_fujicolor_reala_100_1998_scan.jpg".to_string();
+    state.recipe.double_exposure.active = true;
+    state.recipe.double_exposure.mode = spektrafilm_studio::DoubleExposureMode::NegativeSandwich;
+    state.recipe.double_exposure.exp1_filter = spektrafilm_studio::OpticalColorFilter::Red25;
+    state.recipe.double_exposure.exp2_filter = spektrafilm_studio::OpticalColorFilter::Cyan;
+    state.recipe.double_exposure.splitzer_mode = spektrafilm_studio::SplitzerMode::LeftRight;
+    state.second_exposure_path = Some(std::path::PathBuf::from("second_exposure_sample_24mp.jpg"));
+    state.second_exposure_dims = Some((6000, 4000));
     state.reference_match_report = Some(spektrafilm_studio::ReferenceMatchReport {
         signature: spektrafilm_studio::ReferenceSignature {
             reference_name: "vintage_fujicolor_reala_100_1998_scan.jpg".to_string(),

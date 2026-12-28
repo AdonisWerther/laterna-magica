@@ -5,20 +5,23 @@ use anyhow::{Result, bail};
 use spektrafilm_math::image::ImageBuf;
 
 use crate::chromatic_aberration;
+use crate::double_exposure::{self, DoubleExposureContext};
 use crate::engine::{FullFrameCoord, RenderResult, StudioEngine, apply_preconditioning};
 use crate::recipe::{ExportBackend, StudioRecipe};
 use crate::store::UserStore;
 use crate::vintage_bokeh::{self, DepthMapBuf};
 
-/// Compute required spatial overlap padding around each tile so Vintage Bokeh and
-/// Chromatic Aberration produce zero seams between adjacent tiles.
+/// Compute required spatial overlap padding around each tile so Vintage Bokeh,
+/// Chromatic Aberration, and Double Exposure softness/redscale produce zero seams between tiles.
 pub fn required_spatial_overlap(recipe: &StudioRecipe, full_long: f32) -> u32 {
     let bokeh_pad = vintage_bokeh::max_bokeh_radius_px(&recipe.vintage_bokeh, full_long);
     let ca_pad = chromatic_aberration::max_ca_padding_px(&recipe.chromatic_aberration, full_long);
-    if bokeh_pad == 0 && ca_pad == 0 {
+    let de_pad = double_exposure::max_double_exposure_padding_px(&recipe.double_exposure, full_long);
+    let total = bokeh_pad.saturating_add(ca_pad).saturating_add(de_pad);
+    if total == 0 {
         0
     } else {
-        bokeh_pad.saturating_add(ca_pad).saturating_add(8)
+        total.saturating_add(8)
     }
 }
 
@@ -70,6 +73,37 @@ pub fn render_image_tiled_with_depth(
     cancel: Option<&AtomicBool>,
     progress: Option<&dyn Fn(f32)>,
 ) -> Result<RenderResult> {
+    render_image_tiled_with_context(
+        engine,
+        input_linear_rec2020,
+        recipe,
+        store,
+        tile_size,
+        overlap,
+        force_backend,
+        depth_map,
+        None,
+        cancel,
+        progress,
+    )
+}
+
+/// Full-context tiled renderer supporting both an external `DepthMapBuf` and a physically
+/// simulated second exposure (`DoubleExposureParams`) with 0-seam full-frame alignment and metering.
+#[allow(clippy::too_many_arguments)]
+pub fn render_image_tiled_with_context(
+    engine: &StudioEngine,
+    input_linear_rec2020: &ImageBuf,
+    recipe: &StudioRecipe,
+    store: &UserStore,
+    tile_size: u32,
+    overlap: u32,
+    force_backend: Option<ExportBackend>,
+    depth_map: Option<&DepthMapBuf>,
+    second_exposure: Option<&ImageBuf>,
+    cancel: Option<&AtomicBool>,
+    progress: Option<&dyn Fn(f32)>,
+) -> Result<RenderResult> {
     let w = input_linear_rec2020.width;
     let h = input_linear_rec2020.height;
 
@@ -88,7 +122,8 @@ pub fn render_image_tiled_with_depth(
         if let Some(cb) = progress {
             cb(0.05);
         }
-        let res = engine.render_image_with_context(
+        let de_ctx = second_exposure.map(DoubleExposureContext::new);
+        let res = engine.render_image_with_double_exposure(
             input_linear_rec2020,
             recipe,
             store,
@@ -96,6 +131,7 @@ pub fn render_image_tiled_with_depth(
             force_backend,
             None,
             depth_map,
+            de_ctx.as_ref(),
         )?;
         if let Some(cb) = progress {
             cb(1.0);
@@ -106,24 +142,74 @@ pub fn render_image_tiled_with_depth(
     let start = Instant::now();
     let mut tile_recipe = recipe.clone();
 
+    let rgb_to_xyz = spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
+    let ae_source = if tile_recipe.preconditioning.softening_sigma > 0.05
+        || tile_recipe.preconditioning.highlight_headroom > 0.001
+    {
+        std::borrow::Cow::Owned(apply_preconditioning(
+            input_linear_rec2020,
+            &tile_recipe.preconditioning,
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(input_linear_rec2020)
+    };
+
+    // Measure double-exposure auto-balance AE ONCE on full-res frames so tiles share exact EV gains
+    let de_ctx = if tile_recipe.double_exposure.active {
+        second_exposure.map(|exp2| {
+            let (ae1, ae2) = if tile_recipe.double_exposure.auto_balance_ev {
+                let ev1 = spektrafilm_core::stages::filming::measure_autoexposure_ev(
+                    &ae_source,
+                    &rgb_to_xyz,
+                    &tile_recipe.runtime.camera.auto_exposure_method,
+                );
+                let aligned_full = if exp2.width == w && exp2.height == h
+                    && tile_recipe.double_exposure.offset_x.abs() < 1e-4
+                    && tile_recipe.double_exposure.offset_y.abs() < 1e-4
+                    && (tile_recipe.double_exposure.scale - 1.0).abs() < 1e-4
+                    && tile_recipe.double_exposure.rotation_deg.abs() < 1e-4
+                {
+                    std::borrow::Cow::Borrowed(exp2)
+                } else {
+                    let scale = (512.0 / w.max(h) as f64).min(1.0);
+                    let sw = ((w as f64 * scale).round() as u32).max(1);
+                    let sh = ((h as f64 * scale).round() as u32).max(1);
+                    std::borrow::Cow::Owned(double_exposure::sample_aligned_exposure2(
+                        exp2,
+                        FullFrameCoord::full(sw, sh),
+                        sw,
+                        sh,
+                        &tile_recipe.double_exposure,
+                    ))
+                };
+                let ev2 = spektrafilm_core::stages::filming::measure_autoexposure_ev(
+                    &aligned_full,
+                    &rgb_to_xyz,
+                    &tile_recipe.runtime.camera.auto_exposure_method,
+                );
+                (Some(ev1), Some(ev2))
+            } else {
+                (None, None)
+            };
+            DoubleExposureContext {
+                second_exposure: exp2,
+                precomputed_exp1_ae_ev: ae1,
+                precomputed_exp2_ae_ev: ae2,
+            }
+        })
+    } else {
+        None
+    };
+
     // Measure auto-exposure ONCE on the pre-conditioned full scene (BEFORE pre-film Light Leaks!)
     // and pass it via `precomputed_ae_ev` so linear pixels are scaled identically to `filming.rs`
     // WITHOUT touching `exposure_compensation_ev` (which enlarger compensation would otherwise invert).
     let film_stage_active = tile_recipe.film_active
         && tile_recipe.mode != crate::recipe::WorkflowMode::LutPlusAnalogOptics;
-    let precomputed_ae_ev = if film_stage_active && tile_recipe.runtime.camera.auto_exposure {
-        let ae_source = if tile_recipe.preconditioning.softening_sigma > 0.05
-            || tile_recipe.preconditioning.highlight_headroom > 0.001
-        {
-            std::borrow::Cow::Owned(apply_preconditioning(
-                input_linear_rec2020,
-                &tile_recipe.preconditioning,
-            ))
-        } else {
-            std::borrow::Cow::Borrowed(input_linear_rec2020)
-        };
-        let rgb_to_xyz =
-            spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
+    let precomputed_ae_ev = if de_ctx.is_some() {
+        tile_recipe.runtime.camera.auto_exposure = false;
+        None
+    } else if film_stage_active && tile_recipe.runtime.camera.auto_exposure {
         let ae_ev = spektrafilm_core::stages::filming::measure_autoexposure_ev(
             &ae_source,
             &rgb_to_xyz,
@@ -193,6 +279,7 @@ pub fn render_image_tiled_with_depth(
                 force_backend,
                 Some(coord),
                 depth_map,
+                de_ctx.as_ref(),
                 precomputed_ae_ev,
                 cancel,
             )? else {

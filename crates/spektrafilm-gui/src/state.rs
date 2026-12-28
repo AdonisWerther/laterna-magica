@@ -60,6 +60,7 @@ pub enum CompareMode {
 pub enum InspectorTab {
     Film,
     Match,
+    Double,
     Optics,
     Grain,
     Darkroom,
@@ -74,6 +75,7 @@ impl InspectorTab {
     pub const ALL: &'static [InspectorTab] = &[
         InspectorTab::Film,
         InspectorTab::Match,
+        InspectorTab::Double,
         InspectorTab::Optics,
         InspectorTab::Grain,
         InspectorTab::Darkroom,
@@ -92,6 +94,7 @@ impl InspectorTab {
         let key = match self {
             Self::Film => "tab.film",
             Self::Match => "tab.match",
+            Self::Double => "tab.double",
             Self::Optics => "tab.optics",
             Self::Grain => "tab.grain",
             Self::Darkroom => "tab.darkroom",
@@ -156,6 +159,10 @@ pub struct StudioAppState {
     pub match_applied_softening: bool,
     pub reference_controls: ReferenceTransferControls,
     pub reference_thumb_tex: Option<egui::TextureHandle>,
+    // Double exposure state (persisted across target photo swaps for creative series)
+    pub second_exposure_path: Option<PathBuf>,
+    pub second_exposure_dims: Option<(u32, u32)>,
+    pub second_exposure_thumb_tex: Option<egui::TextureHandle>,
     // Spektrafilm data/profile updater state
     pub overlay_manifest: Option<OverlayManifest>,
     pub updater_repo: String,
@@ -232,6 +239,9 @@ impl StudioAppState {
             match_applied_softening: false,
             reference_controls: ReferenceTransferControls::default(),
             reference_thumb_tex: None,
+            second_exposure_path: None,
+            second_exposure_dims: None,
+            second_exposure_thumb_tex: None,
             overlay_manifest,
             updater_repo: "andreavolpato/spektrafilm".to_string(),
             updater_remote: None,

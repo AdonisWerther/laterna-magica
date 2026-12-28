@@ -134,6 +134,44 @@ fn enlarger_lut_bounds(film: &Profile, params: &RuntimeParams) -> ([f64; 3], [f6
     (data_min, data_max)
 }
 
+/// Widen enlarger LUT bounds to cover the actual min/max optical densities present in `cmy_film`
+/// (with a +0.05 margin), preventing clamping when Beer-Lambert stacked negative densities `D1 + D2`
+/// exceed a single film's nominal `D_max`.
+pub fn enlarger_lut_bounds_for_image(
+    cmy_film: &ImageBuf,
+    film: &Profile,
+    params: &RuntimeParams,
+) -> ([f64; 3], [f64; 3]) {
+    let (mut data_min, mut data_max) = enlarger_lut_bounds(film, params);
+    let mut img_min = [f64::INFINITY; 3];
+    let mut img_max = [f64::NEG_INFINITY; 3];
+    for px in cmy_film.data.chunks_exact(3) {
+        for c in 0..3 {
+            let v = px[c] as f64;
+            if v.is_finite() {
+                if v < img_min[c] {
+                    img_min[c] = v;
+                }
+                if v > img_max[c] {
+                    img_max[c] = v;
+                }
+            }
+        }
+    }
+    for c in 0..3 {
+        if img_min[c].is_finite() && img_min[c] < data_min[c] {
+            data_min[c] = img_min[c] - 0.05;
+        }
+        if img_max[c].is_finite() && img_max[c] > data_max[c] {
+            data_max[c] = img_max[c] + 0.05;
+        }
+        if data_max[c] <= data_min[c] {
+            data_max[c] = data_min[c] + 1.0;
+        }
+    }
+    (data_min, data_max)
+}
+
 /// Expose with pre-calibrated illuminant and exposure factor.
 ///
 /// Mirrors Python's `printing.expose` *exactly*, including the
@@ -160,6 +198,35 @@ pub fn expose_calibrated(
     exposure_factor: f64,
     preflash: [f64; 3],
     bw_print_correction: f64,
+) -> ImageBuf {
+    expose_calibrated_with_bounds(
+        cmy_film,
+        film,
+        print,
+        params,
+        backend,
+        print_illuminant,
+        exposure_factor,
+        preflash,
+        bw_print_correction,
+        None,
+    )
+}
+
+/// Variant of `expose_calibrated` accepting explicit enlarger LUT bounds (for Beer-Lambert
+/// negative sandwiching where stacked densities exceed a single film's `D_max`).
+#[allow(clippy::too_many_arguments)]
+pub fn expose_calibrated_with_bounds(
+    cmy_film: &ImageBuf,
+    film: &Profile,
+    print: &Profile,
+    params: &RuntimeParams,
+    backend: &dyn ComputeBackend,
+    print_illuminant: &[f64],
+    exposure_factor: f64,
+    preflash: [f64; 3],
+    bw_print_correction: f64,
+    explicit_lut_bounds: Option<([f64; 3], [f64; 3])>,
 ) -> ImageBuf {
     // Python parity — `channel_density` and `base_density` are f64 in the profile JSON.
     let channel_density: Vec<[f64; 3]> = film
@@ -198,7 +265,8 @@ pub fn expose_calibrated(
     // default resolution=17) and PCHIP-interpolate per pixel.
     // Matches Python's `_lut_service.spectral_compute_enlarger`.
     let mut log_raw_print = if params.settings.use_enlarger_lut {
-        let (data_min, data_max) = enlarger_lut_bounds(film, params);
+        let (data_min, data_max) =
+            explicit_lut_bounds.unwrap_or_else(|| enlarger_lut_bounds(film, params));
         print_spectral_via_lut(
             cmy_film,
             &channel_density,

@@ -21,6 +21,8 @@ pub enum PanelAction {
     LoadReferenceImageDialog,
     RerunReferenceMatch,
     SaveMatchPreset,
+    LoadSecondExposureDialog,
+    ClearSecondExposure,
 }
 
 /// Entry point for the modular right studio inspector panel.

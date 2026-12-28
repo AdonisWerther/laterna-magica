@@ -117,6 +117,9 @@ enum Commands {
         /// Optional external grayscale depth map image (PNG/JPG/TIFF) for Vintage Bokeh `external_map` mode.
         #[arg(long)]
         depth_map: Option<PathBuf>,
+        /// Optional second exposure image (RAW/JPG/PNG/TIFF) for physically accurate Double Exposure.
+        #[arg(long)]
+        second_exposure: Option<PathBuf>,
         /// Allow overwriting existing output file.
         #[arg(long)]
         overwrite: bool,
@@ -400,6 +403,7 @@ fn main() -> Result<()> {
             backend,
             max_dim,
             depth_map,
+            second_exposure,
             overwrite,
             data_dir,
             user_dir,
@@ -438,7 +442,7 @@ fn main() -> Result<()> {
                 Some(dp) => Some(DepthMapBuf::from_image_file(dp)?),
                 None => None,
             };
-            let summary = engine.render_file_to_file_with_depth(
+            let summary = engine.render_file_to_file_with_context(
                 &input,
                 &output,
                 &rec,
@@ -447,6 +451,7 @@ fn main() -> Result<()> {
                 force_backend,
                 overwrite,
                 loaded_depth.as_ref(),
+                second_exposure.as_deref(),
             )?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&summary)?);

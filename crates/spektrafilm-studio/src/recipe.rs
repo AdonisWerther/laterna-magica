@@ -677,6 +677,257 @@ impl ReferenceGradeParams {
     }
 }
 
+/// Physical mechanism simulated by the Double Exposure engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DoubleExposureMode {
+    /// Two sequential camera exposures summing linear photon irradiance before H&D, DIR & halation.
+    #[default]
+    InCameraEmulsion,
+    /// Beer-Lambert stacking of two separately developed negatives in the enlarger carrier (`D1 + D2`).
+    NegativeSandwich,
+    /// Two sequential enlarger exposures onto one sheet of photo paper (linear paper irradiance sum).
+    PaperSplitPrint,
+}
+
+/// Realistic optical absorption glass/gel filter placed in front of the lens for an exposure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OpticalColorFilter {
+    #[default]
+    None,
+    Red25,
+    Orange21,
+    Yellow8,
+    Green11,
+    Cyan,
+    Blue80A,
+    Magenta,
+    Warm85B,
+    Cool82C,
+}
+
+impl OpticalColorFilter {
+    pub const ALL: &'static [OpticalColorFilter] = &[
+        Self::None,
+        Self::Red25,
+        Self::Orange21,
+        Self::Yellow8,
+        Self::Green11,
+        Self::Cyan,
+        Self::Blue80A,
+        Self::Magenta,
+        Self::Warm85B,
+        Self::Cool82C,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Red25 => "red_25",
+            Self::Orange21 => "orange_21",
+            Self::Yellow8 => "yellow_8",
+            Self::Green11 => "green_11",
+            Self::Cyan => "cyan",
+            Self::Blue80A => "blue_80a",
+            Self::Magenta => "magenta",
+            Self::Warm85B => "warm_85b",
+            Self::Cool82C => "cool_82c",
+        }
+    }
+}
+
+/// How Exposure 2 is mapped into the Exposure 1 film gate before applying film-slip transforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DoubleExposureFitMode {
+    #[default]
+    Cover,
+    Contain,
+    Stretch,
+}
+
+/// Mechanical lens-front Splitzer aperture mask dividing the film gate between Exposure 1 and 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitzerMode {
+    #[default]
+    Off,
+    LeftRight,
+    TopBottom,
+    Diagonal,
+    RadialCenter,
+}
+
+/// Full physically & chemically accurate Double Exposure configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DoubleExposureParams {
+    pub active: bool,
+    pub preset_id: String,
+    pub mode: DoubleExposureMode,
+    /// Swap the roles of Exposure 1 (base) and Exposure 2 (overlay).
+    pub swap_exposures: bool,
+
+    // Radiometry & exposure balance
+    /// Exposure 1 compensation in EV (`-3.0..=2.0`, typical `-1.0` for 2-shot in-camera).
+    pub exp1_ev: f32,
+    /// Exposure 2 compensation in EV (`-3.0..=2.0`, typical `-1.0` for 2-shot in-camera).
+    pub exp2_ev: f32,
+    /// Automatically meter & balance Exposure 1 and Exposure 2 independently before applying `exp1_ev`/`exp2_ev`.
+    pub auto_balance_ev: bool,
+    /// Smooth inverse-shoulder highlight expansion for 8-bit SDR JPG inputs (`0.0..=1.0`).
+    pub sdr_highlight_expand: f32,
+
+    // Latent-image & emulsion chemistry
+    /// Sub-latent image thermal regression on Exposure 1 shadows (`0.0..=0.65`, non-commutative).
+    pub intermittency_decay: f32,
+    /// Schwarzschild reciprocity exponent `p` (`0.75..=1.0`, `1.0` = ideal reciprocity).
+    pub reciprocity_p: f32,
+    /// Clayden effect: high-intensity Exposure 1 traps desensitize Exposure 2 (`0.0..=0.85`).
+    pub clayden_desensitize: f32,
+    /// Uniform optical pre-flash fog lifting the H&D curve toe (`0.0..=0.08`).
+    pub pre_flash_fog: f32,
+    /// Redscale emulsion inversion for Exposure 2 (light through orange base, `0.0..=1.0`).
+    pub redscale_exp2: f32,
+
+    // Spectral optical filters / gels
+    pub exp1_filter: OpticalColorFilter,
+    pub exp1_filter_strength: f32,
+    pub exp2_filter: OpticalColorFilter,
+    pub exp2_filter_strength: f32,
+    /// Compensate optical filter factor luminance loss so gels tint spectrum without darkening excessively.
+    pub filter_factor_comp: bool,
+
+    // Darkroom modes (B: Negative Sandwich, C: Paper Split-Print)
+    /// Optional separate film stock for Exposure 2 in darkroom modes (`None` = same stock as Film 1).
+    pub second_film_profile: Option<String>,
+    /// Density curve gamma multiplier for Exposure 2 in darkroom modes (`0.65..=1.45`).
+    pub exp2_density_gamma: f32,
+    /// Relative Beer-Lambert density weighting of Negative 2 vs Negative 1 (`0.25..=1.75`).
+    pub sandwich_density_balance: f32,
+    /// Effective stacked film-base layers for wavelength-accurate orange-mask absorption (`1.0..=2.0`).
+    pub sandwich_base_layers: f32,
+    /// Enlarger exposure compensation in EV for stacked negatives / split prints (`-2.0..=3.0`).
+    pub darkroom_enlarger_comp_ev: f32,
+    /// Split-print enlarger time ratio for Exposure 2 (`0.1..=0.9`, `0.5` = 50/50 split).
+    pub paper_split_ratio: f32,
+
+    // Film transport geometry, alignment & optical Splitzer
+    pub fit_mode: DoubleExposureFitMode,
+    pub offset_x: f32,
+    pub offset_y: f32,
+    pub scale: f32,
+    pub rotation_deg: f32,
+    pub flip_horizontal: bool,
+    pub flip_vertical: bool,
+    /// Optical defocus / blur sigma for Exposure 2 normalized to a 1600 px long edge (`0.0..=8.0`).
+    pub exp2_softness_sigma: f32,
+    pub splitzer_mode: SplitzerMode,
+    pub splitzer_position: f32,
+    pub splitzer_feather: f32,
+    pub splitzer_swap: bool,
+}
+
+impl Default for DoubleExposureParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            preset_id: "classic_in_camera".to_string(),
+            mode: DoubleExposureMode::InCameraEmulsion,
+            swap_exposures: false,
+            exp1_ev: -1.0,
+            exp2_ev: -1.0,
+            auto_balance_ev: true,
+            sdr_highlight_expand: 0.35,
+            intermittency_decay: 0.08,
+            reciprocity_p: 1.0,
+            clayden_desensitize: 0.0,
+            pre_flash_fog: 0.0,
+            redscale_exp2: 0.0,
+            exp1_filter: OpticalColorFilter::None,
+            exp1_filter_strength: 0.85,
+            exp2_filter: OpticalColorFilter::None,
+            exp2_filter_strength: 0.85,
+            filter_factor_comp: true,
+            second_film_profile: None,
+            exp2_density_gamma: 1.0,
+            sandwich_density_balance: 1.0,
+            sandwich_base_layers: 1.5,
+            darkroom_enlarger_comp_ev: 1.0,
+            paper_split_ratio: 0.5,
+            fit_mode: DoubleExposureFitMode::Cover,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            scale: 1.0,
+            rotation_deg: 0.0,
+            flip_horizontal: false,
+            flip_vertical: false,
+            exp2_softness_sigma: 0.0,
+            splitzer_mode: SplitzerMode::Off,
+            splitzer_position: 0.5,
+            splitzer_feather: 0.08,
+            splitzer_swap: false,
+        }
+    }
+}
+
+impl DoubleExposureParams {
+    /// Sanitize all floating-point parameters against `NaN`/`Inf` and enforce physical bounds.
+    pub fn sanitized(&self) -> Self {
+        #[inline]
+        fn fin(v: f32, default: f32, lo: f32, hi: f32) -> f32 {
+            if v.is_finite() {
+                v.clamp(lo, hi)
+            } else {
+                default
+            }
+        }
+        Self {
+            active: self.active,
+            preset_id: self.preset_id.clone(),
+            mode: self.mode,
+            swap_exposures: self.swap_exposures,
+            exp1_ev: fin(self.exp1_ev, -1.0, -3.0, 2.0),
+            exp2_ev: fin(self.exp2_ev, -1.0, -3.0, 2.0),
+            auto_balance_ev: self.auto_balance_ev,
+            sdr_highlight_expand: fin(self.sdr_highlight_expand, 0.35, 0.0, 1.0),
+            intermittency_decay: fin(self.intermittency_decay, 0.08, 0.0, 0.65),
+            reciprocity_p: fin(self.reciprocity_p, 1.0, 0.75, 1.0),
+            clayden_desensitize: fin(self.clayden_desensitize, 0.0, 0.0, 0.85),
+            pre_flash_fog: fin(self.pre_flash_fog, 0.0, 0.0, 0.08),
+            redscale_exp2: fin(self.redscale_exp2, 0.0, 0.0, 1.0),
+            exp1_filter: self.exp1_filter,
+            exp1_filter_strength: fin(self.exp1_filter_strength, 0.85, 0.0, 1.0),
+            exp2_filter: self.exp2_filter,
+            exp2_filter_strength: fin(self.exp2_filter_strength, 0.85, 0.0, 1.0),
+            filter_factor_comp: self.filter_factor_comp,
+            second_film_profile: self
+                .second_film_profile
+                .as_ref()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            exp2_density_gamma: fin(self.exp2_density_gamma, 1.0, 0.65, 1.45),
+            sandwich_density_balance: fin(self.sandwich_density_balance, 1.0, 0.25, 1.75),
+            sandwich_base_layers: fin(self.sandwich_base_layers, 1.5, 1.0, 2.0),
+            darkroom_enlarger_comp_ev: fin(self.darkroom_enlarger_comp_ev, 1.0, -2.0, 3.0),
+            paper_split_ratio: fin(self.paper_split_ratio, 0.5, 0.1, 0.9),
+            fit_mode: self.fit_mode,
+            offset_x: fin(self.offset_x, 0.0, -0.5, 0.5),
+            offset_y: fin(self.offset_y, 0.0, -0.5, 0.5),
+            scale: fin(self.scale, 1.0, 0.5, 2.0),
+            rotation_deg: fin(self.rotation_deg, 0.0, -180.0, 180.0),
+            flip_horizontal: self.flip_horizontal,
+            flip_vertical: self.flip_vertical,
+            exp2_softness_sigma: fin(self.exp2_softness_sigma, 0.0, 0.0, 8.0),
+            splitzer_mode: self.splitzer_mode,
+            splitzer_position: fin(self.splitzer_position, 0.5, 0.1, 0.9),
+            splitzer_feather: fin(self.splitzer_feather, 0.08, 0.0, 0.45),
+            splitzer_swap: self.splitzer_swap,
+        }
+    }
+}
+
 /// Output format, color space, quality, and backend configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -749,6 +1000,7 @@ pub struct StudioRecipe {
     pub scanner_fx: ScannerFxParams,
     pub lut: LutStageParams,
     pub reference_grade: ReferenceGradeParams,
+    pub double_exposure: DoubleExposureParams,
     pub export: ExportParams,
 }
 
@@ -774,6 +1026,7 @@ impl Default for StudioRecipe {
             scanner_fx: ScannerFxParams::default(),
             lut: LutStageParams::default(),
             reference_grade: ReferenceGradeParams::default(),
+            double_exposure: DoubleExposureParams::default(),
             export: ExportParams::default(),
         }
     }
@@ -795,6 +1048,7 @@ impl StudioRecipe {
         r.preconditioning = PreConditioningParams::default();
         r.scanner_fx = ScannerFxParams::default();
         r.reference_grade = ReferenceGradeParams::default();
+        r.double_exposure = DoubleExposureParams::default();
         r
     }
 
@@ -816,6 +1070,7 @@ impl StudioRecipe {
             && self.scanner_fx.light_noise_amount <= 0.0005
             && self.scanner_fx.shadow_noise_amount <= 0.0005
             && !self.reference_grade.is_effective()
+            && !self.double_exposure.active
     }
 
     /// Roll fresh random seeds for any defect stage whose `auto_randomize_seed` is enabled.

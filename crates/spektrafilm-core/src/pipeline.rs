@@ -564,6 +564,184 @@ impl Pipeline {
         }
     }
 
+    /// Run only the filming stage (expose + develop) and return developed CMY emulsion density.
+    /// Used by Beer-Lambert negative sandwiching and darkroom split-printing double exposures.
+    pub fn film_to_density(&self, image: &ImageBuf, backend: &dyn ComputeBackend) -> ImageBuf {
+        let color_ref = crate::color_reference::ColorReference::compute(
+            &self.film,
+            &self.print,
+            &self.params,
+            &self.print_illuminant,
+            self.print_exposure_factor,
+        );
+        let front_illu = crate::illuminants::select_illuminant_f32(&self.front_illuminant, false);
+        let log_raw = stages::filming::expose(
+            image,
+            &self.film,
+            &self.params,
+            backend,
+            self.tc_lut.as_ref(),
+            self.mallett_core.as_ref(),
+            &front_illu,
+            color_ref.filming_exposure_correction,
+        );
+        stages::filming::develop(&log_raw, &self.film, &self.params, backend)
+    }
+
+    /// Print and scan an arbitrary (possibly Beer-Lambert stacked) CMY film density buffer.
+    /// `extra_base_layers` applies wavelength-accurate `10^(-extra_base_layers * base_density[wl])`
+    /// attenuation to the enlarger illuminant (e.g. `0.5..1.0` when two negatives are sandwiched).
+    /// `enlarger_ev_comp` scales enlarger exposure by `2^enlarger_ev_comp` (in stops).
+    pub fn print_and_scan_from_density(
+        &self,
+        density_cmy: &ImageBuf,
+        extra_base_layers: f64,
+        enlarger_ev_comp: f64,
+        backend: &dyn ComputeBackend,
+    ) -> ImageBuf {
+        let color_ref = crate::color_reference::ColorReference::compute(
+            &self.film,
+            &self.print,
+            &self.params,
+            &self.print_illuminant,
+            self.print_exposure_factor,
+        );
+        if self.params.io.scan_film {
+            return stages::scanning::process(
+                density_cmy,
+                &self.film,
+                &self.params,
+                backend,
+                &color_ref,
+                &self.output_gamut,
+            );
+        }
+        let extra = if extra_base_layers.is_finite() {
+            extra_base_layers.max(0.0)
+        } else {
+            0.0
+        };
+        let ev_comp = if enlarger_ev_comp.is_finite() {
+            enlarger_ev_comp
+        } else {
+            0.0
+        };
+        let base_density = &self.film.data.base_density;
+        let effective_illuminant: Vec<f64> = if extra > 1e-6 && !base_density.is_empty() {
+            self.print_illuminant
+                .iter()
+                .enumerate()
+                .map(|(wl, &ill)| {
+                    let bd = base_density.get(wl).copied().unwrap_or(0.0);
+                    // Guard out-of-datasheet NaN wavelengths so GPU spectral sums never poison to NaN!
+                    if bd.is_finite() && ill.is_finite() {
+                        ill * 10.0_f64.powf(-extra * bd)
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        } else {
+            self.print_illuminant
+                .iter()
+                .map(|&ill| if ill.is_finite() { ill } else { 0.0 })
+                .collect()
+        };
+        let exposure_factor = self.print_exposure_factor * 2.0_f64.powf(ev_comp);
+        let bounds =
+            stages::printing::enlarger_lut_bounds_for_image(density_cmy, &self.film, &self.params);
+        let log_raw_print = stages::printing::expose_calibrated_with_bounds(
+            density_cmy,
+            &self.film,
+            &self.print,
+            &self.params,
+            backend,
+            &effective_illuminant,
+            exposure_factor,
+            self.preflash_raw,
+            color_ref.printing_exposure_correction,
+            Some(bounds),
+        );
+        let printed = stages::printing::develop(&log_raw_print, &self.print, &self.params, backend);
+        stages::scanning::process(
+            &printed,
+            &self.print,
+            &self.params,
+            backend,
+            &color_ref,
+            &self.output_gamut,
+        )
+    }
+
+    /// Expose a developed film negative onto paper and return linear paper irradiance (`10^log_raw_print`).
+    /// Used by darkroom split-printing double exposures where two enlarger exposures accumulate linearly
+    /// before the photographic paper's H&D curve.
+    pub fn expose_paper_linear_raw(
+        &self,
+        density_cmy: &ImageBuf,
+        backend: &dyn ComputeBackend,
+    ) -> ImageBuf {
+        use rayon::prelude::*;
+        use spektrafilm_math::precision::from_f64;
+
+        let color_ref = crate::color_reference::ColorReference::compute(
+            &self.film,
+            &self.print,
+            &self.params,
+            &self.print_illuminant,
+            self.print_exposure_factor,
+        );
+        let mut log_raw = stages::printing::expose_calibrated(
+            density_cmy,
+            &self.film,
+            &self.print,
+            &self.params,
+            backend,
+            &self.print_illuminant,
+            self.print_exposure_factor,
+            self.preflash_raw,
+            color_ref.printing_exposure_correction,
+        );
+        log_raw.data.par_iter_mut().for_each(|v| {
+            let x = (*v as f64).clamp(-10.0, 10.0);
+            *v = from_f64(10.0_f64.powf(x).max(0.0));
+        });
+        log_raw
+    }
+
+    /// Develop a combined linear paper irradiance buffer through the paper H&D curve and scan.
+    pub fn develop_paper_and_scan(
+        &self,
+        linear_paper_raw: &ImageBuf,
+        backend: &dyn ComputeBackend,
+    ) -> ImageBuf {
+        use rayon::prelude::*;
+        use spektrafilm_math::precision::from_f64;
+
+        let color_ref = crate::color_reference::ColorReference::compute(
+            &self.film,
+            &self.print,
+            &self.params,
+            &self.print_illuminant,
+            self.print_exposure_factor,
+        );
+        let mut log_raw = linear_paper_raw.clone();
+        log_raw.data.par_iter_mut().for_each(|v| {
+            let x = *v as f64;
+            let clean = if x.is_finite() { x.max(0.0) } else { 0.0 };
+            *v = from_f64((clean + 1e-10).log10());
+        });
+        let printed = stages::printing::develop(&log_raw, &self.print, &self.params, backend);
+        stages::scanning::process(
+            &printed,
+            &self.print,
+            &self.params,
+            backend,
+            &color_ref,
+            &self.output_gamut,
+        )
+    }
+
     /// Run only the GPU-resident path from a borrowed image. This is used by
     /// the live GUI when it has already decided the working resolution, so a
     /// full-resolution preview does not need to deep-clone the loaded image

@@ -152,6 +152,7 @@ fn tool_definitions() -> Value {
                     "output": { "type": "string" },
                     "max_dim": { "type": "integer", "default": 1024 },
                     "depth_map": { "type": "string", "description": "Optional grayscale depth map image path for Vintage Bokeh external_map mode." },
+                    "second_exposure_path": { "type": "string", "description": "Optional second exposure image path for physically accurate Double Exposure." },
                     "recipe": { "type": "object" },
                     "preset": { "type": "string" },
                     "overwrite": { "type": "boolean", "default": false }
@@ -168,6 +169,7 @@ fn tool_definitions() -> Value {
                     "input": { "type": "string" },
                     "output": { "type": "string" },
                     "depth_map": { "type": "string", "description": "Optional grayscale depth map image path for Vintage Bokeh external_map mode." },
+                    "second_exposure_path": { "type": "string", "description": "Optional second exposure image path for physically accurate Double Exposure." },
                     "recipe": { "type": "object" },
                     "preset": { "type": "string" },
                     "backend": { "type": "string", "enum": ["gpu_f32", "cpu_f64"] },
@@ -290,7 +292,15 @@ fn dispatch_tool(
                 }
                 _ => None,
             };
-            let summary = engine.render_file_to_file_with_depth(
+            let second_exposure_path = match args.get("second_exposure_path").and_then(|v| v.as_str()) {
+                Some(sp) if !sp.trim().is_empty() => {
+                    let sp_path = PathBuf::from(sp);
+                    enforce_allowed_existing(&sp_path, allowed_dirs)?;
+                    Some(sp_path)
+                }
+                _ => None,
+            };
+            let summary = engine.render_file_to_file_with_context(
                 &input,
                 &output,
                 &recipe,
@@ -299,6 +309,7 @@ fn dispatch_tool(
                 None,
                 overwrite,
                 depth_map.as_ref(),
+                second_exposure_path.as_deref(),
             )?;
             Ok(serde_json::to_value(summary)?)
         }
@@ -328,7 +339,15 @@ fn dispatch_tool(
                 }
                 _ => None,
             };
-            let summary = engine.render_file_to_file_with_depth(
+            let second_exposure_path = match args.get("second_exposure_path").and_then(|v| v.as_str()) {
+                Some(sp) if !sp.trim().is_empty() => {
+                    let sp_path = PathBuf::from(sp);
+                    enforce_allowed_existing(&sp_path, allowed_dirs)?;
+                    Some(sp_path)
+                }
+                _ => None,
+            };
+            let summary = engine.render_file_to_file_with_context(
                 &input,
                 &output,
                 &recipe,
@@ -337,6 +356,7 @@ fn dispatch_tool(
                 backend,
                 overwrite,
                 depth_map.as_ref(),
+                second_exposure_path.as_deref(),
             )?;
             Ok(serde_json::to_value(summary)?)
         }

@@ -54,6 +54,12 @@ object NativeBridge {
     external fun nativeLoadDepthMap(path: String): String
     external fun nativeClearDepthMap(): String
     external fun nativeSampleDepthMap(u: Float, v: Float): Float
+    external fun nativeLoadSecondExposure(
+        imagePath: String,
+        maxPreviewDim: Int,
+        fallbackColorSpace: String
+    ): String
+    external fun nativeClearSecondExposure(): String
     external fun nativeFreshRandomSeed(): Long
     external fun nativeAnalyzeReference(referencePath: String, useLoadedTarget: Boolean): String
     external fun nativeComposeMatchedRecipe(

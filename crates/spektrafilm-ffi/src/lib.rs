@@ -16,13 +16,13 @@ use serde::Serialize;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DepthMapBuf, ExportBackend, LoadedImage, ReferenceMatchCandidate, ReferenceMatchOptions,
-    ReferenceTransferControls, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
-    analyze_reference_image, bokeh_presets, ca_presets, compose_matched_recipe,
-    encode_linear_rec2020_to_space, film_format_presets, frame_presets, halation_presets,
-    import_profile_json, import_spektrafilm_archive, light_leak_presets, load_image,
-    match_reference_look, read_overlay_manifest, render_image_tiled_with_depth, reset_overlay,
-    rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
+    DepthMapBuf, DoubleExposureContext, ExportBackend, LoadedImage, ReferenceMatchCandidate,
+    ReferenceMatchOptions, ReferenceTransferControls, StudioEngine, StudioRecipe, UserStore,
+    WorkingColorSpace, analyze_reference_image, bokeh_presets, ca_presets, compose_matched_recipe,
+    double_exposure_presets, encode_linear_rec2020_to_space, film_format_presets, frame_presets,
+    halation_presets, import_profile_json, import_spektrafilm_archive, light_leak_presets,
+    load_image, match_reference_look, read_overlay_manifest, render_image_tiled_with_context,
+    reset_overlay, rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
 };
 
 struct BridgeSession {
@@ -30,6 +30,8 @@ struct BridgeSession {
     store: UserStore,
     loaded: Option<Arc<LoadedImage>>,
     depth_map: Option<Arc<DepthMapBuf>>,
+    second_exposure: Option<Arc<LoadedImage>>,
+    second_exposure_preview: Option<ImageBuf>,
     preview_source: Option<ImageBuf>,
     preview_source_max_dim: u32,
 }
@@ -75,6 +77,7 @@ fn build_catalog_payload(engine: &StudioEngine, store: &UserStore) -> Result<ser
         "light_leak_presets": light_leak_presets(),
         "scratch_presets": scratch_presets(),
         "frame_presets": frame_presets(),
+        "double_exposure_presets": double_exposure_presets(),
         "starter_looks": starter_looks(),
         "presets": presets,
         "luts": luts,
@@ -93,6 +96,8 @@ pub fn init_session(data_dir: &Path, user_dir: &Path) -> Result<serde_json::Valu
         store,
         loaded: None,
         depth_map: None,
+        second_exposure: None,
+        second_exposure_preview: None,
         preview_source: None,
         preview_source_max_dim: 0,
     });
@@ -149,6 +154,38 @@ pub fn clear_depth_map_in_session() -> Result<serde_json::Value> {
     let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
     let sess = guard.as_mut().ok_or_else(|| anyhow!("Spektrafilm engine not initialized"))?;
     sess.depth_map = None;
+    Ok(serde_json::json!({ "cleared": true }))
+}
+
+pub fn load_second_exposure_into_session(
+    image_path: &Path,
+    max_preview_dim: u32,
+    fallback_cs: WorkingColorSpace,
+) -> Result<serde_json::Value> {
+    let loaded = load_image(image_path, fallback_cs)?;
+    let preview_src = if max_preview_dim > 0 {
+        spektrafilm_studio::engine::resize_max_dim(&loaded.linear_rec2020, max_preview_dim)
+    } else {
+        loaded.linear_rec2020.clone()
+    };
+    let meta = serde_json::json!({
+        "width": loaded.metadata.original_width,
+        "height": loaded.metadata.original_height,
+        "preview_width": preview_src.width,
+        "preview_height": preview_src.height,
+    });
+    let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+    let sess = guard.as_mut().ok_or_else(|| anyhow!("Spektrafilm engine not initialized"))?;
+    sess.second_exposure = Some(Arc::new(loaded));
+    sess.second_exposure_preview = Some(preview_src);
+    Ok(meta)
+}
+
+pub fn clear_second_exposure_in_session() -> Result<serde_json::Value> {
+    let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
+    let sess = guard.as_mut().ok_or_else(|| anyhow!("Spektrafilm engine not initialized"))?;
+    sess.second_exposure = None;
+    sess.second_exposure_preview = None;
     Ok(serde_json::json!({ "cleared": true }))
 }
 
@@ -245,7 +282,7 @@ pub fn get_original_preview_packet() -> Result<Vec<u8>> {
 
 pub fn render_preview_packet(recipe_json: &str, max_preview_dim: u32) -> Result<Vec<u8>> {
     let recipe = StudioRecipe::from_json_str(recipe_json)?;
-    let (engine, store, preview_img, depth_map) = {
+    let (engine, store, preview_img, depth_map, second_exp) = {
         let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
         let sess = guard.as_mut().ok_or_else(|| anyhow!("not initialized"))?;
         if sess.preview_source.is_none() || (max_preview_dim > 0 && sess.preview_source_max_dim != max_preview_dim) {
@@ -266,10 +303,12 @@ pub fn render_preview_packet(recipe_json: &str, max_preview_dim: u32) -> Result<
             sess.store.clone(),
             sess.preview_source.clone().unwrap(),
             sess.depth_map.clone(),
+            sess.second_exposure_preview.clone(),
         )
     };
 
-    let res = engine.render_image_with_context(
+    let de_ctx = second_exp.as_ref().map(DoubleExposureContext::new);
+    let res = engine.render_image_with_double_exposure(
         &preview_img,
         &recipe,
         &store,
@@ -277,20 +316,27 @@ pub fn render_preview_packet(recipe_json: &str, max_preview_dim: u32) -> Result<
         Some(ExportBackend::GpuF32),
         None,
         depth_map.as_deref(),
+        de_ctx.as_ref(),
     )?;
     Ok(pack_rgba_packet(&res.linear_rec2020, res.elapsed_ms as u32))
 }
 
 pub fn export_full_res(recipe_json: &str, output_path: &Path, tile_size: u32) -> Result<serde_json::Value> {
     let recipe = StudioRecipe::from_json_str(recipe_json)?;
-    let (engine, store, loaded, depth_map) = {
+    let (engine, store, loaded, depth_map, second_exp) = {
         let guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
         let sess = guard.as_ref().ok_or_else(|| anyhow!("not initialized"))?;
         let loaded = sess
             .loaded
             .clone()
             .ok_or_else(|| anyhow!("no image loaded"))?;
-        (sess.engine.clone(), sess.store.clone(), loaded, sess.depth_map.clone())
+        (
+            sess.engine.clone(),
+            sess.store.clone(),
+            loaded,
+            sess.depth_map.clone(),
+            sess.second_exposure.clone(),
+        )
     };
 
     EXPORT_CANCEL.store(false, Ordering::Relaxed);
@@ -304,7 +350,7 @@ pub fn export_full_res(recipe_json: &str, output_path: &Path, tile_size: u32) ->
     // Tiled full-resolution render keeps Android peak GPU/CPU memory safe while guaranteeing
     // 100% original pixel dimensions!
     let effective_tile = if tile_size == 0 { 1536 } else { tile_size };
-    let rendered = render_image_tiled_with_depth(
+    let rendered = render_image_tiled_with_context(
         &engine,
         &loaded.linear_rec2020,
         &recipe,
@@ -313,6 +359,7 @@ pub fn export_full_res(recipe_json: &str, output_path: &Path, tile_size: u32) ->
         64,
         None,
         depth_map.as_deref(),
+        second_exp.as_ref().map(|l| &l.linear_rec2020),
         Some(&EXPORT_CANCEL),
         Some(&on_progress),
     )?;
@@ -717,6 +764,43 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeResetSpektr
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeLoadSecondExposure(
+    mut env: JNIEnv,
+    _cls: JClass,
+    image_path: JString,
+    max_preview_dim: jint,
+    fallback_color_space: JString,
+) -> jstring {
+    let res = (|| -> Result<String> {
+        let p = PathBuf::from(jstr(&mut env, image_path)?);
+        let cs_str = jstr(&mut env, fallback_color_space)?;
+        let cs = if cs_str.eq_ignore_ascii_case("srgb") {
+            WorkingColorSpace::Srgb
+        } else {
+            WorkingColorSpace::AdobeRgb
+        };
+        let meta = load_second_exposure_into_session(&p, max_preview_dim.max(0) as u32, cs)?;
+        Ok(ok_json(&meta))
+    })();
+    match res {
+        Ok(s) => to_jstring(&mut env, &s),
+        Err(e) => to_jstring(&mut env, &err_json(e)),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeClearSecondExposure(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let s = match clear_second_exposure_in_session() {
+        Ok(v) => ok_json(&v),
+        Err(e) => err_json(e),
+    };
+    to_jstring(&mut env, &s)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeLoadDepthMap(
     mut env: JNIEnv,
     _cls: JClass,
@@ -1003,6 +1087,61 @@ mod tests {
             .expect("bake lut");
         assert!(lut_path.is_file());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ffi_double_exposure_all_three_modes() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let data_dir = repo_root.join("data");
+        let tmp = std::env::temp_dir().join(format!("sf_ffi_de_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let img1 = tmp.join("exp1.png");
+        let img2 = tmp.join("exp2.png");
+        let mut r1 = image::RgbImage::new(48, 32);
+        let mut r2 = image::RgbImage::new(48, 32);
+        for (x, y, px) in r1.enumerate_pixels_mut() {
+            *px = image::Rgb([(x * 5) as u8, 40, (y * 7) as u8]);
+        }
+        for (x, y, px) in r2.enumerate_pixels_mut() {
+            *px = image::Rgb([190, (y * 6) as u8, ((47 - x) * 4) as u8]);
+        }
+        r1.save(&img1).unwrap();
+        r2.save(&img2).unwrap();
+
+        let cat = init_session(&data_dir, &tmp.join("user")).expect("init ffi");
+        assert_eq!(cat["double_exposure_presets"].as_array().unwrap().len(), 8);
+        load_image_into_session(&img1, 48, WorkingColorSpace::AdobeRgb).expect("load exp1");
+        load_second_exposure_into_session(&img2, 48, WorkingColorSpace::AdobeRgb)
+            .expect("load exp2");
+
+        for mode in [
+            spektrafilm_studio::DoubleExposureMode::InCameraEmulsion,
+            spektrafilm_studio::DoubleExposureMode::NegativeSandwich,
+            spektrafilm_studio::DoubleExposureMode::PaperSplitPrint,
+        ] {
+            let mut rec = StudioRecipe::default();
+            rec.film_profile = "kodak_portra_400".into();
+            rec.runtime.film_render.grain.active = false;
+            rec.runtime.film_render.halation.active = false;
+            rec.double_exposure.active = true;
+            rec.double_exposure.mode = mode;
+            rec.double_exposure.exp1_filter = spektrafilm_studio::OpticalColorFilter::Red25;
+            rec.double_exposure.exp2_filter = spektrafilm_studio::OpticalColorFilter::Cyan;
+            let rjson = rec.to_json_pretty().unwrap();
+            let packet = render_preview_packet(&rjson, 48).expect("render double mode");
+            assert!(packet.len() > 12);
+        }
+
+        clear_second_exposure_in_session().expect("clear exp2");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

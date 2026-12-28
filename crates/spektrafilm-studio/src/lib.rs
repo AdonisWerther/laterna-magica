@@ -4,6 +4,7 @@
 pub mod analog_defects;
 pub mod catalog;
 pub mod chromatic_aberration;
+pub mod double_exposure;
 pub mod engine;
 pub mod i18n;
 pub mod inspect;
@@ -20,12 +21,14 @@ pub mod updater;
 pub mod vintage_bokeh;
 
 pub use catalog::{
-    BokehPreset, CaPreset, FilmFormatPreset, HalationPreset, LightLeakPreset, PaperFramePreset,
-    ProfileSummary, ScannerPreset, ScratchPreset, StarterLook, apply_stock_physical_defaults,
-    bokeh_presets, ca_presets, film_format_presets, frame_presets, halation_presets,
+    BokehPreset, CaPreset, DoubleExposurePreset, FilmFormatPreset, HalationPreset, LightLeakPreset,
+    PaperFramePreset, ProfileSummary, ScannerPreset, ScratchPreset, StarterLook,
+    apply_double_exposure_preset, apply_stock_physical_defaults, bokeh_presets, ca_presets,
+    double_exposure_presets, film_format_presets, frame_presets, halation_presets,
     light_leak_presets, prettify_profile_id, scanner_presets, scratch_presets, starter_looks,
     stock_rms_granularity,
 };
+pub use double_exposure::DoubleExposureContext;
 pub use engine::{FullFrameCoord, RenderResult, RenderSummary, StudioEngine};
 pub use i18n::{AppLanguage, ResolvedLanguage, detect_os_language, tr, tr_catalog, tr_fmt};
 pub use inspect::{ImageInspection, inspect_image};
@@ -35,11 +38,12 @@ pub use io::{
 };
 pub use recipe::{
     AnalogDefectsParams, BokehStyle, ChromaticAberrationParams, DefectPolarity, DepthSource,
-    ExportBackend, ExportFormat, ExportParams, FrameAspectRatio, FrameColorMode, FrameFitMode,
-    GrainStyleParams, LightLeakEdge, LightLeakParams, LutPlacement, LutStageParams,
+    DoubleExposureFitMode, DoubleExposureMode, DoubleExposureParams, ExportBackend, ExportFormat,
+    ExportParams, FrameAspectRatio, FrameColorMode, FrameFitMode, GrainStyleParams,
+    LightLeakEdge, LightLeakParams, LutPlacement, LutStageParams, OpticalColorFilter,
     PaperFrameParams, PaperSurfaceFinish, PreConditioningParams, RECIPE_SCHEMA_VERSION,
-    ReferenceGradeParams, ScannerFxParams, ScratchDustParams, StudioRecipe, VintageBokehParams,
-    WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,
+    ReferenceGradeParams, ScannerFxParams, ScratchDustParams, SplitzerMode, StudioRecipe,
+    VintageBokehParams, WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,
 };
 pub use reference_match::{
     ColorSignature, GrainSignature, HalationSignature, ProfileColorBank, ProfileFingerprint,
@@ -50,7 +54,10 @@ pub use reference_match::{
     measure_sharpness_score,
 };
 pub use store::{LutEntry, PresetSummary, UserStore};
-pub use tiled::{render_image_tiled, render_image_tiled_with_depth, required_spatial_overlap};
+pub use tiled::{
+    render_image_tiled, render_image_tiled_with_context, render_image_tiled_with_depth,
+    required_spatial_overlap,
+};
 pub use vintage_bokeh::{DepthEstimator, DepthMapBuf};
 pub use updater::{
     DEFAULT_UPSTREAM_REPOS, OverlayManifest, RemoteReleaseInfo, UpdateReport,

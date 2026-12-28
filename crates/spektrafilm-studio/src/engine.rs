@@ -24,13 +24,14 @@ use spektrafilm_math::precision::{from_f64, to_f64};
 use crate::analog_defects;
 use crate::catalog::ProfileSummary;
 use crate::chromatic_aberration;
+use crate::double_exposure::{self, DoubleExposureContext};
 use crate::io::{load_image, save_image};
 use crate::lut_bake;
 use crate::mode3;
 use crate::paper_frame;
 use crate::recipe::{
-    ExportBackend, LutPlacement, PreConditioningParams, StudioRecipe, WorkingColorSpace,
-    WorkflowMode,
+    DoubleExposureMode, ExportBackend, LutPlacement, PreConditioningParams, StudioRecipe,
+    WorkingColorSpace, WorkflowMode,
 };
 use crate::reference_match;
 use crate::scanner_fx;
@@ -311,6 +312,31 @@ impl StudioEngine {
         coord: Option<FullFrameCoord>,
         depth_map: Option<&DepthMapBuf>,
     ) -> Result<RenderResult> {
+        self.render_image_with_double_exposure(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            coord,
+            depth_map,
+            None,
+        )
+    }
+
+    /// Full-context render additionally supporting a physically simulated second exposure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_image_with_double_exposure(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        coord: Option<FullFrameCoord>,
+        depth_map: Option<&DepthMapBuf>,
+        second_exposure: Option<&DoubleExposureContext<'_>>,
+    ) -> Result<RenderResult> {
         self.render_image_internal(
             input_linear_rec2020,
             recipe,
@@ -319,6 +345,7 @@ impl StudioEngine {
             force_backend,
             coord,
             depth_map,
+            second_exposure,
             None,
             None,
         )?
@@ -339,6 +366,33 @@ impl StudioEngine {
         depth_map: Option<&DepthMapBuf>,
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<RenderResult>> {
+        self.render_image_cancellable_with_double_exposure(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            coord,
+            depth_map,
+            None,
+            cancel,
+        )
+    }
+
+    /// Cancellable render additionally supporting a physically simulated second exposure.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_image_cancellable_with_double_exposure(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        coord: Option<FullFrameCoord>,
+        depth_map: Option<&DepthMapBuf>,
+        second_exposure: Option<&DoubleExposureContext<'_>>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<RenderResult>> {
         self.render_image_internal(
             input_linear_rec2020,
             recipe,
@@ -347,6 +401,7 @@ impl StudioEngine {
             force_backend,
             coord,
             depth_map,
+            second_exposure,
             None,
             cancel,
         )
@@ -362,6 +417,7 @@ impl StudioEngine {
         force_backend: Option<ExportBackend>,
         coord: Option<FullFrameCoord>,
         depth_map: Option<&DepthMapBuf>,
+        second_exposure: Option<&DoubleExposureContext<'_>>,
         precomputed_ae_ev: Option<f32>,
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<RenderResult>> {
@@ -408,8 +464,15 @@ impl StudioEngine {
         let has_pre_film_fx = effective_recipe.vintage_bokeh.active
             || effective_recipe.chromatic_aberration.active
             || effective_recipe.analog_defects.light_leaks.active;
-        let hoisted_ae_ev = if !film_stage_active {
-            effective_recipe.runtime.camera.auto_exposure = false;
+        let de_params = effective_recipe.double_exposure.sanitized();
+        let de_active = de_params.active && second_exposure.is_some();
+
+        let hoisted_ae_ev = if !film_stage_active || de_active {
+            if de_active {
+                effective_recipe.runtime.camera.auto_exposure = false;
+            } else {
+                effective_recipe.runtime.camera.auto_exposure = false;
+            }
             None
         } else if let Some(ev) = precomputed_ae_ev {
             effective_recipe.runtime.camera.auto_exposure = false;
@@ -464,11 +527,94 @@ impl StudioEngine {
         }
 
         // 4. Pre-film Spectral Camera Light Leaks (linear BT.2020 BEFORE film H&D shoulder & halation!)
-        let pre_film_ready = analog_defects::apply_light_leaks(
+        let pre_film_exp1 = analog_defects::apply_light_leaks(
             &after_ca,
             &effective_recipe.analog_defects.light_leaks,
             eff_coord,
         );
+
+        // Prepare optional physically aligned Exposure 2 (and auto-balance EV metering when enabled)
+        let de_prepared: Option<(ImageBuf, ImageBuf)> = if let (true, Some(de_ctx)) = (de_active, second_exposure) {
+            let aligned_exp2 = double_exposure::sample_aligned_exposure2(
+                de_ctx.second_exposure,
+                eff_coord,
+                pre_film_exp1.width,
+                pre_film_exp1.height,
+                &de_params,
+            );
+            let rgb_to_xyz =
+                spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
+            let raw_ae1 = if de_params.auto_balance_ev {
+                de_ctx.precomputed_exp1_ae_ev.unwrap_or_else(|| {
+                    spektrafilm_core::stages::filming::measure_autoexposure_ev(
+                        &pre_film_exp1,
+                        &rgb_to_xyz,
+                        &effective_recipe.runtime.camera.auto_exposure_method,
+                    )
+                })
+            } else {
+                0.0
+            };
+            let raw_ae2 = if de_params.auto_balance_ev {
+                de_ctx.precomputed_exp2_ae_ev.unwrap_or_else(|| {
+                    spektrafilm_core::stages::filming::measure_autoexposure_ev(
+                        &aligned_exp2,
+                        &rgb_to_xyz,
+                        &effective_recipe.runtime.camera.auto_exposure_method,
+                    )
+                })
+            } else {
+                0.0
+            };
+
+            let (src1, ae1, src2, ae2) = if de_params.swap_exposures {
+                (&aligned_exp2, raw_ae2, &pre_film_exp1, raw_ae1)
+            } else {
+                (&pre_film_exp1, raw_ae1, &aligned_exp2, raw_ae2)
+            };
+
+            let p1 = double_exposure::prepare_single_exposure(
+                src1,
+                ae1,
+                de_params.exp1_ev,
+                de_params.sdr_highlight_expand,
+                de_params.exp1_filter,
+                de_params.exp1_filter_strength,
+                de_params.filter_factor_comp,
+                0.0,
+                eff_coord.full_long(),
+            );
+            let p2 = double_exposure::prepare_single_exposure(
+                src2,
+                ae2,
+                de_params.exp2_ev,
+                de_params.sdr_highlight_expand,
+                de_params.exp2_filter,
+                de_params.exp2_filter_strength,
+                de_params.filter_factor_comp,
+                de_params.redscale_exp2,
+                eff_coord.full_long(),
+            );
+
+            // Prevent Spektrafilm's internal auto-exposure from undoing deliberate EV ratios
+            effective_recipe.runtime.camera.auto_exposure = false;
+            Some((p1, p2))
+        } else {
+            None
+        };
+
+        let pre_film_ready = match (&de_prepared, de_params.mode) {
+            (Some((p1, p2)), DoubleExposureMode::InCameraEmulsion) => {
+                double_exposure::combine_in_camera_exposures(
+                    p1,
+                    p2,
+                    eff_coord,
+                    &de_params,
+                    !film_stage_active,
+                )
+            }
+            _ => pre_film_exp1,
+        };
 
         let loaded_lut = match (&effective_recipe.mode, &effective_recipe.lut.lut_id) {
             (WorkflowMode::Spektrafilm, _) => None,
@@ -495,10 +641,28 @@ impl StudioEngine {
             return Ok(None);
         }
 
+        // Helper for Modus B (Negative Sandwich) & Modus C (Paper Split-Print)
+        let darkroom_double_mode = de_prepared.is_some()
+            && matches!(
+                de_params.mode,
+                DoubleExposureMode::NegativeSandwich | DoubleExposureMode::PaperSplitPrint
+            );
+
         // 5. Core workflow branch
         let mut result_img = match effective_recipe.mode {
             WorkflowMode::Spektrafilm => {
-                if effective_recipe.film_active {
+                if darkroom_double_mode {
+                    let (p1, p2) = de_prepared.as_ref().unwrap();
+                    self.run_darkroom_double_exposure(
+                        p1,
+                        p2,
+                        &effective_recipe,
+                        &de_params,
+                        eff_coord,
+                        overlay_opt,
+                        &*backend,
+                    )?
+                } else if effective_recipe.film_active {
                     self.run_spektrafilm_core(
                         &pre_film_ready,
                         &effective_recipe,
@@ -512,7 +676,7 @@ impl StudioEngine {
             WorkflowMode::SpektrafilmPlusLut => {
                 let mut img = pre_film_ready;
                 if let Some(ref lut) = loaded_lut {
-                    if effective_recipe.lut.placement == LutPlacement::PreFilm {
+                    if effective_recipe.lut.placement == LutPlacement::PreFilm && !darkroom_double_mode {
                         img = apply_lut_to_linear_rec2020(
                             &img,
                             lut,
@@ -521,7 +685,40 @@ impl StudioEngine {
                         );
                     }
                 }
-                if effective_recipe.film_active {
+                if darkroom_double_mode {
+                    let (p1, p2) = de_prepared.as_ref().unwrap();
+                    let (lut_p1, lut_p2) = if let Some(ref lut) = loaded_lut {
+                        if effective_recipe.lut.placement == LutPlacement::PreFilm {
+                            (
+                                apply_lut_to_linear_rec2020(
+                                    p1,
+                                    lut,
+                                    effective_recipe.lut.input_space,
+                                    effective_recipe.lut.strength,
+                                ),
+                                apply_lut_to_linear_rec2020(
+                                    p2,
+                                    lut,
+                                    effective_recipe.lut.input_space,
+                                    effective_recipe.lut.strength,
+                                ),
+                            )
+                        } else {
+                            (p1.clone(), p2.clone())
+                        }
+                    } else {
+                        (p1.clone(), p2.clone())
+                    };
+                    img = self.run_darkroom_double_exposure(
+                        &lut_p1,
+                        &lut_p2,
+                        &effective_recipe,
+                        &de_params,
+                        eff_coord,
+                        overlay_opt,
+                        &*backend,
+                    )?;
+                } else if effective_recipe.film_active {
                     img = self.run_spektrafilm_core(&img, &effective_recipe, overlay_opt, &*backend)?;
                 }
                 if let Some(ref lut) = loaded_lut {
@@ -648,14 +845,47 @@ impl StudioEngine {
         overwrite: bool,
         depth_map: Option<&DepthMapBuf>,
     ) -> Result<RenderSummary> {
+        self.render_file_to_file_with_context(
+            input,
+            output,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            overwrite,
+            depth_map,
+            None,
+        )
+    }
+
+    /// Load an input file, render through `recipe` with optional external `DepthMapBuf` and/or
+    /// second-exposure image path, and save with ICC profile.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_file_to_file_with_context(
+        &self,
+        input: &Path,
+        output: &Path,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        overwrite: bool,
+        depth_map: Option<&DepthMapBuf>,
+        second_exposure_path: Option<&Path>,
+    ) -> Result<RenderSummary> {
         guard_non_destructive(input, output, overwrite)?;
         let fallback_space = recipe
             .input_color_space_override
             .unwrap_or(recipe.export.output_color_space);
         let loaded = load_image(input, fallback_space)?;
+        let second_loaded = match second_exposure_path {
+            Some(p) if recipe.double_exposure.active => Some(load_image(p, fallback_space)?),
+            _ => None,
+        };
+        let second_buf = second_loaded.as_ref().map(|l| &l.linear_rec2020);
         let long_dim = loaded.linear_rec2020.width.max(loaded.linear_rec2020.height);
         let rendered = if max_dim.is_none() && long_dim > 2560 {
-            crate::tiled::render_image_tiled_with_depth(
+            crate::tiled::render_image_tiled_with_context(
                 self,
                 &loaded.linear_rec2020,
                 recipe,
@@ -664,11 +894,13 @@ impl StudioEngine {
                 64,
                 force_backend,
                 depth_map,
+                second_buf,
                 None,
                 None,
             )?
         } else {
-            self.render_image_with_context(
+            let de_ctx = second_buf.map(DoubleExposureContext::new);
+            self.render_image_with_double_exposure(
                 &loaded.linear_rec2020,
                 recipe,
                 store,
@@ -676,6 +908,7 @@ impl StudioEngine {
                 force_backend,
                 None,
                 depth_map,
+                de_ctx.as_ref(),
             )?
         };
 
@@ -806,6 +1039,151 @@ impl StudioEngine {
             apply_grain_chroma_saturation(&mut out, color_sat);
             Ok(out)
         }
+    }
+
+    /// Execute darkroom double exposure modes B (`NegativeSandwich`, Beer-Lambert `D1 + D2`)
+    /// and C (`PaperSplitPrint`, linear additive enlarger paper irradiance before paper H&D curve).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn run_darkroom_double_exposure(
+        &self,
+        exp1_prep: &ImageBuf,
+        exp2_prep: &ImageBuf,
+        recipe: &StudioRecipe,
+        de: &crate::recipe::DoubleExposureParams,
+        coord: FullFrameCoord,
+        overlay_dir: Option<&Path>,
+        backend: &dyn ComputeBackend,
+    ) -> Result<ImageBuf> {
+        let film1_id = if recipe.film_profile.trim().is_empty() {
+            "kodak_portra_400"
+        } else {
+            recipe.film_profile.as_str()
+        };
+        let film1 = self
+            .load_profile_with_overlay(film1_id, overlay_dir)
+            .with_context(|| format!("failed to load film profile '{film1_id}'"))?;
+        let film2_id = de.second_film_profile.as_deref().unwrap_or(film1_id);
+        let film2 = self
+            .load_profile_with_overlay(film2_id, overlay_dir)
+            .unwrap_or_else(|_| film1.clone());
+
+        let effective_scan_film = if film1.is_positive() && !recipe.force_print_positive {
+            true
+        } else {
+            recipe.scan_film
+        };
+
+        let print_name = if effective_scan_film {
+            film1_id.to_string()
+        } else if let Some(ref p) = recipe.print_profile {
+            p.clone()
+        } else if let Some(ref target) = film1.info.target_print {
+            target.clone()
+        } else if film1.is_bw() {
+            "kodak_2302".to_string()
+        } else {
+            "kodak_portra_endura".to_string()
+        };
+        let print1 = if effective_scan_film {
+            film1.clone()
+        } else {
+            self.load_profile_with_overlay(&print_name, overlay_dir)
+                .with_context(|| format!("failed to load print profile '{print_name}'"))?
+        };
+
+        let effective_data_dir = overlay_dir
+            .filter(|ov| ov.join("luts").is_dir() && ov.join("filters").is_dir())
+            .unwrap_or(&self.data_dir);
+
+        let build_params = |scan_flag: bool, gamma_mult: f32, mono_override: bool| {
+            let mut p = recipe.runtime.clone();
+            p.io.input_color_space = "ITU-R BT.2020".to_string();
+            p.io.input_cctf_decoding = false;
+            p.io.output_color_space = "ITU-R BT.2020".to_string();
+            p.io.output_cctf_encoding = false;
+            p.io.output_gamut_compress.algorithm = "off".to_string();
+            p.io.scan_film = scan_flag;
+            p.io.crop = false;
+            p.io.upscale_factor = 1.0;
+            p.settings.preview_mode = false;
+            p.camera.auto_exposure = false;
+            p.camera.film_format_mm = p.camera.film_format_mm.clamp(4.0, 300.0);
+            p.film_render.density_curve_gamma = (p.film_render.density_curve_gamma * gamma_mult).clamp(0.4, 2.5);
+            if mono_override {
+                p.film_render.grain.monochrome = true;
+            }
+            p
+        };
+
+        let color_sat = recipe.grain_style.color_saturation.clamp(0.0, 1.5);
+        let mono_override = recipe.runtime.film_render.grain.active && !film1.is_bw() && color_sat <= 0.01;
+
+        let p1_params = build_params(effective_scan_film, 1.0, mono_override);
+        let mut pipe1 =
+            Pipeline::new_with_spectral(film1.clone(), print1.clone(), p1_params.clone(), effective_data_dir)
+                .unwrap_or_else(|e| {
+                    tracing::warn!("falling back to non-spectral pipeline1: {e}");
+                    Pipeline::new(film1.clone(), print1.clone(), p1_params.clone())
+                });
+        if mono_override {
+            pipe1.params.film_render.grain.monochrome = true;
+        }
+
+        let scan_film2 = if film2.is_positive() && !recipe.force_print_positive {
+            true
+        } else {
+            effective_scan_film
+        };
+        let p2_params = build_params(scan_film2, de.exp2_density_gamma, mono_override);
+        let print2 = if scan_film2 { film2.clone() } else { print1.clone() };
+        let mut pipe2 =
+            Pipeline::new_with_spectral(film2.clone(), print2.clone(), p2_params.clone(), effective_data_dir)
+                .unwrap_or_else(|e| {
+                    tracing::warn!("falling back to non-spectral pipeline2: {e}");
+                    Pipeline::new(film2.clone(), print2.clone(), p2_params.clone())
+                });
+        if mono_override {
+            pipe2.params.film_render.grain.monochrome = true;
+        }
+
+        let d1 = pipe1.film_to_density(exp1_prep, backend);
+        let d2 = pipe2.film_to_density(exp2_prep, backend);
+
+        let mut out = match de.mode {
+            DoubleExposureMode::NegativeSandwich => {
+                // Beer-Lambert optical density stacking: D_total = w1*m1*D1 + w2*m2*D2
+                let d_total = double_exposure::combine_sandwich_densities(&d1, &d2, coord, de);
+                let extra_base = (de.sandwich_base_layers - 1.0).max(0.0) as f64;
+                pipe1.print_and_scan_from_density(
+                    &d_total,
+                    extra_base,
+                    de.darkroom_enlarger_comp_ev as f64,
+                    backend,
+                )
+            }
+            DoubleExposureMode::PaperSplitPrint => {
+                if effective_scan_film {
+                    // Positive slide guard: combine linearly scanned positive projections so slides never invert!
+                    let s1 = pipe1.print_and_scan_from_density(&d1, 0.0, 0.0, backend);
+                    let s2 = pipe2.print_and_scan_from_density(&d2, 0.0, 0.0, backend);
+                    double_exposure::combine_paper_exposures(&s1, &s2, coord, de)
+                } else {
+                    // Negative split-print: sum linear enlarger paper irradiances before paper H&D curve
+                    let raw_p1 = pipe1.expose_paper_linear_raw(&d1, backend);
+                    let raw_p2 = pipe2.expose_paper_linear_raw(&d2, backend);
+                    let raw_total = double_exposure::combine_paper_exposures(&raw_p1, &raw_p2, coord, de);
+                    pipe1.develop_paper_and_scan(&raw_total, backend)
+                }
+            }
+            DoubleExposureMode::InCameraEmulsion => {
+                unreachable!("InCameraEmulsion handled before run_darkroom_double_exposure")
+            }
+        };
+
+        if recipe.runtime.film_render.grain.active && !film1.is_bw() && color_sat > 0.01 && (color_sat - 1.0).abs() >= 0.01 {
+            apply_grain_chroma_saturation(&mut out, color_sat);
+        }
+        Ok(out)
     }
 }
 

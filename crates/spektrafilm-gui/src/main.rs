@@ -25,13 +25,13 @@ use spektrafilm_gui::theme::{self, StudioThemeConfig};
 use spektrafilm_lut::sanitize_lumix_filename;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DepthMapBuf, DepthSource, ExportBackend, ExportFormat, LoadedImage, ReferenceMatchOptions,
-    ReferenceMatchReport, RemoteReleaseInfo, ResolvedLanguage, StudioEngine, StudioRecipe,
-    UserStore, WorkingColorSpace, analyze_reference_image, check_github_latest_release,
-    download_and_install_release, encode_linear_rec2020_to_space, import_profile_json,
-    import_spektrafilm_archive, import_spektrafilm_directory, is_raw_extension, load_image,
-    match_reference_look, render_image_tiled_with_depth, reset_overlay, rollback_overlay,
-    save_image, tr, tr_fmt,
+    DepthMapBuf, DepthSource, DoubleExposureContext, ExportBackend, ExportFormat, LoadedImage,
+    ReferenceMatchOptions, ReferenceMatchReport, RemoteReleaseInfo, ResolvedLanguage, StudioEngine,
+    StudioRecipe, UserStore, WorkingColorSpace, analyze_reference_image,
+    check_github_latest_release, download_and_install_release, encode_linear_rec2020_to_space,
+    import_profile_json, import_spektrafilm_archive, import_spektrafilm_directory,
+    is_raw_extension, load_image, match_reference_look, render_image_tiled_with_context,
+    reset_overlay, rollback_overlay, save_image, tr, tr_fmt,
 };
 
 const PREVIEW_MAX_DIM: u32 = 1600;
@@ -59,6 +59,12 @@ enum WorkerMsg {
         report: Box<ReferenceMatchReport>,
         thumb: ColorImage,
     },
+    SecondExposureLoaded {
+        path: PathBuf,
+        loaded: Box<LoadedImage>,
+        preview_buf: Arc<ImageBuf>,
+        thumb: ColorImage,
+    },
     Error(String),
 }
 
@@ -68,6 +74,7 @@ struct PreviewRequest {
     recipe: StudioRecipe,
     store: UserStore,
     depth_map: Option<Arc<DepthMapBuf>>,
+    second_exposure: Option<Arc<ImageBuf>>,
     cancel: Arc<AtomicBool>,
     lang: ResolvedLanguage,
     ctx: egui::Context,
@@ -79,6 +86,8 @@ struct SpektrafilmStudioApp {
     loaded_image: Option<Arc<LoadedImage>>,
     preview_input: Option<Arc<ImageBuf>>,
     depth_map: Option<(PathBuf, Arc<DepthMapBuf>)>,
+    second_exposure_loaded: Option<Arc<LoadedImage>>,
+    second_exposure_preview: Option<Arc<ImageBuf>>,
     original_tex: Option<TextureHandle>,
     processed_tex: Option<TextureHandle>,
     histogram: Option<PreviewHistogram>,
@@ -151,7 +160,8 @@ impl SpektrafilmStudioApp {
                         }
 
                         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                            worker_engine.render_image_cancellable(
+                            let de_ctx = req.second_exposure.as_deref().map(DoubleExposureContext::new);
+                            worker_engine.render_image_cancellable_with_double_exposure(
                                 &req.input,
                                 &req.recipe,
                                 &req.store,
@@ -159,6 +169,7 @@ impl SpektrafilmStudioApp {
                                 Some(ExportBackend::GpuF32),
                                 None,
                                 req.depth_map.as_deref(),
+                                de_ctx.as_ref(),
                                 Some(&req.cancel),
                             )
                         }));
@@ -208,6 +219,8 @@ impl SpektrafilmStudioApp {
             loaded_image: None,
             preview_input: None,
             depth_map: None,
+            second_exposure_loaded: None,
+            second_exposure_preview: None,
             original_tex: None,
             processed_tex: None,
             histogram: None,
@@ -367,6 +380,7 @@ impl SpektrafilmStudioApp {
         let recipe = self.state.recipe.clone();
         let store = self.state.store.clone();
         let depth_map = self.depth_map.as_ref().map(|(_, dm)| dm.clone());
+        let second_exposure = self.second_exposure_preview.clone();
         let lang = self.state.lang();
         self.state.preview_dirty = false;
         self.state.preview_rendering = true;
@@ -382,6 +396,7 @@ impl SpektrafilmStudioApp {
             recipe,
             store,
             depth_map,
+            second_exposure,
             cancel,
             lang,
             ctx,
@@ -396,6 +411,16 @@ impl SpektrafilmStudioApp {
         let input_path = self.state.current_image_path.clone();
         let depth_path = self.depth_map.as_ref().map(|(p, _)| p.clone());
         let depth_buf = self.depth_map.as_ref().map(|(_, dm)| dm.clone());
+        let second_path = if self.state.recipe.double_exposure.active {
+            self.state.second_exposure_path.clone()
+        } else {
+            None
+        };
+        let second_buf = if self.state.recipe.double_exposure.active {
+            self.second_exposure_loaded.clone()
+        } else {
+            None
+        };
         let engine = self.engine.clone();
         let recipe = self.state.recipe.clone();
         let store = self.state.store.clone();
@@ -419,6 +444,7 @@ impl SpektrafilmStudioApp {
                         engine.data_dir(),
                         store.root(),
                         depth_path.as_deref(),
+                        second_path.as_deref(),
                         &cancel,
                         lang,
                     ) {
@@ -456,7 +482,7 @@ impl SpektrafilmStudioApp {
             };
 
             let render_res = if long_dim > 2560 {
-                render_image_tiled_with_depth(
+                render_image_tiled_with_context(
                     &engine,
                     &loaded.linear_rec2020,
                     &recipe,
@@ -465,11 +491,15 @@ impl SpektrafilmStudioApp {
                     64,
                     None,
                     depth_buf.as_deref(),
+                    second_buf.as_ref().map(|l| &l.linear_rec2020),
                     Some(&cancel),
                     Some(&on_prog),
                 )
             } else {
-                engine.render_image_with_context(
+                let de_ctx = second_buf
+                    .as_ref()
+                    .map(|l| DoubleExposureContext::new(&l.linear_rec2020));
+                engine.render_image_with_double_exposure(
                     &loaded.linear_rec2020,
                     &recipe,
                     &store,
@@ -477,6 +507,7 @@ impl SpektrafilmStudioApp {
                     None,
                     None,
                     depth_buf.as_deref(),
+                    de_ctx.as_ref(),
                 )
             };
 
@@ -638,6 +669,40 @@ impl SpektrafilmStudioApp {
                 }
                 Err(e) => {
                     let _ = tx.send(WorkerMsg::Error(format!("{e:#}")));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_load_second_exposure(&mut self, path: PathBuf, ctx: egui::Context) {
+        let fallback_cs = self.state.recipe.export.output_color_space;
+        let tx = self.tx.clone();
+        let lang = self.state.lang();
+        std::thread::spawn(move || {
+            match load_image(&path, fallback_cs) {
+                Ok(loaded) => {
+                    let preview_buf = Arc::new(spektrafilm_studio::engine::resize_max_dim(
+                        &loaded.linear_rec2020,
+                        PREVIEW_MAX_DIM,
+                    ));
+                    let thumb_buf =
+                        spektrafilm_studio::engine::resize_max_dim(&loaded.linear_rec2020, 320);
+                    let thumb = imagebuf_to_egui_color_image(&thumb_buf);
+                    let _ = tx.send(WorkerMsg::SecondExposureLoaded {
+                        path,
+                        loaded: Box::new(loaded),
+                        preview_buf,
+                        thumb,
+                    });
+                }
+                Err(e) => {
+                    let es = format!("{e:#}");
+                    let _ = tx.send(WorkerMsg::Error(tr_fmt(
+                        lang,
+                        "status.err_load_image",
+                        &[("error", &es)],
+                    )));
                 }
             }
             ctx.request_repaint();
@@ -806,6 +871,31 @@ impl SpektrafilmStudioApp {
                             &[("film", &film), ("score", &score), ("ms", &ms)],
                         );
                     }
+                }
+                WorkerMsg::SecondExposureLoaded {
+                    path,
+                    loaded,
+                    preview_buf,
+                    thumb,
+                } => {
+                    let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    self.state.second_exposure_dims = Some((
+                        loaded.metadata.original_width,
+                        loaded.metadata.original_height,
+                    ));
+                    self.state.second_exposure_path = Some(path);
+                    self.state.second_exposure_thumb_tex = Some(ctx.load_texture(
+                        "second_exposure_thumb",
+                        thumb,
+                        TextureOptions::LINEAR,
+                    ));
+                    self.second_exposure_loaded = Some(Arc::from(loaded));
+                    self.second_exposure_preview = Some(preview_buf);
+                    self.state.recipe.double_exposure.active = true;
+                    self.state.status_message = self
+                        .state
+                        .tr_fmt("double.status_loaded", &[("name", &fname)]);
+                    self.state.mark_dirty();
                 }
                 WorkerMsg::Error(err) => {
                     self.busy_export = false;
@@ -1224,6 +1314,29 @@ impl SpektrafilmStudioApp {
                     self.state.error_message = Some(format!("{e:#}"));
                 }
             }
+            PanelAction::LoadSecondExposureDialog => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter(
+                        tr(lang, "dialog.filter_photos_raw"),
+                        &[
+                            "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw",
+                            "cr2", "cr3", "nef", "orf",
+                        ],
+                    )
+                    .pick_file()
+                {
+                    self.spawn_load_second_exposure(path, ctx.clone());
+                }
+            }
+            PanelAction::ClearSecondExposure => {
+                self.second_exposure_loaded = None;
+                self.second_exposure_preview = None;
+                self.state.second_exposure_path = None;
+                self.state.second_exposure_dims = None;
+                self.state.second_exposure_thumb_tex = None;
+                self.state.recipe.double_exposure.active = false;
+                self.state.mark_dirty();
+            }
         }
     }
 }
@@ -1569,6 +1682,7 @@ fn run_f64_subprocess(
     data_dir: &Path,
     user_dir: &Path,
     depth_map: Option<&Path>,
+    second_exposure: Option<&Path>,
     cancel: &AtomicBool,
     lang: ResolvedLanguage,
 ) -> anyhow::Result<()> {
@@ -1598,6 +1712,9 @@ fn run_f64_subprocess(
         .stderr(Stdio::piped());
     if let Some(dp) = depth_map {
         cmd.arg(os_flag_path("--depth-map", dp));
+    }
+    if let Some(sp) = second_exposure {
+        cmd.arg(os_flag_path("--second-exposure", sp));
     }
     #[cfg(windows)]
     {
@@ -1743,7 +1860,7 @@ fn main() -> eframe::Result<()> {
     let initial_file = std::env::args().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Laterna Magica v1.0.0")
+            .with_title("Laterna Magica v1.0.1")
             .with_icon(Arc::new(theme::load_app_icon()))
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([680.0, 480.0])
