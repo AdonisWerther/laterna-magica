@@ -27,6 +27,8 @@ It turns camera RAWs (`.RW2`, `.DNG`, `.ARW`, `.CR2`/`.CR3`, `.NEF`, `.ORF`), sm
 - **90 Bundled Spectral Film & Paper Profiles** — Kodak Portra / Gold / Ektar / Vision3 / Double-X, Fujifilm Provia / Velvia / Pro 400H / Superia / Eterna, Ilford HP5 / Delta / FP4, CineStill & LomoChrome (`[APPROX]`), plus real Kodak Endura & Fujifilm Crystal Archive papers. Positive slide films automatically scan directly without color inversion.
 - **12 Physical Film Formats (`8mm` to `8×10"`)** — Scales AgX silver-halide grain, dye-cloud softness, emulsion scatter, halation radius, and lens optics authentically from Regular 8 / Super 8 / 16mm / Super 16 / Half-Frame / Super 35 / 35mm up to 6×6, 6×7, 6×9, 4×5", and 8×10".
 - **Vintage Optics & Analog Imperfections** — Physical Swirly & Vintage Bokeh (Helios 44-2, Petzval 85mm, Trioplan 100mm soap-bubble, Anamorphic 2×, Fast 50mm f/1.1) with interactive focus-point picking & external depth-map support, 7-tap spectral Chromatic Aberration + LoCA, 4 real camera diffusion filters, pre-film spectral Light Leaks, and post-film per-photo randomized Scratches, Dust & Hair fibers.
+- **Physical & Chemical Double Exposure (`Double` tab)** — Three physically modeled analog modes (**In-Camera Emulsion**, **Negative Sandwich**, and **Paper Split-Print**) with Schwarzschild reciprocity failure (LIRF), non-commutative intermittency & Clayden effects, pre-flash fog, Redscale inverted emulsion, 10 spectral color gels, Splitzer masks, full 90-stock Film 2 selection in darkroom modes, and 8 curated presets.
+- **Hybrid Analog Reference Look Match (`Match` tab)** — Offline blind analysis of an analog reference photograph (exposure- and scene-area-invariant color/tint, ESF softness, grain, and radial halation), natural-gamut profile-bank matching with Top-3 `hanatos2025` re-evaluation, and pointwise OKLab residual grading.
 - **Photo Paper Frames & Instant Film** — Real measured paper-base borders, gallery baryta mounts, and **Polaroid 600 / SX-70** & **Instax Mini / Square / Wide** frames rendered at full native photo resolution.
 - **100% Original Resolution & Color Management** — Linear `ITU-R BT.2020` internal pipeline with tiled zero-seam full-resolution export, **Adobe RGB (1998)** (default) and **sRGB** output with embedded ICC profiles, plus `f64` CPU reference export (`spektrafilm-f64.exe`) on Windows.
 - **Lumix S9 / LUMIX Lab LUT Pipeline** — Import `.cube` and `.vlt` LUTs, combine them with physical film/optics at full resolution, or bake 33³ `.cube` camera LUTs directly for Real-Time LUT on Lumix cameras.
@@ -36,23 +38,23 @@ It turns camera RAWs (`.RW2`, `.DNG`, `.ARW`, `.CR2`/`.CR3`, `.NEF`, `.ORF`), sm
 
 ---
 
-## Downloads & Installation (v1.0.0)
+## Downloads & Installation (v1.0.1)
 
 Grab the latest release from the [Releases page](https://github.com/AdonisWerther/laterna-magica/releases/latest):
 
 ### Windows (x64 Portable)
-1. Download `LaternaMagica-v1.0.0-win64-portable.zip`.
+1. Download `LaternaMagica-v1.0.1-win64-portable.zip`.
 2. Extract the archive anywhere (no installer required; user presets, LUTs & UI settings stay portable inside `user/`).
 3. Launch `LaternaMagica.exe` (keep `spektrafilm-f64.exe`, `spektrafilm-cli.exe`, `data/`, and the bundled `.dll` files in the same folder).
 
 ### Android (`arm64-v8a`, Android 10+)
-1. Download `LaternaMagica-v1.0.0-android-arm64.apk` onto your phone (tested on Samsung Galaxy S24).
+1. Download `LaternaMagica-v1.0.1-android-arm64.apk` onto your phone (tested on Samsung Galaxy S24).
 2. Install the APK (enable *"Install unknown apps"* for your browser/file manager if prompted).
 3. Exported full-resolution photos are saved directly to `Pictures/LaternaMagica/` with embedded ICC profiles.
 
 ### Verify Checksums
 ```powershell
-Get-FileHash LaternaMagica-v1.0.0-win64-portable.zip, LaternaMagica-v1.0.0-android-arm64.apk -Algorithm SHA256
+Get-FileHash LaternaMagica-v1.0.1-win64-portable.zip, LaternaMagica-v1.0.1-android-arm64.apk -Algorithm SHA256
 ```
 Compare against `SHA256SUMS.txt` attached to the release.
 
@@ -68,15 +70,15 @@ Compare against `SHA256SUMS.txt` attached to the release.
 ### Windows Portable Build & Tests
 ```powershell
 cargo test --workspace
-powershell.exe -ExecutionPolicy Bypass -File .\scripts\package_windows.ps1 -Version 1.0.0
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\package_windows.ps1 -Version 1.0.1
 ```
-Outputs `dist\LaternaMagica-win64\LaternaMagica.exe` and `dist\LaternaMagica-v1.0.0-win64-portable.zip`.
+Outputs `dist\LaternaMagica-win64\LaternaMagica.exe` and `dist\LaternaMagica-v1.0.1-win64-portable.zip`.
 
 ### Android `arm64-v8a` APK Build
 ```powershell
-powershell.exe -ExecutionPolicy Bypass -File .\scripts\build_android.ps1 -Version 1.0.0
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\build_android.ps1 -Version 1.0.1
 ```
-Outputs `dist\LaternaMagica-v1.0.0-android-arm64.apk` (uses `assembleRelease` automatically when release signing properties or `LATERNA_KEYSTORE_PATH` are configured; pass `-DebugBuild` for local debug builds).
+Outputs `dist\LaternaMagica-v1.0.1-android-arm64.apk` (uses `assembleRelease` automatically when release signing properties or `LATERNA_KEYSTORE_PATH` are configured; pass `-DebugBuild` for local debug builds).
 
 ---
 

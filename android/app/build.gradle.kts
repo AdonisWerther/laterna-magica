@@ -35,8 +35,8 @@ android {
         applicationId = "de.spektrafilm.studio"
         minSdk = 29 // Android 10+ (clean MediaStore without legacy storage permissions)
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 101
+        versionName = "1.0.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

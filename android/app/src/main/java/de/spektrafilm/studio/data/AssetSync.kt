@@ -9,7 +9,7 @@ import java.io.File
  */
 object AssetSync {
     private const val ASSET_ROOT = "spektrafilm_data"
-    private const val MARKER_VERSION = "v2_2026_12"
+    private const val MARKER_VERSION = "v1.0.1"
 
     fun ensureBundledDataExtracted(context: Context): Pair<File, File> {
         val dataDir = File(context.filesDir, "data")

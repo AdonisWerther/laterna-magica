@@ -2,6 +2,17 @@
 
 All notable changes to **Laterna Magica** are documented in this file.
 
+## [1.0.1] - 2026-12-28
+
+### Added
+- **Physical & Chemical Double Exposure (`Double` / `Doppel` tab, Windows & Android):** Three physically modeled analog double-exposure modes — **In-Camera Emulsion**, **Negative Sandwich** (Beer-Lambert stacked densities & extra orange-mask base attenuation), and **Paper Split-Print** (linear enlarger irradiance sum) — featuring Schwarzschild reciprocity failure (LIRF) with channel shift, non-commutative intermittency & Clayden latent-image effects, uniform pre-flash fog, Redscale inverted emulsion, 10 spectral color gels, Splitzer masks, full 90-stock Film 2 selection in darkroom modes, 8 curated presets, zero-seam tiled full-resolution export, `--second-exposure` support in CLI / `spektrafilm-f64` / MCP, and +87 localized keys across DE/EN/FR/ES/IT (944 total keys).
+- **Hybrid Analog Reference Look Match (`Match` tab, Windows & Android):** Offline blind analysis of reference photographs (exposure- and scene-area-invariant color/tint, frame-normalized ESF softness, grain, and radial halation), cached natural-gamut `v2` profile bank matching with Top-3 `hanatos2025` re-evaluation, pointwise OKLab residual grade, plus CLI `match-reference` and MCP `match_analog_reference`.
+- **Android Lumix S9 `.cube` LUT Export & Asset Sync:** In-app V-Log/sRGB/Adobe RGB 17³/33³ `.cube` LUT export dialog via SAF, and bumped asset sync marker (`v1.0.1`) so in-place Android upgrades from `v1.0.0` automatically re-extract synced data.
+
+### Fixed
+- **GPU Beer-Lambert `NaN` Sanitization:** Guarded `base_density[wl]` and `print_illuminant[wl]` finiteness when scaling extra negative base layers in `print_and_scan_from_density`, eliminating solid-whiteout renders on `wgpu` in Negative Sandwich mode.
+- **CI & GPU Limits:** Guarded the `wgpu` 1024-thread workgroup limit and fixed Android CI `sdkmanager` discovery.
+
 ## [1.0.0] - 2026-12-26
 
 ### Added

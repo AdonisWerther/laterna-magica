@@ -225,7 +225,7 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
                 );
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Laterna Magica v1.0.0")
+                    RichText::new("Laterna Magica v1.0.1")
                         .strong()
                         .size(18.0)
                         .color(state.theme.c_text()),
