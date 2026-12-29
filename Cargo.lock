@@ -3988,6 +3988,7 @@ dependencies = [
  "spektrafilm-lut",
  "spektrafilm-math",
  "spektrafilm-studio",
+ "spektrafilm-video",
  "tiff 0.10.3",
  "tracing",
  "tracing-subscriber",
@@ -4129,6 +4130,20 @@ dependencies = [
  "tiff 0.10.3",
  "tracing",
  "zip",
+]
+
+[[package]]
+name = "spektrafilm-video"
+version = "1.0.1"
+dependencies = [
+ "anyhow",
+ "rayon",
+ "serde",
+ "serde_json",
+ "spektrafilm-core",
+ "spektrafilm-math",
+ "spektrafilm-studio",
+ "tracing",
 ]
 
 [[package]]

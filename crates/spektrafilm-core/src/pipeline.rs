@@ -1209,7 +1209,7 @@ impl Pipeline {
                     g.uniformity[2] as f32,
                 ],
                 n_sub_layers: n_sub,
-                base_seed: 0,
+                base_seed: g.seed,
                 grain_blur: g.blur,
                 sublayer_scales,
                 dye_cloud_blur_px,

@@ -175,6 +175,7 @@ fn apply_color_preserving_spektrafilm_grain(
         gr.mult_usm,
         gr.n_sub_layers.clamp(1, 3),
         effective_mono,
+        gr.seed,
         backend,
     );
 

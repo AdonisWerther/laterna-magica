@@ -1,0 +1,15 @@
+[package]
+name = "spektrafilm-video"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+spektrafilm-studio.workspace = true
+spektrafilm-math.workspace = true
+spektrafilm-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+rayon.workspace = true
+tracing.workspace = true

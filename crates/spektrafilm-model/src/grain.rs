@@ -220,6 +220,7 @@ pub fn apply_grain_to_density(
         [0.0, 0.0],
         n_sub_layers,
         monochrome,
+        0,
         backend,
     )
 }
@@ -245,6 +246,7 @@ pub fn apply_grain_to_density_full(
     mult_usm: [f32; 2],
     n_sub_layers: u32,
     monochrome: bool,
+    base_seed: u32,
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     let stage_timings = stage_timings_enabled();
@@ -285,7 +287,7 @@ pub fn apply_grain_to_density_full(
             for sl in 0..n_sub {
                 let npp_sl = (base_n_particles / sl_scales[sl as usize]).max(0.5);
                 let seed_ch = if monochrome { 0 } else { ch as u64 };
-                let seed = seed_ch + (sl as u64) * 10;
+                let seed = (base_seed as u64) + seed_ch + (sl as u64) * 10;
                 let g = layer_particle_model(
                     &density_ch,
                     w,
@@ -307,7 +309,7 @@ pub fn apply_grain_to_density_full(
             }
 
             if micro_strength > 0.001 && micro_cell_px >= 0.5 {
-                let m_seed = if monochrome { 101 } else { ch as u32 + 101 };
+                let m_seed = base_seed.wrapping_add(if monochrome { 101 } else { ch as u32 + 101 });
                 apply_micro_structure_channel(
                     &mut grain_sum,
                     w,

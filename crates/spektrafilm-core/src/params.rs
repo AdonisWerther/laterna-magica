@@ -190,6 +190,10 @@ pub struct GrainParams {
     pub active: bool,
     #[serde(default = "default_true")]
     pub sublayers_active: bool,
+    /// Deterministic grain seed (0 preserves the original still-photo pattern).
+    /// Animated video pipelines can advance this per frame for boiling grain.
+    #[serde(default)]
+    pub seed: u32,
     // f64 to preserve Python JSON precision through the Poisson/Binomial
     // RNG pipeline — the f32 truncation of these values shifts the
     // Poisson lambda by ~5e-8 and produces a different RNG stream.
@@ -241,6 +245,7 @@ impl Default for GrainParams {
         Self {
             active: true,
             sublayers_active: true,
+            seed: 0,
             agx_particle_area_um2: 0.2,
             agx_particle_scale: [1.6, 1.6, 3.2],
             agx_particle_scale_layers: [2.0, 1.0, 0.5],

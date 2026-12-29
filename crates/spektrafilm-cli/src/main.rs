@@ -16,6 +16,10 @@ use spektrafilm_studio::{
     StudioRecipe, UserStore, WorkingColorSpace, analyze_reference_image, compose_matched_recipe,
     inspect_image, load_image as studio_load_image, match_reference_look,
 };
+use spektrafilm_video::{
+    AudioMode, ClipRange, EncodeConfig, TemporalParams, VideoRenderConfig, probe_video_file,
+    render_video_file,
+};
 
 #[derive(Parser)]
 #[command(
@@ -262,6 +266,81 @@ enum Commands {
         /// Optional path to the portable user library directory.
         #[arg(long)]
         user_dir: Option<PathBuf>,
+    },
+    /// Inspect a video clip (dimensions after auto-rotation, frame rate, frames, audio, color tags).
+    VideoProbe {
+        /// Input video file.
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Optional directory containing ffmpeg and ffprobe.
+        #[arg(long)]
+        ffmpeg_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render a video clip through the Laterna Magica look + temporal film pipeline.
+    RenderVideo {
+        /// Input video file.
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Output video file (e.g. mp4, mov, mkv).
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Path to a .sfrecipe.json look recipe.
+        #[arg(long)]
+        recipe: Option<PathBuf>,
+        /// Saved look preset ID from the portable user library.
+        #[arg(long)]
+        preset: Option<String>,
+        /// Optional TemporalParams JSON file (film breath, gate weave, film damage, grain animation).
+        #[arg(long)]
+        motion: Option<PathBuf>,
+        /// First source frame to render (default 0).
+        #[arg(long, default_value_t = 0)]
+        start_frame: u64,
+        /// Number of frames to render (default: until end of clip).
+        #[arg(long)]
+        frame_count: Option<u64>,
+        /// Optional max long-edge dimension for faster preview exports.
+        #[arg(long)]
+        max_dim: Option<u32>,
+        /// Override compute backend (gpu or cpu-f64).
+        #[arg(long)]
+        backend: Option<String>,
+        /// FFmpeg video encoder (default libx264; e.g. libx265, prores_ks).
+        #[arg(long, default_value = "libx264")]
+        video_codec: String,
+        /// Constant-rate-factor quality for codecs that support CRF.
+        #[arg(long, default_value_t = 18)]
+        crf: u32,
+        /// Speed/efficiency preset for libx264/libx265.
+        #[arg(long, default_value = "medium")]
+        encoder_preset: String,
+        /// Output pixel format (default yuv420p).
+        #[arg(long, default_value = "yuv420p")]
+        pixel_format: String,
+        /// Export without copying the source audio stream.
+        #[arg(long)]
+        no_audio: bool,
+        /// Meter camera auto-exposure on every frame instead of locking it to the first frame.
+        #[arg(long)]
+        per_frame_auto_exposure: bool,
+        /// Allow overwriting an existing output file.
+        #[arg(long)]
+        overwrite: bool,
+        /// Optional directory containing ffmpeg and ffprobe.
+        #[arg(long)]
+        ffmpeg_dir: Option<PathBuf>,
+        /// Path to the data directory.
+        #[arg(long, default_value = "data")]
+        data_dir: PathBuf,
+        /// Optional path to the portable user library directory.
+        #[arg(long)]
+        user_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON summary.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -608,6 +687,141 @@ fn main() -> Result<()> {
                         );
                     }
                 }
+            }
+        }
+        Commands::VideoProbe {
+            input,
+            ffmpeg_dir,
+            json: as_json,
+        } => {
+            let info = probe_video_file(&input, ffmpeg_dir.as_deref())?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&info)?);
+            } else {
+                println!(
+                    "{}: {}x{} @ {} fps, {} frames, codec={:?}, rotation={}°, audio={} ({:?}), HDR={}",
+                    input.display(),
+                    info.width,
+                    info.height,
+                    info.fps,
+                    info.frame_count
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    info.video_codec,
+                    info.rotation_deg,
+                    info.has_audio,
+                    info.audio_codec,
+                    info.is_hdr()
+                );
+            }
+        }
+        Commands::RenderVideo {
+            input,
+            output,
+            recipe,
+            preset,
+            motion,
+            start_frame,
+            frame_count,
+            max_dim,
+            backend,
+            video_codec,
+            crf,
+            encoder_preset,
+            pixel_format,
+            no_audio,
+            per_frame_auto_exposure,
+            overwrite,
+            ffmpeg_dir,
+            data_dir,
+            user_dir,
+            json: as_json,
+        } => {
+            let data_dir = resolve_data_dir(&data_dir);
+            let store = resolve_user_store(user_dir);
+            let force_backend = match backend.as_deref() {
+                Some("gpu") | Some("gpu_f32") => Some(ExportBackend::GpuF32),
+                Some("cpu") | Some("cpu-f64") | Some("cpu_f64") => Some(ExportBackend::CpuF64),
+                Some(other) => bail!("unknown backend '{other}' (expected gpu or cpu-f64)"),
+                None => None,
+            };
+            let engine = if force_backend == Some(ExportBackend::CpuF64) {
+                StudioEngine::new_cpu_only(&data_dir)?
+            } else {
+                StudioEngine::new(&data_dir)?
+            };
+            let look = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
+            let temporal = match motion.as_deref() {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path).with_context(|| {
+                        format!("failed to read motion file '{}'", path.display())
+                    })?;
+                    serde_json::from_str::<TemporalParams>(&text).with_context(|| {
+                        format!("failed to parse TemporalParams JSON '{}'", path.display())
+                    })?
+                }
+                None => TemporalParams::default(),
+            };
+            let config = VideoRenderConfig {
+                temporal,
+                range: ClipRange::new(start_frame, frame_count),
+                max_dim,
+                backend: force_backend,
+                encode: EncodeConfig {
+                    video_codec,
+                    crf: Some(crf),
+                    preset: Some(encoder_preset),
+                    pixel_format,
+                    extra_args: Vec::new(),
+                },
+                audio: if no_audio {
+                    AudioMode::None
+                } else {
+                    AudioMode::Copy
+                },
+                overwrite,
+                stabilize_auto_exposure: !per_frame_auto_exposure,
+                ffmpeg_dir,
+            };
+            let summary = render_video_file(
+                &input,
+                &output,
+                &look,
+                &config,
+                &engine,
+                &store,
+                None,
+                |progress| {
+                    if as_json {
+                        return;
+                    }
+                    let done = progress.output_frame + 1;
+                    let should_print = done == 1
+                        || (done as usize) % 25 == 0
+                        || progress.total_frames == Some(done);
+                    if should_print {
+                        match progress.total_frames {
+                            Some(total) => eprintln!("video frame {done}/{total}"),
+                            None => eprintln!("video frame {done}"),
+                        }
+                    }
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "Rendered video {} -> {} ({}x{}, {} frames @ {} fps, audio_copied={}, {:.1} s, {} ms)",
+                    summary.input,
+                    summary.output,
+                    summary.output_width,
+                    summary.output_height,
+                    summary.frames_rendered,
+                    summary.fps,
+                    summary.audio_copied,
+                    summary.duration_secs,
+                    summary.elapsed_ms
+                );
             }
         }
     }

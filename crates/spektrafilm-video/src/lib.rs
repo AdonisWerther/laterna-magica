@@ -1,0 +1,37 @@
+//! Clip-based video processing pipeline for Laterna Magica.
+//!
+//! The crate wraps the existing still-photo look engine (`StudioEngine`) with:
+//! * FFmpeg-CLI backed probing, 16-bit raw-frame decoding and encoding,
+//! * frame-exact clip trimming and timeline mapping,
+//! * temporal film effects (Film Breath, Gate Weave, animated Film Damage),
+//! * per-frame spectral grain seeding for boiling film grain,
+//! * optional audio stream copy.
+//!
+//! Static look controls (spectral film profiles, LUTs, optics, photo frames,
+//! photo defects) stay in [`spektrafilm_studio::StudioRecipe`]; only temporal
+//! motion lives in [`TemporalParams`].
+
+pub mod color;
+pub mod ffmpeg;
+pub mod motion;
+pub mod process;
+pub mod timeline;
+
+pub use color::{
+    RGB48LE_BYTES_PER_PIXEL, linear_rec2020_pixel_to_rgb48le, linear_rec2020_to_rgb48le,
+    rgb48le_frame_len, rgb48le_pixel_to_linear_rec2020, rgb48le_to_linear_rec2020,
+};
+pub use ffmpeg::{
+    AudioMode, EncodeConfig, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, Rational,
+    VideoInfo, probe_video,
+};
+pub use motion::{
+    DamageLayerParams, FilmBreathParams, FilmBreathSample, FilmDamageParams, FilmDamageSample,
+    FrameMotion, GateWeaveParams, GateWeaveSample, TemporalParams, apply_film_breath,
+    apply_gate_weave,
+};
+pub use process::{
+    VideoProgress, VideoRenderConfig, VideoRenderSummary, probe_video_file, render_video_file,
+    render_video_frame_linear,
+};
+pub use timeline::{ClipRange, FrameTime, TimelinePlan, scaled_dimensions};

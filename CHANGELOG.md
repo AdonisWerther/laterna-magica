@@ -2,6 +2,12 @@
 
 All notable changes to **Laterna Magica** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Video Processing Pipeline (`spektrafilm-video` + CLI):** Clip-based rendering through the existing spectral/LUT/optics `StudioEngine`, FFmpeg-CLI probing and 16-bit raw-frame decode/encode with optional audio stream copy, frame-exact in/out trimming, clip-locked auto exposure, temporal Film Breath, Gate Weave, animated Film Damage, and per-frame spectral grain seeding. Adds `video-probe` and `render-video` CLI commands, end-to-end FFmpeg tests, and `docs/VIDEO_PIPELINE.md` (GUI/Android integration pending).
+- **Physical Grain Seed (`GrainParams.seed`):** Backwards-compatible per-frame grain seed (default `0` preserves the existing still-photo pattern) shared by the CPU reference path and the existing WGSL/CUDA grain kernels.
+
 ## [1.0.1] - 2026-12-28
 
 ### Added

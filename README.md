@@ -38,6 +38,14 @@ It turns camera RAWs (`.RW2`, `.DNG`, `.ARW`, `.CR2`/`.CR3`, `.NEF`, `.ORF`), sm
 
 ---
 
+## Video Pipeline (Library + CLI, Work in Progress)
+
+This branch adds `crates/spektrafilm-video`, a clip-based video pipeline on top of the existing `StudioEngine`: FFmpeg-CLI decode/encode (16-bit RGB, SDR BT.709), frame-exact trimming, optional audio stream copy, clip-locked auto exposure, per-frame spectral grain seeding, and temporal film effects (Film Breath, Gate Weave, animated Film Damage). It is available through the library API and new `spektrafilm video-probe` / `spektrafilm render-video` CLI commands; the egui video tab/timeline and Android MediaCodec path are not wired up yet.
+
+FFmpeg/FFprobe must be installed separately (PATH, `SPEKTRAFILM_FFMPEG_DIR`, or `--ffmpeg-dir`). Full architecture, motion JSON schema, CLI examples, color limits, and next integration steps: [docs/VIDEO_PIPELINE.md](docs/VIDEO_PIPELINE.md).
+
+---
+
 ## Downloads & Installation (v1.0.1)
 
 Grab the latest release from the [Releases page](https://github.com/AdonisWerther/laterna-magica/releases/latest):

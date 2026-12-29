@@ -7,6 +7,7 @@ members = [
     "crates/spektrafilm-model",
     "crates/spektrafilm-lut",
     "crates/spektrafilm-studio",
+    "crates/spektrafilm-video",
     "crates/spektrafilm-cli",
     "crates/spektrafilm-gui",
     "crates/spektrafilm-ffi",
@@ -25,6 +26,7 @@ spektrafilm-math = { path = "crates/spektrafilm-math" }
 spektrafilm-model = { path = "crates/spektrafilm-model" }
 spektrafilm-lut = { path = "crates/spektrafilm-lut" }
 spektrafilm-studio = { path = "crates/spektrafilm-studio" }
+spektrafilm-video = { path = "crates/spektrafilm-video" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
