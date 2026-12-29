@@ -93,8 +93,12 @@ einen neuen Seed setzen, ohne die Korn-Physik zu duplizieren.
   `prores_ks`, beliebige weitere FFmpeg-Encoder über `video_codec` und
   `extra_args`; `yuv420p` als Default für maximale Player-Kompatibilität.
 - **Auto-Exposure:** Bei aktivem Film-Stage und `camera.auto_exposure = true`
-  wird die Belichtung einmal am ersten Frame des Ausschnitts gemessen und für
-  den Clip festgehalten (verhindert Helligkeitspumpen). Abschaltbar über
+  wird die Belichtung einmal am ersten Frame des Ausschnitts auf derselben
+  Arbeitsauflösung und Vorverarbeitung wie im Engine gemessen. Der EV wird für
+  alle Frames über `StudioEngine::render_image_with_locked_ae` direkt als
+  linearer `2^EV`-Faktor auf die vorverarbeitete Szene angewendet;
+  `camera.exposure_compensation_ev` bleibt unangetastet, damit die
+  Print-Exposure-Kompensation den Lock nicht neutralisiert. Abschaltbar über
   `stabilize_auto_exposure = false` bzw. CLI `--per-frame-auto-exposure`.
 - **Abbruch:** `AtomicBool`-Cancellation stoppt Decoder/Encoder und entfernt
   unvollständige Ausgabedateien.

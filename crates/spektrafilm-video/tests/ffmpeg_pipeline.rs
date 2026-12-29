@@ -442,5 +442,76 @@ fn full_spectral_clip_uses_locked_auto_exposure_and_grain_seed() {
     let out_info = probe_video(&out, &tools).unwrap();
     assert_eq!(out_info.frame_count, Some(2));
 
+    // Locked AE must match normal per-frame auto exposure exactly on frame 0
+    // in raw linear space (same EV, no print-compensation side effects).
+    let info2 = probe_video(&input, &tools).unwrap();
+    let mut src2 = FfmpegFrameSource::open(&input, &tools, &info2, 0, Some(1)).unwrap();
+    let native = src2.next_frame().unwrap().unwrap();
+    let _ = src2.finish();
+    let ft = spektrafilm_video::FrameTime {
+        output_index: 0,
+        source_index: 0,
+        fps: 24.0,
+    };
+    let fr = config.temporal.prepare_recipe(&recipe, ft);
+    let normal = engine
+        .render_image_cancellable(
+            &native,
+            &fr,
+            &store,
+            Some(64),
+            Some(ExportBackend::CpuF64),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap()
+        .linear_rec2020;
+    let resized = spektrafilm_studio::engine::resize_max_dim(&native, 64);
+    let cond = spektrafilm_studio::engine::apply_preconditioning(&resized, &recipe.preconditioning);
+    let rgb_to_xyz = spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
+    let raw_ev = spektrafilm_core::stages::filming::measure_autoexposure_ev(
+        &cond,
+        &rgb_to_xyz,
+        &recipe.runtime.camera.auto_exposure_method,
+    );
+    let locked = engine
+        .render_image_with_locked_ae(
+            &native,
+            &fr,
+            &store,
+            Some(64),
+            Some(ExportBackend::CpuF64),
+            raw_ev,
+            None,
+        )
+        .unwrap()
+        .unwrap()
+        .linear_rec2020;
+    let raw_diff = max_abs_diff(&normal, &locked);
+    assert!(
+        raw_diff < 1e-4,
+        "locked AE must match auto exposure on frame 0 in raw pixels (max diff {raw_diff})"
+    );
+
+    // Per-frame AE mode still renders the clip and reports no locked EV.
+    let mut unlocked_config = config.clone();
+    unlocked_config.stabilize_auto_exposure = false;
+    let out_unlocked = dir.join("film-unlocked.mp4");
+    let summary_unlocked = render_video_file(
+        &input,
+        &out_unlocked,
+        &recipe,
+        &unlocked_config,
+        &engine,
+        &store,
+        None,
+        |_| {},
+    )
+    .expect("render film clip with per-frame AE");
+    assert!(summary_unlocked.locked_auto_exposure_ev.is_none());
+    assert_eq!(decode_all(&tools, &out_unlocked).len(), 2);
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -379,6 +379,39 @@ impl StudioEngine {
         )
     }
 
+    /// Render with a caller-supplied, clip-locked auto-exposure EV.
+    ///
+    /// The supplied EV is applied by the engine as a direct linear `2^EV` scale
+    /// on the preconditioned scene before pre-film effects, with auto-exposure
+    /// disabled for this render. `camera.exposure_compensation_ev` is left
+    /// untouched because print-exposure compensation would otherwise neutralize
+    /// part of the locked lift. Ignored for non-film workflows (same guard as
+    /// the engine's internal AE hoist).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_image_with_locked_ae(
+        &self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        locked_ae_ev: f32,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<RenderResult>> {
+        self.render_image_internal(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            None,
+            None,
+            None,
+            Some(locked_ae_ev),
+            cancel,
+        )
+    }
+
     /// Cancellable render additionally supporting a physically simulated second exposure.
     #[allow(clippy::too_many_arguments)]
     pub fn render_image_cancellable_with_double_exposure(

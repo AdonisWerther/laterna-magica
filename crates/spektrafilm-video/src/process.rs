@@ -222,17 +222,23 @@ where
         }
     };
 
-    let mut render_recipe = recipe.clone();
+    let render_recipe = recipe.clone();
     let mut locked_auto_exposure_ev = None;
     if config.stabilize_auto_exposure
         && recipe.runtime.camera.auto_exposure
         && recipe.film_active
         && recipe.mode != WorkflowMode::LutPlusAnalogOptics
     {
-        let conditioned = spektrafilm_studio::engine::apply_preconditioning(
-            &first_frame,
-            &recipe.preconditioning,
-        );
+        // Meter on the exact same working resolution and preconditioned image
+        // that `StudioEngine` feeds into its exposure stage (important when a
+        // preview/export downscale via `max_dim` is active).
+        let resized = config
+            .max_dim
+            .filter(|m| *m > 0)
+            .map(|m| spektrafilm_studio::engine::resize_max_dim(&first_frame, m));
+        let working = resized.as_ref().unwrap_or(&first_frame);
+        let conditioned =
+            spektrafilm_studio::engine::apply_preconditioning(working, &recipe.preconditioning);
         let rgb_to_xyz =
             spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
         let ae_ev = spektrafilm_core::stages::filming::measure_autoexposure_ev(
@@ -241,8 +247,6 @@ where
             &recipe.runtime.camera.auto_exposure_method,
         );
         if ae_ev.is_finite() {
-            render_recipe.runtime.camera.auto_exposure = false;
-            render_recipe.runtime.camera.exposure_compensation_ev += ae_ev;
             locked_auto_exposure_ev = Some(ae_ev);
         }
     }
@@ -290,8 +294,17 @@ where
             };
             let frame_time = plan.frame_time(output_index);
             let frame_recipe = config.temporal.prepare_recipe(&render_recipe, frame_time);
-            let rendered = engine
-                .render_image_cancellable(
+            let rendered = match locked_auto_exposure_ev {
+                Some(ae_ev) => engine.render_image_with_locked_ae(
+                    &native_frame,
+                    &frame_recipe,
+                    store,
+                    config.max_dim,
+                    Some(backend),
+                    ae_ev,
+                    cancel,
+                ),
+                None => engine.render_image_cancellable(
                     &native_frame,
                     &frame_recipe,
                     store,
@@ -300,13 +313,14 @@ where
                     None,
                     None,
                     cancel,
+                ),
+            }
+            .with_context(|| {
+                format!(
+                    "failed rendering output frame {} (source frame {})",
+                    output_index, frame_time.source_index
                 )
-                .with_context(|| {
-                    format!(
-                        "failed rendering output frame {} (source frame {})",
-                        output_index, frame_time.source_index
-                    )
-                })?;
+            })?;
             let Some(rendered) = rendered else {
                 bail!("video render cancelled");
             };
