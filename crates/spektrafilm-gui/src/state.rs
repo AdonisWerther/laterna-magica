@@ -9,7 +9,8 @@ use spektrafilm_studio::{
     is_raw_extension, prettify_profile_id, read_overlay_manifest, tr, tr_catalog, tr_fmt,
 };
 use spektrafilm_video::{
-    AudioMode, ClipRange, EncodeConfig, TemporalParams, VideoInfo, VideoRenderConfig,
+    AnalogVideoModel, AudioMode, ClipRange, EncodeConfig, TemporalParams, VideoInfo,
+    VideoRenderConfig,
 };
 
 use crate::theme::StudioThemeConfig;
@@ -117,6 +118,11 @@ pub struct VideoUiState {
 
 impl Default for VideoUiState {
     fn default() -> Self {
+        let mut temporal = TemporalParams::default();
+        // The GUI defaults the opt-in analog-video stage to the physical
+        // vhs-phys model; the serialized default remains ntsc-rs for
+        // backwards-compatible motion-JSON files.
+        temporal.analog_video.model = AnalogVideoModel::VhsPhys;
         Self {
             path: None,
             info: None,
@@ -136,7 +142,7 @@ impl Default for VideoUiState {
             show_export_dialog: false,
             exporting: false,
             export_progress: None,
-            temporal: TemporalParams::default(),
+            temporal,
             preview_max_dim: 960,
             output_max_dim: None,
             codec: "libx264".to_string(),

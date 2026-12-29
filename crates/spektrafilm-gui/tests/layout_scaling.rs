@@ -183,6 +183,15 @@ fn make_all_active_test_state() -> StudioAppState {
     state.video.temporal.film_damage.enabled = true;
     state.video.temporal.film_damage.transport.enabled = true;
     state.video.temporal.analog_video.enabled = true;
+    state.video.temporal.analog_video.model = spektrafilm_video::AnalogVideoModel::VhsPhys;
+    state.video.temporal.analog_video.vhs_phys.preset =
+        spektrafilm_video::VhsPhysPreset::DirtyHeads;
+    state.video.temporal.analog_video.vhs_phys.standard =
+        spektrafilm_video::VhsPhysStandard::Pal;
+    state.video.temporal.analog_video.vhs_phys.camera_tube =
+        spektrafilm_video::TubeKind::Plumbicon;
+    state.video.temporal.analog_video.vhs_phys.extra_toml =
+        "[tape]\npasses = 2".to_string();
     state.video.temporal.analog_video.tape.enabled = true;
     state.video.temporal.analog_video.crt.enabled = true;
     state.video.temporal.analog_video.crt.aperture_grille = 0.4;

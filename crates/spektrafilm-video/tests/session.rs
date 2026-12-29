@@ -9,9 +9,10 @@ use spektrafilm_studio::{
     ExportBackend, FullFrameCoord, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
 };
 use spektrafilm_video::{
-    AnalogVideoParams, AudioMode, ClipRange, CrtParams, FfmpegFrameEncoder, FfmpegFrameSource,
-    FfmpegTools, FilmBreathParams, FrameTime, GateWeaveParams, PreparedVideoSession, ShutterParams,
-    TapePreset, TapeSignalParams, TapeSpeed, TemporalParams, VideoRenderConfig,
+    AnalogVideoModel, AnalogVideoParams, AnalogVideoProcessor, AudioMode, ClipRange, CrtParams,
+    FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, FilmBreathParams, FrameTime,
+    GateWeaveParams, PreparedVideoSession, ShutterParams, TapePreset, TapeSignalParams, TapeSpeed,
+    TemporalParams, TubeKind, VideoRenderConfig, VhsPhysParams, VhsPhysPreset, VhsPhysStandard,
     apply_analog_video_frame, blend_shutter_frames, probe_video, render_video_file,
 };
 
@@ -489,6 +490,7 @@ fn analog_video_preview_and_export_are_deterministic() {
             vignette: 0.18,
             phosphor_persistence: 0.3,
         },
+        ..AnalogVideoParams::default()
     };
     let config = VideoRenderConfig {
         temporal: TemporalParams {
@@ -539,6 +541,124 @@ fn analog_video_preview_and_export_are_deterministic() {
         frame_diff > 1e-4,
         "consecutive analog frames should not collapse to identical pixels: {frame_diff}"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vhs_phys_streaming_export_and_preview_are_deterministic() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("vhsphys");
+    let input = dir.join("input.mp4");
+    make_clip(&tools, &input, 6);
+    let source_frames = decode_all(&tools, &input);
+    assert_eq!(source_frames.len(), 6);
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let recipe = neutral_recipe();
+    let vhs_params = VhsPhysParams {
+        preset: VhsPhysPreset::DirtyHeads,
+        standard: VhsPhysStandard::Ntsc,
+        seed: 11,
+        camera_tube: TubeKind::Off,
+        extra_toml: "[tape]\npasses = 2".to_string(),
+    };
+    let analog = AnalogVideoParams {
+        enabled: true,
+        model: AnalogVideoModel::VhsPhys,
+        vhs_phys: vhs_params.clone(),
+        ..AnalogVideoParams::default()
+    };
+    let config = VideoRenderConfig {
+        temporal: TemporalParams {
+            analog_video: analog.clone(),
+            ..TemporalParams::default()
+        },
+        range: ClipRange::new(0, Some(6)),
+        max_dim: None,
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        ..VideoRenderConfig::default()
+    };
+    let mut session =
+        PreparedVideoSession::prepare(&input, &recipe, &config, &engine, &store).expect("prepare");
+
+    // Reference stream built directly from the neutral source frames.
+    let mut stream = AnalogVideoProcessor::try_new(&analog).expect("init vhs-phys");
+    let mut expected: Vec<(u64, ImageBuf)> = Vec::new();
+    for (idx, frame) in source_frames.iter().enumerate() {
+        expected.extend(
+            stream
+                .push_sequential(frame, idx as u64)
+                .expect("stream push"),
+        );
+    }
+    expected.extend(stream.finish_sequential().expect("stream finish"));
+    assert_eq!(expected.len(), 6);
+    assert_eq!(
+        expected.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3, 4, 5]
+    );
+    let expected_frame3 = &expected[3].1;
+    let changed = max_abs_diff(expected_frame3, &source_frames[3]);
+    assert!(
+        changed > 1e-3,
+        "vhs-phys must visibly change the frame (diff {changed})"
+    );
+
+    let preview = session
+        .render_source_frame(3, None)
+        .expect("vhs-phys preview")
+        .expect("not cancelled");
+    assert_eq!(preview.source_frame, 3);
+    let diff = max_abs_diff(&preview.image, expected_frame3);
+    assert!(
+        diff <= 1e-12,
+        "vhs-phys preview must match the streaming reference frame (diff {diff})"
+    );
+    let preview_again = session
+        .render_source_frame(3, None)
+        .expect("vhs-phys preview repeated")
+        .expect("not cancelled");
+    assert_eq!(preview.image.data, preview_again.image.data);
+
+    let out = dir.join("vhsphys.mp4");
+    let mut progress = Vec::new();
+    let summary = session
+        .render_to_file(&out, None, |p| progress.push((p.output_frame, p.source_frame)))
+        .expect("vhs-phys export");
+    assert_eq!(summary.frames_rendered, 6);
+    assert_eq!((summary.output_width, summary.output_height), (320, 240));
+    assert_eq!(
+        progress,
+        vec![(0, 0), (1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]
+    );
+    let rendered = decode_all(&tools, &out);
+    assert_eq!(rendered.len(), 6);
+    let frame_diff = max_abs_diff(&rendered[0], &rendered[3]);
+    assert!(
+        frame_diff > 1e-4,
+        "consecutive vhs-phys frames should differ: {frame_diff}"
+    );
+
+    // No extra frames may leak from lookahead buffering.
+    let out_trim = dir.join("vhsphys-trim.mp4");
+    let trim_config = VideoRenderConfig {
+        range: ClipRange::new(1, Some(3)),
+        ..config.clone()
+    };
+    let mut trimmed =
+        PreparedVideoSession::prepare(&input, &recipe, &trim_config, &engine, &store)
+            .expect("prepare trimmed");
+    let trimmed_summary = trimmed
+        .render_to_file(&out_trim, None, |_| {})
+        .expect("trimmed vhs-phys export");
+    assert_eq!(trimmed_summary.frames_rendered, 3);
+    assert_eq!(decode_all(&tools, &out_trim).len(), 3);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -51,3 +51,6 @@ rustfft = "6"
 lto = "thin"
 codegen-units = 1
 opt-level = 3
+
+[profile.dev.package.vhsphys-core]
+opt-level = 2

@@ -53,7 +53,7 @@ FrameMotion::apply
   │  (optional: Film-Shutter-Integration vor dem Look, siehe Phase B)
   ▼
 AnalogVideoProcessor (optional, Phase D)
-  │  NTSC/VHS-Signalkette (ntsc-rs) → CRT-Optik (Wölbung, Scanlines, Grille, Bloom, Nachleuchten)
+  │  ntsc-rs + CRT-Optik (schnell) ODER vhs-phys (physikalisches FM-/Band-/Deck-/CRT-Modell, Streaming)
   ▼
 linear_rec2020_to_rgb48le (Anzeige-sRGB/BT.709, 16 Bit)
   │
@@ -74,6 +74,7 @@ FfmpegFrameEncoder ──► H.264/HEVC/ProRes/NVENC + optionale Audio-Kopie
 | `src/process.rs` | `render_video_file`-Wrapper, `render_video_frame_linear`, Konfiguration/Summary |
 | `src/session.rs` | `PreparedVideoSession`, `PreparedVideoFrame`, Clip-AE-Vermessung, Session-Cache, asynchroner Frame-Sink (`parallel_encode`) |
 | `src/analog_video.rs` | Phase D: `AnalogVideoParams`/`AnalogVideoProcessor`, VHS/NTSC-Presets (via `ntsc-rs`) und CRT-Optik |
+| `src/vhs_phys.rs` | Phase D: physikalischer `vhsphys-core`-Wrapper (Streaming, TV-Normen, Presets, Röhren, Raster-Resampling) |
 | `third_party/ntsc-rs/` | Lizenztexte der gepinnten `ntsc-rs`-Abhängigkeit (MIT/ISC/Apache-2.0) |
 | `tests/ffmpeg_pipeline.rs` | End-to-End-Tests mit FFmpeg (skippen automatisch, wenn FFmpeg fehlt) |
 | `tests/grain_seed.rs` | Prüft, dass der neue Korn-Seed das physikalische Korn wirklich ändert |
@@ -122,9 +123,10 @@ einen neuen Seed setzen, ohne die Korn-Physik zu duplizieren.
   In/Out-Trim, temporalen Reglern, Analog-Video-Reglern und Export-Dialog;
   Vorschau läuft über einen dedizierten Session-Worker mit 70-ms-Debounce und
   nutzt `PreparedVideoSession::render_source_frame` (kein Echtzeit-Playback).
-- **Analoges Video (Phase D):** Opt-in `TemporalParams.analog_video` mit
-  NTSC/VHS-Bandkette auf Basis von `ntsc-rs` (MIT OR ISC OR Apache-2.0,
-  gepinnt) und eigener CRT-Stufe. Siehe Abschnitt „Phase D“.
+- **Analoges Video (Phase D):** Opt-in `TemporalParams.analog_video` mit zwei
+  Backends: `ntsc_rs` (schnelle `ntsc-rs`-Bandkette + eigene CRT-Stufe) und
+  `vhs_phys` (physikalisches `vhsphys-core`-Modell für NTSC/PAL/PAL-60 mit
+  Streaming-Lookahead und optionalen Kamera-Röhren). Siehe Abschnitt „Phase D“.
 - **Auto-Exposure:** Bei aktivem Film-Stage und `camera.auto_exposure = true`
   wird die Belichtung einmal am ersten Frame des Ausschnitts auf derselben
   Arbeitsauflösung und Vorverarbeitung wie im Engine gemessen. Der EV wird für
@@ -372,6 +374,7 @@ Ein vollständiges Beispiel:
   },
   "analog_video": {
     "enabled": false,
+    "model": "ntsc_rs",
     "tape": {
       "enabled": true,
       "preset": "vhs_good",
@@ -390,6 +393,13 @@ Ein vollständiges Beispiel:
       "bloom_radius": 0.012,
       "vignette": 0.12,
       "phosphor_persistence": 0.0
+    },
+    "vhs_phys": {
+      "preset": "worn",
+      "standard": "ntsc",
+      "seed": 1,
+      "camera_tube": "off",
+      "extra_toml": ""
     }
   }
 }
@@ -610,8 +620,14 @@ Frames, Audio, HDR-Warnung) erscheinen im Clip-Card.
 
 `TemporalParams.analog_video: AnalogVideoParams` ist standardmäßig deaktiviert
 (`enabled = false`) und wird nach `FrameMotion::apply` ausgeführt. Die Stufe
-erwartet und liefert lineares BT.2020 und konvertiert intern in
-Anzeige-sRGB/BT.709 (Gamma-kodiert) bzw. zurück.
+erwartet und liefert lineares BT.2020. `AnalogVideoParams.model` wählt den
+Backend-Pfad:
+
+- `ntsc_rs` (Default beim Deserialisieren, abwärtskompatibel): schneller
+  `ntsc-rs`-Tape-Filter plus eigene CRT-Optik.
+- `vhs_phys`: physikalisches VHS-Modell über `vhsphys-core` (FM-Aufzeichnung,
+  Karlqvist-Head-Readback, Deck-Elektronik, Timebase, CRT-Dekodierung). Die GUI
+  preselektiert diesen Pfad beim Aktivieren von Analog-Video.
 
 ### Band-Signalkette (ntsc-rs)
 
@@ -644,10 +660,66 @@ RF-/Bandpartikel-Simulation (Helix-Scanning, Dropouts, Timebase-Jitter im
 Basismodell nur über die von `ntsc-rs` angebotenen Parameter). `ntsc-rs`
 unterstützt NTSC; PAL/SECAM sind nicht implementiert.
 
+### Physikalisches VHS-Modell (`vhs_phys`)
+
+Der Backend-Zweig `model = "vhs_phys"` bindet `vhsphys-core` vom
+Git-Repository `https://github.com/allthemalware/vhs-phys` in der gepinnten
+Revision `08ddc83ae0de9fd99165ec0d9353d55aeea2c728` ein. `vhsphys-core` ist
+ein zustandsbehafteter Streaming-Prozessor (3-Frame-Lookahead) und arbeitet auf
+der aktiven Fernsehbildgröße 754×480 (525-Zeilen-Engine: NTSC/PAL-60) bzw.
+740×576 (625-Zeilen-Engine: PAL). `spektrafilm-video` kapselt beide
+Compile-Zeit-Engines in `vhs_phys.rs`:
+
+- **Eingabe/Ausgabe:** lineares Rec.2020 wird nach Gamma-sRGB konvertiert,
+  per separatem Catmull-Rom-Resampling auf die aktive Rastergröße gebracht und
+  als RGB8 in die `vhsphys-core`-Session gepusht. Ausgabeframes werden auf die
+  Video-Zieldimensionen zurückgesampelt und wieder in lineares Rec.2020
+  überführt. Es wird stets das ganze Bild auf das aktive Raster skaliert (wie
+  im `vhsphys`-CLI), nicht gepillarboxed.
+- **Kondition/Presets:** `VhsPhysParams { preset, standard, seed, camera_tube,
+  extra_toml }`. Presets sind `pristine`, `good`, `worn` (Default), `bad`,
+  `ruined`, `dry-caps`, `dirty-heads`, `mistracked`, `stretched`,
+  `humid-attic`, `phone-buzz`, `ham-radio`, `am-station`, `ground-loop`,
+  `magnet-screen`, `magnet-head`, `dimmer`. `standard` wählt `ntsc`, `pal`
+  oder `pal60`; `seed` steuert Defekt-/Rausch-/Alterungsrealisierungen.
+  `extra_toml` erlaubt beliebige zusätzliche TOML-Overrides (z. B.
+  `[tape]\npasses = 2` oder `[condition]\ntape_speed = "lp"`); die gewählte
+  TV-Norm wird dabei immer erzwungen.
+- **Kamera-Röhre:** `camera_tube` ist optional (`off` Default; `plumbicon`,
+  `plumbicon-bias`, `plumbicon-act`, `plumbicon-dbc`, `vidicon`, `newvicon`,
+  `saticon`, `chalnicon`). Sie simuliert Nachzieheffekte/Comet-Tails vor dem
+  Recorder, ist aber deutlich langsamer und hat eigene Target-Speicherzustände.
+- **Sequenzieller Export:** `PreparedVideoSession::render_to_file` rendert den
+  Look und `FrameMotion` pro Quellframe, pusht ihn in die `vhsphys-core`-Session
+  und schreibt die jeweils fertig werdenden Ausgabeframes in den Encoder. Nach
+  dem letzten Eingabeframe werden die verbleibenden Lookahead-Frames per
+  `finish` ausgegeben. `written`/Progress zählt die tatsächlich geschriebenen
+  Frames; Trim, Shutter-Fenster, Audio-Copy, Cancel und Aufräumen bleiben
+  unverändert.
+- **Preview:** `render_source_frame` erzeugt für die Zielposition ein kurzes
+  Fenster von `source_frame − 3 … source_frame + 2` (soweit im Clip
+  vorhanden), pusht diese Frames durch die Streaming-Session und liefert den
+  Ziel-Frame. Das entspricht dem VHS-Phys-Seek-Modell (3 Frames Vorlauf) und
+  ist für den Ziel-Frame identisch zum sequenziellen Referenzstream (Test
+  `vhs_phys_streaming_export_and_preview_are_deterministic`).
+- **Einzelframe-Helfer:** `apply_analog_video_frame` / `AnalogVideoProcessor::process`
+  verwenden für `vhs_phys` eine kurze stateless Session mit sechs Kopien des
+  Einzelbilds; für echte zeitliche Nachbarn die Streaming-API nutzen.
+
+Grenzen dieses Backends: `vhsphys-core` verarbeitet Frames in der Kadenz der
+gewählten TV-Norm (29,97/25/29,97 fps); die Pipeline mappt Quellframes 1:1 auf
+diese Frame-Indizes, ohne die Bildrate umzurechnen oder Frames zu duplizieren.
+Die Audio-Simulation von `vhs-phys` ist nicht verdrahtet (Audio bleibt
+Stream-Copy). Beim Export ab einem Trim-Start beginnt die physikalische Session
+am ersten Ausgabeframe; die ersten Frames haben daher keine Pre-Roll-Historie.
+Bei aktiver Kamera-Röhre reicht das 3-Frame-Preview-Fenster nicht für deren
+langen Target-Speicher; für exakte Röhrenvergleiche ist ein voller Lauf nötig.
+
 ### CRT-Anzeige (eigene Optikstufe)
 
-`CrtParams` ist eine saubere Neumodellierung in linearer Anzeige-RGB und
-standardmäßig aktiv, sobald `analog_video.enabled` gesetzt ist:
+`CrtParams` ist die saubere CRT-Neumodellierung im `ntsc_rs`-Pfad in linearer
+Anzeige-RGB und dort standardmäßig aktiv, sobald `analog_video.enabled` gesetzt
+ist:
 
 - `curvature` (0…1, Default 0.08): Barrel-Warpung mit bilinearer inverser
   Abtastung; außerhalb der Röhre schwarz.
@@ -671,11 +743,15 @@ Nachleuchten/Reset ab. Der Session-Integrationstest
 Preview exakt der Einzelbild-Verarbeitung entspricht, die Stufe Pixel sichtbar
 ändert und der Export drei unterschiedliche Frames liefert.
 
-Forschungshinweis: `vhs-phys` (PolyForm Noncommercial 1.0.0) wurde als
-physikalische Referenz geprüft, ist aber für Laterna Magica nicht
-lizenzkompatibel und wird weder eingebunden noch kopiert. Weitere geprüfte
-Rust-Projekte (`destruct-o-vision`, GPL-3.0; `librashader`, MPL-2.0;
-`tape-decode-rs`, GPL-3.0) erwiesen sich als zu invasiv bzw. als
+Der Test `vhs_phys_streaming_export_and_preview_are_deterministic` deckt den
+physikalischen Backend-Pfad ab: Streaming-Lookahead, exakte Preview-Referenz,
+Export-Framecount, Trim ohne durchgeleakte Lookahead-Frames und
+Determinismus. Die sechs Unit-Tests in `vhs_phys.rs` prüfen Preset-/Norm-Namen,
+alle Preset-×-Norm-Kombinationen, ungültige TOML-Overrides, konstantes
+Resampling, die sequenzielle Stream-Semantik und den PAL-Engine-Pfad.
+
+Weitere geprüfte Rust-Projekte (`destruct-o-vision`, GPL-3.0; `librashader`,
+MPL-2.0; `tape-decode-rs`, GPL-3.0) erwiesen sich als zu invasiv bzw. als
 RF-Decoder/Shader-Runtime und wurden nicht integriert.
 
 ## Farb- und Formatgrenzen (Version 1)
@@ -728,10 +804,14 @@ RF-Decoder/Shader-Runtime und wurden nicht integriert.
    Kratzer und Gate-Staub, aber noch keine Perforationsgeometrie/Spleiß-
    Ereignisse; Gate Weave bleibt die parametrische Kurve. Der DI-Scan ist ein
    Scan-only-Näherungsmodell (siehe oben), keine zertifizierte Scanner-Kalibrierung.
-8. **Phase D bewusst begrenzt:** Nur NTSC/VHS (`ntsc-rs`) und ein optisches
-   CRT-Modell; kein PAL/SECAM, keine vollständige RF-/Helix-/Dropout-Physik,
-   keine Interlace-/Subcarrier-Echtzeitsimulation. `analog_video` ist eine
-   Nachbearbeitungsstufe nach dem Film-Look und standardmäßig aus.
+8. **Phase D bewusst begrenzt:** Der `ntsc_rs`-Pfad bleibt auf NTSC/VHS plus
+   optisches CRT-Modell beschränkt. Der `vhs_phys`-Pfad modelliert NTSC, PAL
+   und PAL-60 physikalisch, aber ohne SECAM und ohne die Audio-Simulation von
+   `vhs-phys`; Quellframes werden 1:1 auf die Engine-Kadenz abgebildet (keine
+   fps-Konvertierung/Duplikation), und Kamera-Röhren benötigen für exakte
+   Seek-Vergleiche mehr Pre-Roll als das 3-Frame-Preview-Fenster.
+   `analog_video` ist eine Nachbearbeitungsstufe nach dem Film-Look und
+   standardmäßig aus.
 
 ## Tests
 

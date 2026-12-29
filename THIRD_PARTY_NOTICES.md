@@ -20,8 +20,11 @@ binaries. Their own license terms apply to those components.
   unmodified git dependency pinned to the revision above; Laterna Magica only
   calls its public API and supplies settings.
 
-## Other research-only references (not linked)
+## vhs-phys (crate `crates/vhsphys-core`, package `vhsphys-core` 0.1.0)
 
-- **vhs-phys** (https://github.com/allthemalware/vhs-phys) is licensed under
-  PolyForm Noncommercial 1.0.0 and is deliberately **not** included or linked in
-  Laterna Magica; it was reviewed only as a physics reference.
+- **Project:** https://github.com/allthemalware/vhs-phys
+- **Pinned revision:** `08ddc83ae0de9fd99165ec0d9353d55aeea2c728`
+- **License:** PolyForm Noncommercial 1.0.0 (`LICENSE` in the upstream repo).
+- **Usage:** `spektrafilm-video` links `vhsphys-core` as the opt-in physical
+  analog-video backend (`src/vhs_phys.rs`); it is consumed unmodified as a
+  pinned git dependency.

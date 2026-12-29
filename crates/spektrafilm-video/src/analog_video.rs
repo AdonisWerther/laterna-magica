@@ -1,12 +1,15 @@
-//! Phase D – analog electronic video (NTSC/VHS tape + CRT display).
+//! Phase D – analog electronic video (tape/VHS signal chain + CRT display).
 //!
-//! The tape-signal stage reuses the open-source `ntsc-rs` signal processor
-//! (MIT OR ISC OR Apache-2.0, pinned in `Cargo.toml` and `THIRD_PARTY_NOTICES.md`)
-//! for NTSC composite/chroma filtering, VHS bandwidth/ringing/head-switching,
-//! tracking noise and snow. The CRT stage is a clean-room optical model in
-//! display-linear RGB: tube curvature, electron-beam scanline modulation,
-//! optional RGB aperture grille, highlight bloom, vignette and optional
-//! phosphor persistence between successive frames.
+//! Two selectable backends live behind [`AnalogVideoParams::model`]:
+//! * [`AnalogVideoModel::NtscRs`]: the `ntsc-rs` signal processor for NTSC
+//!   composite/chroma filtering, VHS bandwidth/ringing/head-switching, tracking
+//!   noise and snow, followed by a clean-room CRT optical model (curvature,
+//!   scanlines, optional RGB aperture grille, bloom, vignette, optional
+//!   phosphor persistence).
+//! * [`AnalogVideoModel::VhsPhys`]: the physical `vhsphys-core` simulation
+//!   (FM tape record/playback, head/tape physics, deck electronics, CRT
+//!   decoding) wrapped in `crate::vhs_phys`; it is a streaming backend with a
+//!   three-frame lookahead.
 
 use std::f32::consts::TAU;
 
@@ -27,6 +30,21 @@ use spektrafilm_math::colorspace::{
 use spektrafilm_math::gaussian::gaussian_blur;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f32, from_f64, to_f64};
+
+use crate::vhs_phys::{VhsPhysParams, VhsPhysStream};
+
+/// Signal/display backend for the analog-video stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalogVideoModel {
+    /// Fast look-emulation path: `ntsc-rs` NTSC/VHS signal chain plus the
+    /// clean-room CRT optics below.
+    #[default]
+    NtscRs,
+    /// Physical VHS model via `vhsphys-core` (FM tape recording/playback,
+    /// head/tape physics, deck electronics, CRT decoding; see `vhs_phys`).
+    VhsPhys,
+}
 
 /// High-level VHS/NTSC condition preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -341,13 +359,23 @@ impl CrtParams {
 #[serde(default)]
 pub struct AnalogVideoParams {
     pub enabled: bool,
+    /// Selects the fast `ntsc-rs` + CRT path or the physical `vhs-phys` engine.
+    pub model: AnalogVideoModel,
     pub tape: TapeSignalParams,
     pub crt: CrtParams,
+    /// Physical `vhs-phys` parameters (used when `model == VhsPhys`).
+    pub vhs_phys: VhsPhysParams,
 }
 
 impl AnalogVideoParams {
     pub fn is_active(&self) -> bool {
-        self.enabled && (self.tape.enabled || self.crt.enabled)
+        if !self.enabled {
+            return false;
+        }
+        match self.model {
+            AnalogVideoModel::NtscRs => self.tape.enabled || self.crt.enabled,
+            AnalogVideoModel::VhsPhys => true,
+        }
     }
 }
 
@@ -357,33 +385,54 @@ pub struct AnalogVideoProcessor {
     tape_effect: Option<NtscEffect>,
     last_frame_index: Option<u64>,
     last_emitted: Vec<f32>,
+    vhs_phys: Option<VhsPhysStream>,
 }
 
 impl AnalogVideoProcessor {
-    pub fn new(params: &AnalogVideoParams) -> Self {
+    pub fn try_new(params: &AnalogVideoParams) -> Result<Self, String> {
         let params = params.clone();
-        let tape_effect = params
-            .tape
-            .enabled
+        let tape_effect = (params.model == AnalogVideoModel::NtscRs && params.tape.enabled)
             .then(|| params.tape.build_ntsc_effect());
-        Self {
+        let vhs_phys = if params.model == AnalogVideoModel::VhsPhys {
+            Some(VhsPhysStream::new(&params.vhs_phys)?)
+        } else {
+            None
+        };
+        Ok(Self {
             params,
             tape_effect,
             last_frame_index: None,
             last_emitted: Vec::new(),
-        }
+            vhs_phys,
+        })
+    }
+
+    /// True when the physical `vhs-phys` streaming engine is selected.
+    pub fn is_streaming(&self) -> bool {
+        self.vhs_phys.is_some()
     }
 
     /// Reset temporal state (phosphor persistence) at the start of a clip/export.
     pub fn reset(&mut self) {
         self.last_frame_index = None;
         self.last_emitted.clear();
+        if let Some(v) = &mut self.vhs_phys {
+            v.reset();
+        }
     }
 
     /// Process one linear ITU-R BT.2020 frame, returning a linear Rec.2020 frame.
     pub fn process(&mut self, img: &ImageBuf, frame_index: u64) -> ImageBuf {
         if !self.params.is_active() || img.width == 0 || img.height == 0 {
             return img.clone();
+        }
+        if let Some(vhs_phys) = &self.vhs_phys {
+            // One-shot helper: builds a short stateless physical session
+            // around this frame (see `push_sequential`/`finish_sequential` for
+            // the true streaming render used by sessions).
+            return vhs_phys
+                .process_single(img, frame_index)
+                .unwrap_or_else(|_| img.clone());
         }
         let w = img.width as usize;
         let h = img.height as usize;
@@ -456,6 +505,34 @@ impl AnalogVideoProcessor {
                 }
             });
         out
+    }
+
+    /// Stream one frame through the selected backend. For `ntsc-rs`/CRT this
+    /// returns the processed current frame immediately; for `vhs-phys` it
+    /// returns zero or more frames whose lookahead has become ready. Output
+    /// tuples are `(source_frame_index, linear ImageBuf)`.
+    pub fn push_sequential(
+        &mut self,
+        img: &ImageBuf,
+        frame_index: u64,
+    ) -> Result<Vec<(u64, ImageBuf)>, String> {
+        if !self.params.is_active() {
+            return Ok(vec![(frame_index, img.clone())]);
+        }
+        if let Some(vhs_phys) = &mut self.vhs_phys {
+            vhs_phys.push(img, frame_index)
+        } else {
+            Ok(vec![(frame_index, self.process(img, frame_index))])
+        }
+    }
+
+    /// Flush any buffered lookahead frames at the end of a sequential render.
+    pub fn finish_sequential(&mut self) -> Result<Vec<(u64, ImageBuf)>, String> {
+        if let Some(vhs_phys) = &mut self.vhs_phys {
+            vhs_phys.finish()
+        } else {
+            Ok(Vec::new())
+        }
     }
 }
 
@@ -609,8 +686,10 @@ pub fn apply_analog_video_frame(
     if !params.is_active() {
         return img.clone();
     }
-    let mut processor = AnalogVideoProcessor::new(params);
-    processor.process(img, frame_index)
+    match AnalogVideoProcessor::try_new(params) {
+        Ok(mut processor) => processor.process(img, frame_index),
+        Err(_) => img.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -668,6 +747,7 @@ mod tests {
                 enabled: false,
                 ..CrtParams::default()
             },
+            ..AnalogVideoParams::default()
         };
         let a = apply_analog_video_frame(&img, &params, 3);
         let b = apply_analog_video_frame(&img, &params, 3);
@@ -699,6 +779,7 @@ mod tests {
                 vignette: 0.2,
                 ..CrtParams::default()
             },
+            ..AnalogVideoParams::default()
         };
         let out = apply_analog_video_frame(&img, &params, 0);
         assert!(out.data.iter().all(|v| v.is_finite()));
@@ -736,8 +817,9 @@ mod tests {
                 phosphor_persistence: 0.5,
                 ..CrtParams::default()
             },
+            ..AnalogVideoParams::default()
         };
-        let mut proc = AnalogVideoProcessor::new(&params);
+        let mut proc = AnalogVideoProcessor::try_new(&params).unwrap();
         let _ = proc.process(&white, 0);
         let afterglow = proc.process(&black, 1);
         assert!(

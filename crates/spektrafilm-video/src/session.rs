@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
     FullFrameCoord, PreparedStudioRender, StudioEngine, StudioRecipe, UserStore, WorkflowMode,
@@ -207,7 +207,9 @@ impl PreparedVideoSession {
             .temporal
             .analog_video
             .is_active()
-            .then(|| AnalogVideoProcessor::new(&config.temporal.analog_video));
+            .then(|| AnalogVideoProcessor::try_new(&config.temporal.analog_video))
+            .transpose()
+            .map_err(|e| anyhow!("failed to initialize analog video: {e}"))?;
         let prepare_elapsed_ms = started.elapsed().as_millis() as u64;
 
         Ok(Self {
@@ -260,6 +262,24 @@ impl PreparedVideoSession {
         frame_time: FrameTime,
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<PreparedVideoFrame>> {
+        let Some(mut looked) = self.render_look_frame(native_frame, frame_time, cancel)? else {
+            return Ok(None);
+        };
+        if let Some(processor) = &mut self.analog_video {
+            looked.image = processor.process(&looked.image, frame_time.source_index);
+        }
+        Ok(Some(looked))
+    }
+
+    /// Render one frame through the Studio look and temporal film motion,
+    /// stopping before the analog-video stage. Used by the streaming export
+    /// path so `vhs-phys` can receive frames in timeline order with lookahead.
+    fn render_look_frame(
+        &mut self,
+        native_frame: &ImageBuf,
+        frame_time: FrameTime,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<PreparedVideoFrame>> {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(None);
         }
@@ -307,16 +327,46 @@ impl PreparedVideoSession {
             .temporal
             .evaluate_for_size(frame_time, self.out_w, self.out_h);
         let image = motion.apply(&rendered_img, &self.config.temporal, coord);
-        let image = if let Some(processor) = &mut self.analog_video {
-            processor.process(&image, frame_time.source_index)
-        } else {
-            image
-        };
         Ok(Some(PreparedVideoFrame {
             source_frame: frame_time.source_index,
             image,
             backend_used: rendered.backend_used,
         }))
+    }
+
+    fn decode_native_frame(&self, source_frame: u64) -> Result<Option<ImageBuf>> {
+        let current = decode_frame_at(&self.input, &self.tools, &self.info, source_frame)?;
+        let Some(current) = current else {
+            return Ok(None);
+        };
+        let shutter = &self.config.temporal.film_shutter;
+        if !shutter.is_active() {
+            return Ok(Some(current));
+        }
+        let prev = if source_frame > 0 {
+            decode_frame_at(&self.input, &self.tools, &self.info, source_frame - 1)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let next = if self
+            .info
+            .frame_count
+            .is_none_or(|total| source_frame + 1 < total)
+        {
+            decode_frame_at(&self.input, &self.tools, &self.info, source_frame + 1)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        Ok(Some(blend_shutter_frames(
+            prev.as_ref(),
+            &current,
+            next.as_ref(),
+            shutter.clamped_angle(),
+        )))
     }
 
     /// Decode a single source frame by index and render it through this
@@ -330,38 +380,15 @@ impl PreparedVideoSession {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(None);
         }
-        let current = decode_frame_at(&self.input, &self.tools, &self.info, source_frame)?;
-        let Some(current) = current else {
+        if self
+            .analog_video
+            .as_ref()
+            .is_some_and(|p| p.is_streaming())
+        {
+            return self.render_source_frame_streaming_analog(source_frame, cancel);
+        }
+        let Some(native_frame) = self.decode_native_frame(source_frame)? else {
             bail!("could not decode source frame {source_frame}");
-        };
-        let shutter = &self.config.temporal.film_shutter;
-        let native_frame = if shutter.is_active() {
-            let prev = if source_frame > 0 {
-                decode_frame_at(&self.input, &self.tools, &self.info, source_frame - 1)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            let next = if self
-                .info
-                .frame_count
-                .is_none_or(|total| source_frame + 1 < total)
-            {
-                decode_frame_at(&self.input, &self.tools, &self.info, source_frame + 1)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            blend_shutter_frames(
-                prev.as_ref(),
-                &current,
-                next.as_ref(),
-                shutter.clamped_angle(),
-            )
-        } else {
-            current
         };
         let frame_time = FrameTime {
             output_index: 0,
@@ -372,6 +399,76 @@ impl PreparedVideoSession {
             processor.reset();
         }
         self.render_frame(&native_frame, frame_time, cancel)
+    }
+
+    fn render_source_frame_streaming_analog(
+        &mut self,
+        source_frame: u64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<PreparedVideoFrame>> {
+        // vhs-phys needs a finite lookbehind/lookahead window around the
+        // requested frame. A fresh session started three frames before the
+        // target reproduces the same tape/timebase state as a full render;
+        // frames past the clip end are handled by flushing the lookahead tail.
+        if let Some(processor) = &mut self.analog_video {
+            processor.reset();
+        }
+        let start = source_frame.saturating_sub(3);
+        let end_target = source_frame.saturating_add(2);
+        let mut last_backend = String::new();
+        let mut pushed_any = false;
+        for idx in start..=end_target {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Ok(None);
+            }
+            let Some(native) = self.decode_native_frame(idx)? else {
+                break;
+            };
+            let frame_time = FrameTime {
+                output_index: idx.saturating_sub(start),
+                source_index: idx,
+                fps: self.info.fps.as_f64(),
+            };
+            let Some(look) = self.render_look_frame(&native, frame_time, cancel)? else {
+                return Ok(None);
+            };
+            last_backend = look.backend_used.clone();
+            let emitted = self
+                .analog_video
+                .as_mut()
+                .expect("streaming analog processor")
+                .push_sequential(&look.image, idx)
+                .map_err(|e| anyhow!("vhs-phys: {e}"))?;
+            pushed_any = true;
+            for (source_index, image) in emitted {
+                if source_index == source_frame {
+                    return Ok(Some(PreparedVideoFrame {
+                        source_frame,
+                        image,
+                        backend_used: last_backend,
+                    }));
+                }
+            }
+        }
+        let tail = self
+            .analog_video
+            .as_mut()
+            .expect("streaming analog processor")
+            .finish_sequential()
+            .map_err(|e| anyhow!("vhs-phys: {e}"))?;
+        for (source_index, image) in tail {
+            if source_index == source_frame {
+                return Ok(Some(PreparedVideoFrame {
+                    source_frame,
+                    image,
+                    backend_used: last_backend,
+                }));
+            }
+        }
+        if !pushed_any {
+            bail!("could not decode source frame {source_frame}");
+        }
+        bail!("vhs-phys did not produce source frame {source_frame}")
     }
 
     /// Render the planned clip range to `output`, reusing all prepared session
@@ -454,6 +551,7 @@ impl PreparedVideoSession {
             }
         };
 
+        let mut input_index = 0u64;
         let mut output_index = 0u64;
         let mut backend_used: Option<String> = None;
         if let Some(processor) = &mut self.analog_video {
@@ -478,7 +576,7 @@ impl PreparedVideoSession {
                     bail!("video render cancelled");
                 }
                 if let Some(total) = self.plan.frame_count {
-                    if output_index >= total {
+                    if input_index >= total {
                         break;
                     }
                 }
@@ -507,23 +605,58 @@ impl PreparedVideoSession {
                     };
                     (frame, false)
                 };
-                let frame_time = self.plan.frame_time(output_index);
-                let Some(rendered) = self.render_frame(&native_frame, frame_time, cancel)? else {
+                let frame_time = self.plan.frame_time(input_index);
+                let Some(looked) = self.render_look_frame(&native_frame, frame_time, cancel)?
+                else {
                     bail!("video render cancelled");
                 };
-                let used_backend = rendered.backend_used;
-                writer.write_frame(rendered.image)?;
-                backend_used = Some(used_backend);
-
-                on_progress(VideoProgress {
-                    output_frame: output_index,
-                    total_frames: self.plan.frame_count,
-                    source_frame: frame_time.source_index,
-                    fps,
-                });
-                output_index += 1;
+                if let Some(processor) = &mut self.analog_video {
+                    let emitted = processor
+                        .push_sequential(&looked.image, frame_time.source_index)
+                        .map_err(|e| anyhow!("analog video: {e}"))?;
+                    for (source_index, image) in emitted {
+                        writer.write_frame(image)?;
+                        backend_used = Some(looked.backend_used.clone());
+                        on_progress(VideoProgress {
+                            output_frame: output_index,
+                            total_frames: self.plan.frame_count,
+                            source_frame: source_index,
+                            fps,
+                        });
+                        output_index += 1;
+                    }
+                } else {
+                    writer.write_frame(looked.image)?;
+                    backend_used = Some(looked.backend_used);
+                    on_progress(VideoProgress {
+                        output_frame: output_index,
+                        total_frames: self.plan.frame_count,
+                        source_frame: frame_time.source_index,
+                        fps,
+                    });
+                    output_index += 1;
+                }
+                input_index += 1;
                 if shutter_no_more && shutter_active {
                     break;
+                }
+            }
+            if let Some(processor) = &mut self.analog_video {
+                let tail = processor
+                    .finish_sequential()
+                    .map_err(|e| anyhow!("analog video: {e}"))?;
+                for (source_index, image) in tail {
+                    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                        bail!("video render cancelled");
+                    }
+                    writer.write_frame(image)?;
+                    on_progress(VideoProgress {
+                        output_frame: output_index,
+                        total_frames: self.plan.frame_count,
+                        source_frame: source_index,
+                        fps,
+                    });
+                    output_index += 1;
                 }
             }
             if output_index == 0 {

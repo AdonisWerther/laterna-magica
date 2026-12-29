@@ -19,6 +19,7 @@ pub mod process;
 pub mod session;
 pub mod shutter;
 pub mod timeline;
+pub mod vhs_phys;
 
 pub use color::{
     RGB48LE_BYTES_PER_PIXEL, linear_rec2020_pixel_to_rgb48le, linear_rec2020_to_rgb48le,
@@ -41,6 +42,7 @@ pub use session::{PreparedVideoFrame, PreparedVideoSession};
 pub use shutter::{ShutterParams, ShutterWeights, blend_shutter_frames};
 pub use timeline::{ClipRange, FrameTime, TimelinePlan, scaled_dimensions};
 pub use analog_video::{
-    AnalogVideoParams, AnalogVideoProcessor, CrtParams, TapePreset, TapeSignalParams, TapeSpeed,
-    apply_analog_video_frame,
+    AnalogVideoModel, AnalogVideoParams, AnalogVideoProcessor, CrtParams, TapePreset,
+    TapeSignalParams, TapeSpeed, apply_analog_video_frame,
 };
+pub use vhs_phys::{TubeKind, VhsPhysParams, VhsPhysPreset, VhsPhysStandard};
