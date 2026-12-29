@@ -16,6 +16,7 @@ pub mod ffmpeg;
 pub mod motion;
 pub mod process;
 pub mod session;
+pub mod shutter;
 pub mod timeline;
 
 pub use color::{
@@ -28,12 +29,13 @@ pub use ffmpeg::{
 };
 pub use motion::{
     DamageLayerParams, FilmBreathParams, FilmBreathSample, FilmDamageParams, FilmDamageSample,
-    FrameMotion, GateWeaveParams, GateWeaveSample, TemporalParams, apply_film_breath,
-    apply_gate_weave,
+    FrameMotion, GateWeaveParams, GateWeaveSample, TemporalParams, TransportDefectParams,
+    TransportDefectSample, apply_film_breath, apply_gate_weave,
 };
 pub use process::{
     VideoProgress, VideoRenderConfig, VideoRenderSummary, probe_video_file, render_video_file,
     render_video_frame_linear,
 };
 pub use session::{PreparedVideoFrame, PreparedVideoSession};
+pub use shutter::{ShutterParams, ShutterWeights, blend_shutter_frames};
 pub use timeline::{ClipRange, FrameTime, TimelinePlan, scaled_dimensions};

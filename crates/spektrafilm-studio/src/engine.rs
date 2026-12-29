@@ -1205,7 +1205,10 @@ impl StudioEngine {
         // transparencies. Printing them onto a negative paper like `kodak_portra_endura` inverts
         // all colors! Always route positive films through direct slide scanning unless the user
         // explicitly enables `force_print_positive` (cross-process experiment).
+        let direct_negative_scan = recipe.direct_negative_scan && !film.is_positive();
         let effective_scan_film = if film.is_positive() && !recipe.force_print_positive {
+            true
+        } else if direct_negative_scan {
             true
         } else {
             recipe.scan_film
@@ -1238,6 +1241,7 @@ impl StudioEngine {
         // explicitly disable it in wide-gamut BT.2020 interchange to avoid error spam.
         params.io.output_gamut_compress.algorithm = "off".to_string();
         params.io.scan_film = effective_scan_film;
+        params.io.scan_negative_invert = effective_scan_film && direct_negative_scan;
         params.io.crop = false;
         params.io.upscale_factor = 1.0;
         params.settings.preview_mode = false;

@@ -562,6 +562,11 @@ pub struct IoParams {
     pub upscale_factor: f32,
     #[serde(default)]
     pub scan_film: bool,
+    /// Virtual DI scanner inversion for negative film: treat developed dye
+    /// density as a negative and invert it in scanning instead of optically
+    /// printing onto paper/print film. Requires `scan_film = true`.
+    #[serde(default)]
+    pub scan_negative_invert: bool,
     #[serde(default)]
     pub output_gamut_compress: OutputGamutCompressParams,
     #[serde(default)]
@@ -580,6 +585,7 @@ impl Default for IoParams {
             crop_size: [0.1, 0.1],
             upscale_factor: 1.0,
             scan_film: false,
+            scan_negative_invert: false,
             output_gamut_compress: OutputGamutCompressParams::default(),
             input_gamut_compress: InputGamutCompressParams::default(),
         }

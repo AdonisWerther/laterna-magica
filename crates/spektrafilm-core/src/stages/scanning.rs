@@ -12,6 +12,183 @@ use spektrafilm_math::spectral;
 use crate::params::RuntimeParams;
 use crate::profile::Profile;
 
+/// Virtual DI negative scan: turn developed camera-negative dye densities into
+/// a positive density image for the spectral scanner.
+///
+/// The developed `density_cmy` uses normalized H&D curves (Dmin already
+/// removed). For each channel we invert around the normalized curve maximum
+/// (`d_inv = Dmax - d`), which maps high exposure (dense negative) to clear
+/// positive and low exposure to maximum density. The returned scanner profile
+/// has its orange-mask/base density calibrated out (`base_density = 0`), as a
+/// film scanner's white balance does.
+pub fn invert_negative_density_for_scan(density_cmy: &ImageBuf, film: &Profile) -> (ImageBuf, Profile) {
+    let curves = spektrafilm_model::density_curves::normalize_density_curves_f64(
+        &film.density_curves_f64(),
+    );
+    let log_exposure = film.log_exposure_f64();
+    let mut max_density = [0.0f64; 3];
+    for row in &curves {
+        for c in 0..3 {
+            if row[c].is_finite() {
+                max_density[c] = max_density[c].max(row[c]);
+            }
+        }
+    }
+    for c in 0..3 {
+        if !max_density[c].is_finite() || max_density[c] <= 1e-6 {
+            max_density[c] = 1.0;
+        }
+    }
+
+    // Calibrate a neutral scanner balance: choose per-channel density gains so
+    // that the inverted density of a neutral mid-gray exposure transmits
+    // achromatic light under the film's viewing illuminant. This mirrors a
+    // scanner's channel white balance (white stays at zero density; only the
+    // dye-channel balance is calibrated).
+    let balance = neutral_negative_scan_balance(film, &curves, &log_exposure, &max_density);
+
+    let mut inverted = density_cmy.clone();
+    inverted.data.par_chunks_exact_mut(3).for_each(|px| {
+        for c in 0..3 {
+            let d = px[c] as f64;
+            let value = if d.is_finite() {
+                (max_density[c] - d.max(0.0)).clamp(0.0, max_density[c]) * balance[c]
+            } else {
+                0.0
+            };
+            px[c] = from_f64(value);
+        }
+    });
+
+    let mut scan_profile = film.clone();
+    scan_profile.data.base_density = vec![0.0; film.data.base_density.len()];
+    (inverted, scan_profile)
+}
+
+fn neutral_negative_scan_balance(
+    film: &Profile,
+    norm_curves: &[[f64; 3]],
+    log_exposure: &[f64],
+    max_density: &[f64; 3],
+) -> [f64; 3] {
+    // Reference inverted density of a neutral 18 % mid-gray film exposure.
+    let mid_log_e = 0.184_f64.log10();
+    let mut ref_inv = [1.0f64; 3];
+    for c in 0..3 {
+        let mut d_mid = None;
+        for i in 0..log_exposure.len().saturating_sub(1) {
+            let x0 = log_exposure[i];
+            let x1 = log_exposure[i + 1];
+            if !x0.is_finite() || !x1.is_finite() || x1 == x0 {
+                continue;
+            }
+            let (lo, hi) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+            if mid_log_e >= lo && mid_log_e <= hi {
+                let t = (mid_log_e - x0) / (x1 - x0);
+                let y0 = norm_curves[i][c];
+                let y1 = norm_curves[i + 1][c];
+                if y0.is_finite() && y1.is_finite() {
+                    d_mid = Some(y0 + (y1 - y0) * t);
+                }
+                break;
+            }
+        }
+        let d = d_mid.unwrap_or(0.0);
+        ref_inv[c] = (max_density[c] - d.clamp(0.0, max_density[c])).max(1e-4);
+    }
+
+    let illuminant = crate::illuminants::select_illuminant_f64(&film.info.viewing_illuminant, true);
+    let n_wl = spectral::N_WAVELENGTHS
+        .min(illuminant.len())
+        .min(film.data.channel_density.len());
+    if n_wl == 0 {
+        return [1.0; 3];
+    }
+    let channel_density: Vec<[f64; 3]> = film
+        .data
+        .channel_density
+        .iter()
+        .take(n_wl)
+        .map(|row| {
+            [
+                row.first().copied().unwrap_or(0.0),
+                row.get(1).copied().unwrap_or(0.0),
+                row.get(2).copied().unwrap_or(0.0),
+            ]
+        })
+        .collect();
+
+    let transmitted_xyz = |gains: [f64; 3]| -> [f64; 3] {
+        let mut xyz = [0.0f64; 3];
+        for wl in 0..n_wl {
+            let mut d = 0.0;
+            for c in 0..3 {
+                let cd = channel_density[wl][c];
+                if cd.is_finite() {
+                    d += gains[c] * ref_inv[c] * cd;
+                }
+            }
+            let t = 10.0_f64.powf(-d) * illuminant[wl];
+            if t.is_finite() {
+                xyz[0] += t * spectral::CMF_X_F64[wl];
+                xyz[1] += t * spectral::CMF_Y_F64[wl];
+                xyz[2] += t * spectral::CMF_Z_F64[wl];
+            }
+        }
+        xyz
+    };
+    let white = {
+        let mut xyz = [0.0f64; 3];
+        for wl in 0..n_wl {
+            let t = illuminant[wl];
+            xyz[0] += t * spectral::CMF_X_F64[wl];
+            xyz[1] += t * spectral::CMF_Y_F64[wl];
+            xyz[2] += t * spectral::CMF_Z_F64[wl];
+        }
+        xyz
+    };
+    if white[1] <= 0.0 || !white.iter().all(|v| v.is_finite()) {
+        return [1.0; 3];
+    }
+    let target = [white[0] / white[1], white[2] / white[1]];
+    let residual = |ab: [f64; 2]| -> [f64; 2] {
+        let xyz = transmitted_xyz([1.0, ab[0].exp(), ab[1].exp()]);
+        if xyz[1] <= 1e-12 || !xyz.iter().all(|v| v.is_finite()) {
+            return [1e6, 1e6];
+        }
+        [xyz[0] / xyz[1] - target[0], xyz[2] / xyz[1] - target[1]]
+    };
+
+    let mut ab = [0.0f64; 2];
+    for _ in 0..24 {
+        let f = residual(ab);
+        if f[0].abs() < 1e-9 && f[1].abs() < 1e-9 {
+            break;
+        }
+        let h = 1e-5;
+        let f_a = residual([ab[0] + h, ab[1]]);
+        let f_b = residual([ab[0], ab[1] + h]);
+        let j00 = (f_a[0] - f[0]) / h;
+        let j10 = (f_a[1] - f[1]) / h;
+        let j01 = (f_b[0] - f[0]) / h;
+        let j11 = (f_b[1] - f[1]) / h;
+        let det = j00 * j11 - j01 * j10;
+        if det.abs() < 1e-12 {
+            break;
+        }
+        let da = (-f[0] * j11 + f[1] * j01) / det;
+        let db = (-f[1] * j00 + f[0] * j10) / det;
+        ab[0] = (ab[0] + da).clamp(-4.0, 4.0);
+        ab[1] = (ab[1] + db).clamp(-4.0, 4.0);
+    }
+    let gains = [1.0, ab[0].exp(), ab[1].exp()];
+    if gains.iter().all(|g| g.is_finite() && *g > 0.05 && *g < 20.0) {
+        gains
+    } else {
+        [1.0; 3]
+    }
+}
+
 /// Build a `steps × steps² × 3` ImageBuf holding the LUT-input cmy grid.
 /// Same layout as the enlarger LUT helper in `printing.rs`.
 fn build_lut_grid(steps: usize, data_min: [f64; 3], data_max: [f64; 3]) -> ImageBuf {

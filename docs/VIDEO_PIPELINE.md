@@ -65,6 +65,7 @@ FfmpegFrameEncoder ──► H.264/HEVC/ProRes/… + optionale Audio-Kopie
 | `src/color.rs` | 16-Bit-RGB-Video ↔ lineares BT.2020, Quantisierung |
 | `src/ffmpeg.rs` | Tool-Discovery, `ffprobe`-Parsing, Decoder-/Encoder-Pipes |
 | `src/motion.rs` | `TemporalParams`, Film Breath, Gate Weave, Film Damage, Grain-Seed |
+| `src/shutter.rs` | `ShutterParams`, lineare Shutter-/Belichtungsintegration (`angle_deg`) |
 | `src/process.rs` | `render_video_file`-Wrapper, `render_video_frame_linear`, Konfiguration/Summary |
 | `src/session.rs` | `PreparedVideoSession`, `PreparedVideoFrame`, Clip-AE-Vermessung und Session-Cache |
 | `tests/ffmpeg_pipeline.rs` | End-to-End-Tests mit FFmpeg (skippen automatisch, wenn FFmpeg fehlt) |
@@ -89,6 +90,11 @@ einen neuen Seed setzen, ohne die Korn-Physik zu duplizieren.
   `StudioEngine` (GPU `wgpu` oder CPU-Referenz).
 - **Temporale Effekte:** Film Breath, Gate Weave, animierter Film Damage sowie
   animiertes physikalisches Spektralkorn.
+- **Kinofilm (Phase B):** opt-in Shutter-Integration in linearem Licht,
+  transportgerechte Defekt-Lebensdauern (persistente Kratzer, kurzlebiger
+  Gate-Staub) sowie digitaler DI-Direktscan für Negative
+  (`direct_negative_scan`) neben dem bestehenden Kino-Printpfad (z. B.
+  Vision3/Eterna → 2383/2393/2302).
 - **Audio:** standardmäßig Stream-Copy der ersten Audiospur (`AudioMode::Copy`),
   abschaltbar.
 - **Encoder:** FFmpeg-CLI mit `libx264` als Default, optional `libx265`,
@@ -290,6 +296,10 @@ Ein vollständiges Beispiel:
   "seed": 20261229,
   "animate_grain": true,
   "grain_hold_frames": 1,
+  "film_shutter": {
+    "enabled": false,
+    "angle_deg": 180.0
+  },
   "film_breath": {
     "enabled": true,
     "period": 3,
@@ -323,6 +333,11 @@ Ein vollständiges Beispiel:
     "period_jitter": true,
     "amount_jitter": true,
     "freeze": true,
+    "transport": {
+      "enabled": false,
+      "scratch_lifetime_frames": 48,
+      "dust_lifetime_frames": 2
+    },
     "dust":    { "enabled": true, "amount": 4.0, "opacity": 100.0, "scale": 50.0, "chromaticity": 100.0 },
     "hairs":   { "enabled": true, "amount": 4.0, "opacity": 100.0, "scale": 50.0, "chromaticity": 100.0 },
     "scratches": { "enabled": true, "amount": 2.0, "opacity": 100.0, "scale": 20.0, "chromaticity": 100.0 }
@@ -358,10 +373,72 @@ Ein vollständiges Beispiel:
   ganzen Clip. Für Dust/Hairs ist `scale` derzeit ohne Wirkung. Ist aktives Film Damage eingeschaltet, wird die statische
   Foto-Scratch-Stufe des Recipes automatisch deaktiviert, damit keine doppelten
   Defekte entstehen. `size_balance`/`negative_balance` sind reserved.
+- **Transport-Defekte (`film_damage.transport.enabled`):** Schaltet den
+  Dehancer-artigen gemeinsamen Event-Scheduler für Defekte ab und verwendet
+  getrennte, deterministische Lebensdauern aus `source_index`: Kratzer bleiben
+  für `scratch_lifetime_frames` an derselben lateralen Filmposition (Seed pro
+  Event, optionaler Amount-Jitter), während Gate-Staub/Haare unabhängig nach
+  `dust_lifetime_frames` wechseln. Kratzer werden zuerst, danach Dust/Hairs
+  gerendert. Ohne Aktivierung bleibt das bisherige Verhalten unverändert.
+- **Film Shutter (`film_shutter`):** Opt-in-Integration der Belichtung über
+  benachbarte Quellframes in linearem BT.2020. Bei gleicher Bildrate entspricht
+  die Verschlusszeit `angle_deg/360°` einem Frameintervall; die Gewichte für
+  Vor-/Aktuell-/Folgeframe sind `(h/4, 1−h/2, h/4)` mit `h = 0.5·angle_deg/360°`
+  (180°: 0.0625/0.875/0.0625; 360°: 0.125/0.75/0.125; 0°: Identität). Fehlende
+  Nachbarn an Clip-/Trim-Grenzen werden in den aktuellen Frame gefaltet
+  (Edge-Extension); die Bildhelligkeit bleibt erhalten. Die Quellframes werden
+  als instantane lineare Abtastwerte behandelt; eigene Blur-/Shutter-Integration
+  digitaler Quellen ist ggf. separat zu berücksichtigen.
 - **Korn:** Bei `animate_grain = true` erhält jeder Frame (bzw. jede Gruppe von
   `grain_hold_frames` Frames) einen neuen Seed im bestehenden physikalischen
   Spektralkorn. `animate_grain = false` lässt den Seed im Recipe unverändert
-  (Default 0 = statisches Muster).
+  (Default 0 = statisches Muster). Der Seed ist an `source_index` gebunden
+  (nicht an Timeline-Position, fps oder Uhrzeit), sodass Trim/Preview denselben
+  Filmframe-Kornrealisierung entsprechen; `grain_hold_frames > 1` hält das Korn
+  über mehrere Frames (Korrelationsregler).
+
+## Phase B – Kinofilm
+
+### Printpfad und Printer-Timing
+
+Die gebündelten Kino-Negativprofile (z. B. `kodak_vision3_50d/250d/500t`,
+`fujifilm_eterna_*`, `kodak_exr_100t`) tragen `target_print: "kodak_2383"` und
+laufen ohne weiteres Zutun über den physikalischen Negative→Printfilm→Scan-Pfad
+(`kodak_2393`, `kodak_2302` und Eterna-CP-Profile sind ebenfalls vorhanden).
+Printer-Timing nutzt die bestehenden Enlarger-Regler (`enlarger.print_exposure`,
+`y_filter_shift`/`m_filter_shift`, `y_filter_neutral`/`m_filter_neutral`,
+`preflash_exposure`) für Belichtung und Farbbalance; bei Negativ-Printfilm
+ergibt geringere Druckbelichtung ein helleres Positiv.
+
+### Digitaler Negativ-Direktscan (DI)
+
+`StudioRecipe.direct_negative_scan = true` (Default `false`, serde-kompatibel)
+aktiviert für Negativfilme einen virtuellen DI-Scanner statt des optischen
+Drucks: Die entwickelten normierten Farbstoffdichten werden pro Kanal um ihr
+Kennlinienmaximum invertiert (`d_inv = Dmax − d`) und gegen eine neutrale
+18-%-Grau-Referenz per spektraler Newton-Kalibrierung ausbalanciert; der
+Scanbasiswert (Orange-Mask) wird dabei wie bei einer Scanner-Weißkalibrierung
+zu null gesetzt. Das Ergebnis ist ein flaches, neutrales Positiv-Scanbild
+(„Scan-only“, gedacht für anschließendes Grading), das sich vom kontrastreicheren
+2383-Printpfad unterscheidet. Bei Positiv-/Umkehrfilmen bleibt die Option
+wirkungslos (deren direkter Scan ist bereits der Standard).
+
+```json
+{
+  "mode": "spektrafilm",
+  "film_profile": "kodak_vision3_250d",
+  "print_profile": null,
+  "scan_film": false,
+  "direct_negative_scan": true
+}
+```
+
+Grenzen des DI-Pfads: Der Modus ist für den Standard-`Spektrafilm`-/
+`SpektrafilmPlusLut`-Pfad gedacht (nicht für Darkroom-Doppelbelichtungsmodi),
+umgeht den fusionierten GPU-Resident-Chain-Fastpath (nutzt aber weiterhin die
+GPU-Stufen-Backends) und ist eine physikalisch motivierte Scanner-Näherung ohne
+profil-spezifische Scanner-LUT; nicht belegte Profil-/Sensordaten bleiben
+`[APPROX]`.
 
 ## Farb- und Formatgrenzen (Version 1)
 
@@ -383,8 +460,10 @@ Ein vollständiges Beispiel:
 1. **GUI-Integration:** Es gibt noch keinen `Video`-Tab/Timeline-UI in
    `spektrafilm-gui`. Die Crate ist so geschnitten, dass ein `MediaMode::Video`,
    eine Timeline-Leiste (Play/Pause, Scrub, In/Out) und ein Video-Export-
-   Dialog darauf aufsetzen können. `render_video_frame_linear` ist der
-   Preview-Einstieg; für flüssige Wiedergabe sollte mittelfristig ein
+   Dialog darauf aufsetzen können. Für Clip-Look und AE-Lock-konsistentes
+   Scrubbing dient `PreparedVideoSession::render_source_frame`;
+   `render_video_frame_linear` bleibt der sessionlose Kompatibilitätshelfer. Für
+   flüssige Wiedergabe sollte mittelfristig ein
    GPU-residenter Vorschau-Pfad mit reduzierter Auflösung entstehen.
 2. **Android:** Der FFmpeg-CLI-Pfad ist für Desktop gedacht. Android braucht
    eine MediaCodec/MediaMuxer-Implementierung hinter derselben Frame-Schnitt-
@@ -405,6 +484,12 @@ Ein vollständiges Beispiel:
 6. **Multi-Clip-Timeline:** Dehancer Desktop hat keine Timeline; diese Crate
    verarbeitet einen Clip mit In/Out. Mehrspur-NLE-Funktionen wären ein eigenes
    Projekt.
+7. **Phase B bewusst begrenzt:** Shutter-Integration modelliert gleiche
+   Quell-/Ausgabekadenz und lineare Zwischenwerte; keine echte Bewegungsvektor-
+   oder Subframe-Interpolation. Defekt-Lebensdauern modellieren Filmstreifen-
+   Kratzer und Gate-Staub, aber noch keine Perforationsgeometrie/Spleiß-
+   Ereignisse; Gate Weave bleibt die parametrische Kurve. Der DI-Scan ist ein
+   Scan-only-Näherungsmodell (siehe oben), keine zertifizierte Scanner-Kalibrierung.
 
 ## Tests
 

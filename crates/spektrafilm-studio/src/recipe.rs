@@ -988,6 +988,11 @@ pub struct StudioRecipe {
     /// Note: Positive (slide/reversal) films like Provia 100F & Velvia 100 automatically scan directly
     /// unless `force_print_positive` is explicitly enabled, preventing color inversion.
     pub scan_film: bool,
+    /// Virtual cinema DI scanner: for negative stocks, invert the developed dye
+    /// density into a positive scan instead of optically printing onto paper or
+    /// cinema print film. Ignored for positive/reversal films; opt-in.
+    #[serde(default)]
+    pub direct_negative_scan: bool,
     /// Expert cross-process override: allow printing positive slide film onto negative print paper.
     pub force_print_positive: bool,
     pub runtime: RuntimeParams,
@@ -1015,6 +1020,7 @@ impl Default for StudioRecipe {
             film_profile: default_film_profile(),
             print_profile: None,
             scan_film: false,
+            direct_negative_scan: false,
             force_print_positive: false,
             runtime: RuntimeParams::default(),
             preconditioning: PreConditioningParams::default(),

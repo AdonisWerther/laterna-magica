@@ -9,9 +9,9 @@ use spektrafilm_studio::{
     ExportBackend, FullFrameCoord, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
 };
 use spektrafilm_video::{
-    AudioMode, ClipRange, FfmpegFrameSource, FfmpegTools, FilmBreathParams, FrameTime,
-    GateWeaveParams, PreparedVideoSession, TemporalParams, VideoRenderConfig, probe_video,
-    render_video_file,
+    AudioMode, ClipRange, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, FilmBreathParams,
+    FrameTime, GateWeaveParams, PreparedVideoSession, ShutterParams, TemporalParams,
+    VideoRenderConfig, blend_shutter_frames, probe_video, render_video_file,
 };
 
 fn tools_or_skip() -> Option<FfmpegTools> {
@@ -76,6 +76,13 @@ fn make_clip(tools: &FfmpegTools, path: &Path, frames: u32) {
         "ffmpeg failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+fn neutral_recipe() -> StudioRecipe {
+    let mut recipe = StudioRecipe::neutral_original();
+    recipe.export.backend = ExportBackend::CpuF64;
+    recipe.export.output_color_space = WorkingColorSpace::Srgb;
+    recipe
 }
 
 fn decode_all(tools: &FfmpegTools, path: &Path) -> Vec<ImageBuf> {
@@ -288,6 +295,100 @@ fn prepared_session_reports_out_of_range_preview_frame() {
             || err.to_string().contains("could not decode"),
         "unexpected error: {err}"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shutter_integration_blends_neighbour_frames_into_export_and_preview() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("shutter");
+    let input = dir.join("input.mp4");
+    make_clip(&tools, &input, 3);
+    let source_frames = decode_all(&tools, &input);
+    assert_eq!(source_frames.len(), 3);
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let recipe = neutral_recipe();
+    let config = VideoRenderConfig {
+        temporal: TemporalParams {
+            film_shutter: ShutterParams {
+                enabled: true,
+                angle_deg: 180.0,
+            },
+            ..TemporalParams::default()
+        },
+        range: ClipRange::new(0, None),
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        ..VideoRenderConfig::default()
+    };
+    let mut session =
+        PreparedVideoSession::prepare(&input, &recipe, &config, &engine, &store).expect("prepare");
+
+    // Preview of the middle frame must integrate both neighbours in linear light.
+    let expected_mid = blend_shutter_frames(
+        Some(&source_frames[0]),
+        &source_frames[1],
+        Some(&source_frames[2]),
+        180.0,
+    );
+    let preview = session
+        .render_source_frame(1, None)
+        .expect("preview frame")
+        .expect("not cancelled");
+    assert_eq!(
+        preview.image.data, expected_mid.data,
+        "neutral passthrough preview must equal the linear-light shutter blend"
+    );
+
+    // Full export must emit all three frames with edge-folded first/last frames.
+    let out = dir.join("shutter.mp4");
+    let mut seen = Vec::new();
+    let summary = session
+        .render_to_file(&out, None, |p| seen.push(p.output_frame))
+        .expect("shutter render");
+    assert_eq!(summary.frames_rendered, 3);
+    assert_eq!(seen, vec![0, 1, 2]);
+    let rendered = decode_all(&tools, &out);
+    assert_eq!(rendered.len(), 3);
+    let expected_first =
+        blend_shutter_frames(None, &source_frames[0], Some(&source_frames[1]), 180.0);
+    let expected_last =
+        blend_shutter_frames(Some(&source_frames[1]), &source_frames[2], None, 180.0);
+    // Encode the expected blends through the same FFmpeg settings as the
+    // reference; both outputs must match frame-for-frame.
+    let reference = dir.join("reference.mp4");
+    let info = probe_video(&input, &tools).unwrap();
+    let (w, h) = session.output_dimensions();
+    let mut encoder = FfmpegFrameEncoder::open(
+        &tools,
+        &input,
+        &reference,
+        info.fps,
+        w,
+        h,
+        0.0,
+        None,
+        AudioMode::None,
+        &config.encode,
+        true,
+    )
+    .expect("open reference encoder");
+    for frame in [&expected_first, &expected_mid, &expected_last] {
+        encoder.write_frame(frame).expect("encode reference frame");
+    }
+    encoder.finish().expect("finish reference encode");
+    let reference_frames = decode_all(&tools, &reference);
+    assert_eq!(reference_frames.len(), 3);
+    for (i, (actual, expected)) in rendered.iter().zip(reference_frames.iter()).enumerate() {
+        let diff = max_abs_diff(actual, expected);
+        assert!(diff < 1e-4, "shutter export mismatch at frame {i}: {diff}");
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

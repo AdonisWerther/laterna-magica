@@ -277,6 +277,9 @@ impl Profile {
     pub fn is_filming(&self) -> bool {
         self.info.stage == "filming"
     }
+    pub fn is_cinema(&self) -> bool {
+        self.info.usage == "cine"
+    }
     pub fn is_printing(&self) -> bool {
         self.info.stage == "printing"
     }

@@ -490,7 +490,9 @@ impl Pipeline {
         // extended resident chain, including camera/scanner lens blur,
         // highlight boost, and enlarger diffusion. Backends that do not
         // implement the resident chain return `None` and fall through.
-        if self.tc_lut.is_some() || self.mallett_core.is_some() {
+        if (self.tc_lut.is_some() || self.mallett_core.is_some())
+            && !self.params.io.scan_negative_invert
+        {
             if let Some(out) = self.try_gpu_resident(&image, backend, &color_ref) {
                 tracing::info!("pipeline: gpu-resident fast path complete");
                 if backend.resident_chain_applies_post_scan() {
@@ -522,14 +524,27 @@ impl Pipeline {
 
         if self.params.io.scan_film {
             let t = Instant::now();
-            let result = stages::scanning::process(
-                &filmed,
-                &self.film,
-                &self.params,
-                backend,
-                &color_ref,
-                &self.output_gamut,
-            );
+            let result = if self.params.io.scan_negative_invert {
+                let (inverted, scan_profile) =
+                    stages::scanning::invert_negative_density_for_scan(&filmed, &self.film);
+                stages::scanning::process(
+                    &inverted,
+                    &scan_profile,
+                    &self.params,
+                    backend,
+                    &color_ref,
+                    &self.output_gamut,
+                )
+            } else {
+                stages::scanning::process(
+                    &filmed,
+                    &self.film,
+                    &self.params,
+                    backend,
+                    &color_ref,
+                    &self.output_gamut,
+                )
+            };
             print_stage_timing(stage_timings, "scanning", t);
             tracing::info!("pipeline: scanning complete (film scan)");
             result
@@ -751,6 +766,9 @@ impl Pipeline {
         image: &ImageBuf,
         backend: &dyn ComputeBackend,
     ) -> Option<ImageBuf> {
+        if self.params.io.scan_negative_invert {
+            return None;
+        }
         if self.tc_lut.is_none() && self.mallett_core.is_none() {
             return None;
         }

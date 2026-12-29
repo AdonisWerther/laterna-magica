@@ -11,8 +11,8 @@ use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{ExportBackend, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace};
 use spektrafilm_video::{
     AudioMode, ClipRange, DamageLayerParams, FfmpegFrameSource, FfmpegTools, FilmBreathParams,
-    FilmDamageParams, GateWeaveParams, TemporalParams, VideoRenderConfig, probe_video,
-    render_video_file,
+    FilmDamageParams, GateWeaveParams, ShutterParams, TemporalParams, TransportDefectParams,
+    VideoRenderConfig, probe_video, render_video_file,
 };
 
 fn tools_or_skip() -> Option<FfmpegTools> {
@@ -131,6 +131,7 @@ fn active_motion() -> TemporalParams {
         seed: 20261229,
         animate_grain: true,
         grain_hold_frames: 1,
+        film_shutter: Default::default(),
         film_breath: FilmBreathParams {
             enabled: true,
             period: 2,
@@ -164,6 +165,7 @@ fn active_motion() -> TemporalParams {
             period_jitter: true,
             amount_jitter: true,
             freeze: false,
+            transport: Default::default(),
             dust: DamageLayerParams {
                 enabled: true,
                 amount: 24.0,
@@ -411,6 +413,7 @@ fn full_spectral_clip_uses_locked_auto_exposure_and_grain_seed() {
             seed: 77,
             animate_grain: true,
             grain_hold_frames: 1,
+            film_shutter: Default::default(),
             ..TemporalParams::default()
         },
         range: ClipRange::new(0, Some(2)),
@@ -512,6 +515,104 @@ fn full_spectral_clip_uses_locked_auto_exposure_and_grain_seed() {
     .expect("render film clip with per-frame AE");
     assert!(summary_unlocked.locked_auto_exposure_ev.is_none());
     assert_eq!(decode_all(&tools, &out_unlocked).len(), 2);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn phase_b_clip_renders_with_shutter_direct_scan_and_transport_damage() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("phaseb");
+    let input = dir.join("input.mp4");
+    make_test_clip(&tools, &input, 0.5, false);
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let mut recipe = StudioRecipe::default();
+    recipe.film_profile = "kodak_vision3_250d".to_string();
+    recipe.direct_negative_scan = true;
+    recipe.export.backend = ExportBackend::CpuF64;
+    recipe.export.output_color_space = WorkingColorSpace::Srgb;
+    recipe.runtime.film_render.grain.active = true;
+
+    let temporal = TemporalParams {
+        seed: 20261230,
+        animate_grain: true,
+        grain_hold_frames: 1,
+        film_shutter: ShutterParams {
+            enabled: true,
+            angle_deg: 180.0,
+        },
+        film_breath: FilmBreathParams::default(),
+        gate_weave: GateWeaveParams::default(),
+        film_damage: FilmDamageParams {
+            enabled: true,
+            opacity: 100.0,
+            chromaticity: 100.0,
+            total_amount: 0.0,
+            period: 1,
+            length: 24,
+            period_jitter: true,
+            amount_jitter: true,
+            freeze: false,
+            transport: TransportDefectParams {
+                enabled: true,
+                scratch_lifetime_frames: 4,
+                dust_lifetime_frames: 1,
+            },
+            dust: DamageLayerParams {
+                enabled: true,
+                amount: 24.0,
+                opacity: 100.0,
+                ..DamageLayerParams::default()
+            },
+            hairs: DamageLayerParams {
+                enabled: true,
+                amount: 24.0,
+                opacity: 100.0,
+                ..DamageLayerParams::default()
+            },
+            scratches: DamageLayerParams {
+                enabled: true,
+                amount: 24.0,
+                opacity: 100.0,
+                scale: 40.0,
+                ..DamageLayerParams::default()
+            },
+        },
+    };
+    let config = VideoRenderConfig {
+        temporal,
+        range: ClipRange::new(0, Some(4)),
+        max_dim: Some(160),
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        stabilize_auto_exposure: true,
+        ..VideoRenderConfig::default()
+    };
+    let out = dir.join("phaseb.mp4");
+    let summary = render_video_file(
+        &input,
+        &out,
+        &recipe,
+        &config,
+        &engine,
+        &store,
+        None,
+        |_| {},
+    )
+    .expect("phase B clip render");
+    assert_eq!(summary.frames_rendered, 4);
+    assert!(summary.locked_auto_exposure_ev.is_some());
+    let frames = decode_all(&tools, &out);
+    assert_eq!(frames.len(), 4);
+    assert!(
+        max_abs_diff(&frames[0], &frames[1]) > 1e-3,
+        "shutter/damage/grain must vary between frames"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

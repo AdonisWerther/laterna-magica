@@ -16,6 +16,7 @@ use crate::ffmpeg::{
     AudioMode, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, VideoInfo, probe_video,
 };
 use crate::process::{VideoProgress, VideoRenderConfig, VideoRenderSummary, lock_summary};
+use crate::shutter::blend_shutter_frames;
 use crate::timeline::{FrameTime, TimelinePlan, scaled_dimensions};
 
 /// One rendered video frame after the Studio look and temporal film motion.
@@ -214,20 +215,39 @@ impl PreparedVideoSession {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(None);
         }
-        let mut source =
-            FfmpegFrameSource::open(&self.input, &self.tools, &self.info, source_frame, Some(1))?;
-        let native_frame = match source.next_frame() {
-            Ok(Some(frame)) => frame,
-            Ok(None) => {
-                source.abort();
-                bail!("could not decode source frame {source_frame}");
-            }
-            Err(e) => {
-                source.abort();
-                return Err(e);
-            }
+        let current = decode_frame_at(&self.input, &self.tools, &self.info, source_frame)?;
+        let Some(current) = current else {
+            bail!("could not decode source frame {source_frame}");
         };
-        source.finish()?;
+        let shutter = &self.config.temporal.film_shutter;
+        let native_frame = if shutter.is_active() {
+            let prev = if source_frame > 0 {
+                decode_frame_at(&self.input, &self.tools, &self.info, source_frame - 1)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let next = if self
+                .info
+                .frame_count
+                .is_none_or(|total| source_frame + 1 < total)
+            {
+                decode_frame_at(&self.input, &self.tools, &self.info, source_frame + 1)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            blend_shutter_frames(
+                prev.as_ref(),
+                &current,
+                next.as_ref(),
+                shutter.clamped_angle(),
+            )
+        } else {
+            current
+        };
         let frame_time = FrameTime {
             output_index: 0,
             source_index: source_frame,
@@ -311,7 +331,18 @@ impl PreparedVideoSession {
 
         let mut output_index = 0u64;
         let mut backend_used: Option<String> = None;
-        let mut pending_frame = Some(first_frame);
+        let shutter = self.config.temporal.film_shutter.clone();
+        let shutter_angle = shutter.clamped_angle();
+        let shutter_active = shutter.is_active();
+        let mut pending_frame = None;
+        let mut shutter_prev: Option<ImageBuf> = None;
+        let mut shutter_curr: Option<ImageBuf> = None;
+        let mut shutter_next: Option<ImageBuf> = None;
+        if shutter_active {
+            shutter_curr = Some(first_frame);
+        } else {
+            pending_frame = Some(first_frame);
+        }
 
         let frame_loop: Result<()> = (|| {
             loop {
@@ -323,12 +354,30 @@ impl PreparedVideoSession {
                         break;
                     }
                 }
-                let native_frame = match pending_frame.take() {
-                    Some(frame) => frame,
-                    None => match source.next_frame()? {
+                let (native_frame, shutter_no_more) = if shutter_active {
+                    if shutter_next.is_none() {
+                        shutter_next = source.next_frame()?;
+                    }
+                    let curr = shutter_curr.as_ref().expect("shutter window current frame");
+                    let blended = blend_shutter_frames(
+                        shutter_prev.as_ref(),
+                        curr,
+                        shutter_next.as_ref(),
+                        shutter_angle,
+                    );
+                    let no_more = shutter_next.is_none();
+                    shutter_prev = shutter_curr.take();
+                    shutter_curr = shutter_next.take();
+                    (blended, no_more)
+                } else {
+                    let frame = match pending_frame.take() {
                         Some(frame) => frame,
-                        None => break,
-                    },
+                        None => match source.next_frame()? {
+                            Some(frame) => frame,
+                            None => break,
+                        },
+                    };
+                    (frame, false)
                 };
                 let frame_time = self.plan.frame_time(output_index);
                 let Some(rendered) = self.render_frame(&native_frame, frame_time, cancel)? else {
@@ -344,6 +393,9 @@ impl PreparedVideoSession {
                     fps,
                 });
                 output_index += 1;
+                if shutter_no_more && shutter_active {
+                    break;
+                }
             }
             if output_index == 0 {
                 bail!("no video frames were decoded from {}", self.input.display());
@@ -392,6 +444,28 @@ impl PreparedVideoSession {
             elapsed_ms,
         ))
     }
+}
+
+fn decode_frame_at(
+    input: &Path,
+    tools: &FfmpegTools,
+    info: &VideoInfo,
+    source_frame: u64,
+) -> Result<Option<ImageBuf>> {
+    let mut source = FfmpegFrameSource::open(input, tools, info, source_frame, Some(1))?;
+    let frame = match source.next_frame() {
+        Ok(Some(frame)) => frame,
+        Ok(None) => {
+            source.abort();
+            return Ok(None);
+        }
+        Err(e) => {
+            source.abort();
+            return Err(e);
+        }
+    };
+    source.finish()?;
+    Ok(Some(frame))
 }
 
 /// Meter clip-locked auto exposure once on the exact working resolution and

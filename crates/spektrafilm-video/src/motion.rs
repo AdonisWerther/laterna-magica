@@ -20,6 +20,7 @@ use spektrafilm_math::precision::{from_f64, to_f64};
 use spektrafilm_studio::{DefectPolarity, FullFrameCoord, ScratchDustParams, StudioRecipe};
 
 use crate::timeline::FrameTime;
+use crate::shutter::ShutterParams;
 
 const DOMAIN_BREATH_EXPOSURE: u64 = 0x4247_4558_5031;
 const DOMAIN_BREATH_CONTRAST: u64 = 0x4247_434F_4E31;
@@ -31,6 +32,8 @@ const DOMAIN_DAMAGE_EVENT: u64 = 0x4441_4D47_4556;
 const DOMAIN_DAMAGE_JITTER: u64 = 0x4441_4D47_4A54;
 const DOMAIN_DAMAGE_AMOUNT: u64 = 0x4441_4D47_414D;
 const DOMAIN_GRAIN_SEED: u64 = 0x4752_4149_4E31;
+const DOMAIN_TRANSPORT_SCRATCH: u64 = 0x5452_5343_5241;
+const DOMAIN_TRANSPORT_DUST: u64 = 0x5452_4455_5354;
 
 fn splitmix64(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -533,6 +536,31 @@ impl Default for DamageLayerParams {
     }
 }
 
+/// Transport-aware defect lifetimes: persistent film-strip scratches and
+/// short-lived gate dust/hairs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransportDefectParams {
+    /// Use transport-aware lifetimes: scratches stay locked to a film position
+    /// for `scratch_lifetime_frames` while gate dust/hairs use their own shorter
+    /// `dust_lifetime_frames` schedule.
+    pub enabled: bool,
+    /// Frames a scratch event persists at its lateral position (default 48).
+    pub scratch_lifetime_frames: u32,
+    /// Frames gate-lodged dust/hair persist before swapping (default 2).
+    pub dust_lifetime_frames: u32,
+}
+
+impl Default for TransportDefectParams {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scratch_lifetime_frames: 48,
+            dust_lifetime_frames: 2,
+        }
+    }
+}
+
 /// Animated film damage (dust, hairs, scratches) with Dehancer-style temporal
 /// event controls. Rendering reuses Laterna Magica's deterministic physical
 /// scratch/dust generator in `spektrafilm-studio`.
@@ -554,6 +582,8 @@ pub struct FilmDamageParams {
     pub amount_jitter: bool,
     /// Keep a single damage pattern for the whole clip.
     pub freeze: bool,
+    /// Optional transport-aware layer lifetimes (opt-in; legacy schedule when disabled).
+    pub transport: TransportDefectParams,
     pub dust: DamageLayerParams,
     pub hairs: DamageLayerParams,
     pub scratches: DamageLayerParams,
@@ -571,6 +601,7 @@ impl Default for FilmDamageParams {
             period_jitter: true,
             amount_jitter: true,
             freeze: true,
+            transport: TransportDefectParams::default(),
             dust: DamageLayerParams {
                 amount: 4.0,
                 ..DamageLayerParams::default()
@@ -596,6 +627,14 @@ pub struct FilmDamageSample {
     pub seed: u64,
     /// Deterministic amount multiplier (`amount_jitter`).
     pub amount_factor: f32,
+}
+
+/// Transport-aware damage samples: scratches persist on the film strip while
+/// gate dust/hairs use an independent, typically shorter lifetime.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransportDefectSample {
+    pub scratch: Option<FilmDamageSample>,
+    pub dust: Option<FilmDamageSample>,
 }
 
 impl DamageLayerParams {
@@ -665,6 +704,55 @@ impl FilmDamageParams {
         })
     }
 
+    /// Transport-aware defect sample. Returns `None` when transport mode is
+    /// disabled or no layer is visible. Scratches and dust/hairs are scheduled
+    /// independently so scratches stay at a fixed film position for many frames
+    /// while transient dust/hairs can swap much faster.
+    pub fn transport_sample(&self, base_seed: u64, frame: u64) -> Option<TransportDefectSample> {
+        if !self.transport.enabled || !self.is_effective() {
+            return None;
+        }
+        let global_opacity = (self.opacity / 100.0).clamp(0.0, 1.0);
+        let total_factor = (1.0 + self.total_amount.clamp(-50.0, 50.0) / 100.0).clamp(0.0, 2.0);
+        if global_opacity * total_factor <= 1e-6 {
+            return None;
+        }
+        let has_scratches = self.scratches.effective();
+        let has_dust = self.dust.effective() || self.hairs.effective();
+        if !has_scratches && !has_dust {
+            return None;
+        }
+        let make_sample = |lifetime: u32, domain: u64| -> FilmDamageSample {
+            let lifetime = lifetime.max(1) as u64;
+            let event_index = if self.freeze { 0 } else { frame / lifetime };
+            let seed = derive_frame_seed(base_seed, event_index, domain);
+            let amount_factor = if self.amount_jitter && !self.freeze {
+                0.5 + 0.9 * hash_unit(seed, 0, DOMAIN_DAMAGE_AMOUNT)
+            } else {
+                1.0
+            };
+            FilmDamageSample {
+                event_index,
+                seed,
+                amount_factor,
+            }
+        };
+        Some(TransportDefectSample {
+            scratch: has_scratches.then(|| {
+                make_sample(
+                    self.transport.scratch_lifetime_frames,
+                    DOMAIN_TRANSPORT_SCRATCH,
+                )
+            }),
+            dust: has_dust.then(|| {
+                make_sample(
+                    self.transport.dust_lifetime_frames,
+                    DOMAIN_TRANSPORT_DUST,
+                )
+            }),
+        })
+    }
+
     /// Map the Dehancer-style controls to Laterna Magica's deterministic
     /// procedural defect parameters. Layer densities are normalized by 16
     /// (dust/hairs) and 8 (scratches) and clamped to 0..=1.
@@ -728,6 +816,40 @@ impl FilmDamageParams {
             img, &params, true, false, coord,
         )
     }
+
+    /// Render transport-aware damage: persistent scratches first, then the
+    /// independently scheduled dust/hair layer.
+    pub fn apply_transport(
+        &self,
+        img: &ImageBuf,
+        sample: &TransportDefectSample,
+        coord: FullFrameCoord,
+    ) -> ImageBuf {
+        let mut out = img.clone();
+        if let Some(scratch) = &sample.scratch {
+            let mut params = self.to_scratch_params(scratch);
+            params.dust_density = 0.0;
+            params.hair_fibers = 0.0;
+            params.active = params.scratch_density > 1e-4;
+            if params.active {
+                out = spektrafilm_studio::analog_defects::apply_scratches_and_dust(
+                    &out, &params, true, false, coord,
+                );
+            }
+        }
+        if let Some(dust) = &sample.dust {
+            let mut params = self.to_scratch_params(dust);
+            params.scratch_density = 0.0;
+            params.scratch_intensity = 0.0;
+            params.active = params.dust_density > 1e-4 || params.hair_fibers > 1e-4;
+            if params.active {
+                out = spektrafilm_studio::analog_defects::apply_scratches_and_dust(
+                    &out, &params, true, false, coord,
+                );
+            }
+        }
+        out
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -747,6 +869,8 @@ pub struct TemporalParams {
     pub animate_grain: bool,
     /// Number of consecutive frames sharing one grain seed.
     pub grain_hold_frames: u32,
+    /// Opt-in film-shutter exposure integration across neighbouring source frames.
+    pub film_shutter: ShutterParams,
     pub film_breath: FilmBreathParams,
     pub gate_weave: GateWeaveParams,
     pub film_damage: FilmDamageParams,
@@ -758,6 +882,7 @@ impl Default for TemporalParams {
             seed: 0x4C41_5445_524E_4101,
             animate_grain: true,
             grain_hold_frames: 1,
+            film_shutter: ShutterParams::default(),
             film_breath: FilmBreathParams::default(),
             gate_weave: GateWeaveParams::default(),
             film_damage: FilmDamageParams::default(),
@@ -771,6 +896,7 @@ pub struct FrameMotion {
     pub breath: FilmBreathSample,
     pub weave: GateWeaveSample,
     pub damage: Option<FilmDamageSample>,
+    pub transport: Option<TransportDefectSample>,
 }
 
 impl TemporalParams {
@@ -801,6 +927,7 @@ impl TemporalParams {
                 .gate_weave
                 .sample(self.seed, frame_index, width, height),
             damage: self.film_damage.sample(self.seed, frame_index),
+            transport: self.film_damage.transport_sample(self.seed, frame_index),
         }
     }
 }
@@ -822,7 +949,11 @@ impl FrameMotion {
             out = apply_gate_weave(&out, &self.weave);
         }
         if params.film_damage.enabled {
-            if let Some(damage) = &self.damage {
+            if let Some(transport) = &self.transport {
+                out = params
+                    .film_damage
+                    .apply_transport(&out, transport, coord);
+            } else if let Some(damage) = &self.damage {
                 out = params.film_damage.apply(&out, damage, coord);
             }
         }
@@ -1093,5 +1224,161 @@ mod tests {
         manual.runtime.film_render.grain.seed = 123;
         let kept = temporal.prepare_recipe(&manual, frame(9));
         assert_eq!(kept.runtime.film_render.grain.seed, 123);
+    }
+
+    #[test]
+    fn grain_seed_follows_source_film_index_not_timeline_or_clock() {
+        let base = StudioRecipe::default();
+        let temporal = TemporalParams {
+            seed: 987,
+            animate_grain: true,
+            grain_hold_frames: 1,
+            ..TemporalParams::default()
+        };
+        let a = temporal.prepare_recipe(
+            &base,
+            FrameTime {
+                output_index: 0,
+                source_index: 100,
+                fps: 24.0,
+            },
+        );
+        let b = temporal.prepare_recipe(
+            &base,
+            FrameTime {
+                output_index: 50,
+                source_index: 100,
+                fps: 60.0,
+            },
+        );
+        let c = temporal.prepare_recipe(
+            &base,
+            FrameTime {
+                output_index: 0,
+                source_index: 101,
+                fps: 24.0,
+            },
+        );
+        assert_eq!(
+            a.runtime.film_render.grain.seed,
+            b.runtime.film_render.grain.seed,
+            "same source film frame must carry the same grain realization"
+        );
+        assert_ne!(
+            a.runtime.film_render.grain.seed,
+            c.runtime.film_render.grain.seed,
+            "next source film frame must get a fresh grain realization"
+        );
+    }
+
+    #[test]
+    fn transport_defects_hold_scratches_and_swap_dust_independently() {
+        let params = FilmDamageParams {
+            enabled: true,
+            opacity: 100.0,
+            chromaticity: 100.0,
+            total_amount: 0.0,
+            period: 1,
+            length: 24,
+            period_jitter: false,
+            amount_jitter: false,
+            freeze: false,
+            transport: TransportDefectParams {
+                enabled: true,
+                scratch_lifetime_frames: 4,
+                dust_lifetime_frames: 2,
+            },
+            dust: DamageLayerParams {
+                enabled: true,
+                amount: 64.0,
+                opacity: 100.0,
+                ..DamageLayerParams::default()
+            },
+            hairs: DamageLayerParams {
+                enabled: false,
+                amount: 0.0,
+                ..DamageLayerParams::default()
+            },
+            scratches: DamageLayerParams {
+                enabled: true,
+                amount: 64.0,
+                opacity: 100.0,
+                scale: 60.0,
+                ..DamageLayerParams::default()
+            },
+        };
+        let s0 = params.transport_sample(42, 0).unwrap();
+        let s1 = params.transport_sample(42, 1).unwrap();
+        let s2 = params.transport_sample(42, 2).unwrap();
+        let s3 = params.transport_sample(42, 3).unwrap();
+        let s4 = params.transport_sample(42, 4).unwrap();
+
+        assert_eq!(s0.scratch.unwrap().seed, s3.scratch.unwrap().seed);
+        assert_ne!(s3.scratch.unwrap().seed, s4.scratch.unwrap().seed);
+        assert_eq!(s0.dust.unwrap().seed, s1.dust.unwrap().seed);
+        assert_ne!(s0.dust.unwrap().seed, s2.dust.unwrap().seed);
+
+        // Legacy schedule stays untouched when transport mode is off.
+        let legacy = FilmDamageParams {
+            transport: TransportDefectParams::default(),
+            ..params.clone()
+        };
+        assert!(legacy.transport_sample(42, 0).is_none());
+        assert!(legacy.sample(42, 0).is_some());
+    }
+
+    #[test]
+    fn transport_scratches_persist_visually_and_change_after_lifetime() {
+        let params = FilmDamageParams {
+            enabled: true,
+            opacity: 100.0,
+            chromaticity: 100.0,
+            total_amount: 0.0,
+            period: 1,
+            length: 24,
+            period_jitter: false,
+            amount_jitter: false,
+            freeze: false,
+            transport: TransportDefectParams {
+                enabled: true,
+                scratch_lifetime_frames: 4,
+                dust_lifetime_frames: 1,
+            },
+            dust: DamageLayerParams {
+                enabled: false,
+                amount: 0.0,
+                ..DamageLayerParams::default()
+            },
+            hairs: DamageLayerParams {
+                enabled: false,
+                amount: 0.0,
+                ..DamageLayerParams::default()
+            },
+            scratches: DamageLayerParams {
+                enabled: true,
+                amount: 64.0,
+                opacity: 100.0,
+                scale: 60.0,
+                ..DamageLayerParams::default()
+            },
+        };
+        let img = pattern_image(96, 64);
+        let coord = FullFrameCoord::full(96, 64);
+        let s0 = params.transport_sample(77, 0).unwrap();
+        let s3 = params.transport_sample(77, 3).unwrap();
+        let s4 = params.transport_sample(77, 4).unwrap();
+        let out0 = params.apply_transport(&img, &s0, coord);
+        let out3 = params.apply_transport(&img, &s3, coord);
+        let out4 = params.apply_transport(&img, &s4, coord);
+        let diff = |a: &ImageBuf, b: &ImageBuf| -> f64 {
+            a.data
+                .iter()
+                .zip(b.data.iter())
+                .map(|(x, y)| (to_f64(*x) - to_f64(*y)).abs())
+                .sum()
+        };
+        assert!(diff(&img, &out0) > 1e-2, "persistent scratches must render");
+        assert_eq!(diff(&out0, &out3), 0.0, "same scratch event must persist");
+        assert!(diff(&out0, &out4) > 1e-2, "new event after lifetime must change");
     }
 }
