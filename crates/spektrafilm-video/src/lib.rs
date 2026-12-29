@@ -15,6 +15,7 @@ pub mod color;
 pub mod ffmpeg;
 pub mod motion;
 pub mod process;
+pub mod session;
 pub mod timeline;
 
 pub use color::{
@@ -34,4 +35,5 @@ pub use process::{
     VideoProgress, VideoRenderConfig, VideoRenderSummary, probe_video_file, render_video_file,
     render_video_frame_linear,
 };
+pub use session::{PreparedVideoFrame, PreparedVideoSession};
 pub use timeline::{ClipRange, FrameTime, TimelinePlan, scaled_dimensions};

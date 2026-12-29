@@ -29,7 +29,7 @@ pub use catalog::{
     stock_rms_granularity,
 };
 pub use double_exposure::DoubleExposureContext;
-pub use engine::{FullFrameCoord, RenderResult, RenderSummary, StudioEngine};
+pub use engine::{FullFrameCoord, PreparedStudioRender, RenderResult, RenderSummary, StudioEngine};
 pub use i18n::{AppLanguage, ResolvedLanguage, detect_os_language, tr, tr_catalog, tr_fmt};
 pub use inspect::{ImageInspection, inspect_image};
 pub use io::{

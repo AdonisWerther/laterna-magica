@@ -65,9 +65,11 @@ FfmpegFrameEncoder ──► H.264/HEVC/ProRes/… + optionale Audio-Kopie
 | `src/color.rs` | 16-Bit-RGB-Video ↔ lineares BT.2020, Quantisierung |
 | `src/ffmpeg.rs` | Tool-Discovery, `ffprobe`-Parsing, Decoder-/Encoder-Pipes |
 | `src/motion.rs` | `TemporalParams`, Film Breath, Gate Weave, Film Damage, Grain-Seed |
-| `src/process.rs` | `render_video_file`, `render_video_frame_linear`, Auto-Exposure-Lock |
+| `src/process.rs` | `render_video_file`-Wrapper, `render_video_frame_linear`, Konfiguration/Summary |
+| `src/session.rs` | `PreparedVideoSession`, `PreparedVideoFrame`, Clip-AE-Vermessung und Session-Cache |
 | `tests/ffmpeg_pipeline.rs` | End-to-End-Tests mit FFmpeg (skippen automatisch, wenn FFmpeg fehlt) |
 | `tests/grain_seed.rs` | Prüft, dass der neue Korn-Seed das physikalische Korn wirklich ändert |
+| `tests/session.rs` | Session-Wiederverwendung, Wrapper-Parität, Clip-AE-Lock und Preview-Rahmenprüfung |
 
 Zusätzlich wurde in `GrainParams` (`spektrafilm-core`) ein rückwärtskompatibles
 Feld `seed: u32` ergänzt (Default `0` = bisheriges statisches Korn). Die
@@ -152,6 +154,103 @@ Für Scrubbing/Preview einzelner Frames gibt es außerdem
 `render_video_frame_linear(input, source_frame, &recipe, &temporal, max_dim,
 backend, &engine, &store, ffmpeg_dir)`. Sie liefert ein lineares
 Rec.2020-`ImageBuf` zurück.
+
+## Prepared Video Session (Phase A)
+
+`PreparedVideoSession::prepare(input, &recipe, &config, &engine, &store)`
+erledigt alle clipweiten Vorarbeiten **einmal**:
+
+- FFmpeg-Tool-Discovery, `ffprobe`, Timeline-/Trim-Plan, Ausgabegröße und
+  Audio-/Backend-Entscheidung,
+- einmalige Messung des Clip-Auto-Exposure-Locks auf dem ersten Frame des
+  Ausschnitts (gleiche Arbeitsauflösung/Vorverarbeitung wie im Engine),
+- Anlegen eines `PreparedStudioRender`-Sessionscaches der `StudioEngine`.
+
+Der Sessionscache hält geparste Film-/Print-Profile (inkl. Papierbasis bei
+aktivem Papierrahmen), geladene User-LUTs und die kalibrierte Spektral-
+`Pipeline` (TC-LUT, Spektral-/Print-Kalibrierung, Neutralfilter). Pro Frame
+werden nur noch Grain-Seed und ggf. der Mono-Override aktualisiert sowie die
+temporalen Kurven (`Film Breath → Gate Weave → Film Damage`) ausgewertet.
+Ändert sich ein kalibrierungsrelevanter Rezeptwert, wird die Pipeline über den
+Cache-Key neu gebaut; `PreparedStudioRender::clear_cache()` leert den Cache
+z. B. nach Overlay-/Dateiänderungen.
+
+```rust
+use spektrafilm_video::{PreparedVideoSession, ClipRange, VideoRenderConfig};
+
+let config = VideoRenderConfig {
+    range: ClipRange::new(24, Some(240)),
+    ..VideoRenderConfig::default()
+};
+let mut session = PreparedVideoSession::prepare(
+    "input.mp4".as_ref(),
+    &look,
+    &config,
+    &engine,
+    &store,
+)?;
+
+// Vorschau/Scrubbing mit demselben Clip-Look und AE-Lock:
+let preview = session.render_source_frame(48, None)?;
+
+// Kompletter Export; Session ist wiederverwendbar:
+let summary = session.render_to_file(
+    "out.mp4".as_ref(),
+    None,
+    |progress| { /* ... */ },
+)?;
+```
+
+`render_video_file(...)` ist nur noch ein dünner Wrapper um
+`PreparedVideoSession::prepare` + `render_to_file`. `render_video_frame_linear`
+bleibt als kompatibler, sessionloser Einzelframe-Helfer erhalten; für
+GUI-Scrubbing sollte die Session direkt verwendet werden.
+
+### Benchmarks
+
+`scripts/benchmark_video.ps1` erzeugt synthetische Testclips und misst die
+Matrix Auflösung × Bildrate × Backend über die `render-video --json`-Ausgabe:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\benchmark_video.ps1 `
+  -Recipe C:\path\to\film-recipe.json `
+  -Resolutions 640x360,1280x720,1920x1080 `
+  -Fps 24,30,60 -Backends gpu,cpu-f64 -Frames 6 -Repeats 3 `
+  -FfmpegDir C:\tools\ffmpeg\bin -OutDir .\benchmark-results -Label after
+```
+
+Das Skript schreibt `benchmark-<Label>.csv`/`.jsonl` unter `logs/` und
+berechnet Median/Min/Max pro Fall; es benötigt FFmpeg/FFprobe. Die
+Benchmark-Ergebnisse stehen in `docs/VIDEO_PIPELINE.md` im Abschnitt
+„Messwerte Phase A".
+
+### Messwerte Phase A (2026-12-29)
+
+Messaufbau: synthetischer `testsrc2`-Clip, 6 Frames pro Lauf, `libx264`
+`veryfast`/CRF 18, `yuv420p`, ohne Audio; Film-Rezept `kodak_portra_400`
+(Standard-Print, Korn aktiv, Auto-Exposure gelockt); 3 Wiederholungen pro Fall,
+Median; Windows-Host mit NVIDIA RTX 3090 (`wgpu`), `cpu-f64` = CPU-Referenz.
+Baseline = Commit `a88462d` (Pipeline-/Profil-Neubau pro Frame), Nachher =
+Prepared Session mit Session-Cache. Ausgegeben sind ms/Frame (kleiner ist
+besser); alle Zwischenlösungen waren untereinander byte-identisch
+(SHA-256 der 24-fps-MP4s für GPU/CPU und alle drei Auflösungen gleich).
+
+| Auflösung | Backend | 24 fps | 30 fps | 60 fps | Änderung ggü. Baseline (24 fps) |
+|---|---|---:|---:|---:|---:|
+| 640×360 | GPU `wgpu` | 43,50 ms | 43,50 ms | 43,33 ms | 64,50 → 43,50 ms (−32,6 %) |
+| 640×360 | CPU `f64` | 250,67 ms | 249,33 ms | 249,00 ms | 298,83 → 250,67 ms (−16,1 %) |
+| 1280×720 | GPU `wgpu` | 107,00 ms | 106,33 ms | 105,67 ms | 125,83 → 107,00 ms (−15,0 %) |
+| 1280×720 | CPU `f64` | 837,33 ms | 851,50 ms | 890,17 ms | 857,67 → 837,33 ms (−2,4 %) |
+| 1920×1080 | GPU `wgpu` | 214,67 ms | 209,17 ms | 207,00 ms | 223,83 → 214,67 ms (−4,1 %) |
+| 1920×1080 | CPU `f64` | 1895,50 ms | 1850,50 ms | 1858,67 ms | 1840,50 → 1895,50 ms (+3,0 %, Messrauschen) |
+
+Einordnung: Der Cache entfernt die konstante Kalibrierungs-/Profil-Last pro
+Frame. Das bringt bei kleiner Auflösung auf GPU 30–35 % und bei 720p rund
+14 %; bei 1080p dominiert die eigentliche Spektralentwicklung pro Frame, dort
+sind es 4–7 %. Der CPU-Referenzpfad ist ab 720p praktisch unverändert, weil
+dort die Stufenberechnung pro Frame dominiert. Die Werte sind **keine**
+4K/60-Echtzeit-Zusage: dafür bleiben persistente GPU-Puffer/Tabellen und ein
+asynchroner Frame-Graph nötig (nächste Ausbaustufe).
 
 ## Verwendung über die CLI
 
@@ -291,9 +390,11 @@ Ein vollständiges Beispiel:
    eine MediaCodec/MediaMuxer-Implementierung hinter derselben Frame-Schnitt-
    stelle; die Motion-/Timeline-Module sind plattformunabhängig.
 3. **Echtzeit:** Der aktuelle Export ist offline sequenziell (Decode → Render →
-   Encode). Die bestehende `StudioEngine` lädt pro Frame Profile/LUTs und führt
-   mehrere CPU-/GPU-Roundtrips aus; für 4K/60-Echtzeit ist eine fusionierte
-   GPU-Pipeline nötig.
+   Encode). Die Prepared Session cached Profile/LUTs/kalibrierte Pipeline;
+   GPU-Puffer, statische Tabellen-Uploads und CPU-Stufentabellen werden pro
+   Frame aber noch neu aufgebaut, und der FFmpeg-Pipe-Weg bleibt seriell. Für
+   4K/60-Echtzeit ist weiterhin ein persistenter GPU-Frame-Graph (Phase C)
+   nötig.
 4. **Dehancer-Parität:** Die Temporal-Kurven und das Film-Damage-Mapping sind
    funktionale, deterministische Neuimplementierungen. Die Original-Host-
    formeln für `period`/`length`/Jitter/Freeze sind nicht bekannt; die

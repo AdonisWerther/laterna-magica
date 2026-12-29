@@ -1,0 +1,293 @@
+//! Integration tests for `PreparedVideoSession` parity, reuse and cancellation.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use spektrafilm_math::image::ImageBuf;
+use spektrafilm_studio::{
+    ExportBackend, FullFrameCoord, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
+};
+use spektrafilm_video::{
+    AudioMode, ClipRange, FfmpegFrameSource, FfmpegTools, FilmBreathParams, FrameTime,
+    GateWeaveParams, PreparedVideoSession, TemporalParams, VideoRenderConfig, probe_video,
+    render_video_file,
+};
+
+fn tools_or_skip() -> Option<FfmpegTools> {
+    match FfmpegTools::discover(None) {
+        Ok(tools) => Some(tools),
+        Err(e) => {
+            eprintln!("skipping FFmpeg session test: {e}");
+            None
+        }
+    }
+}
+
+fn data_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("data")
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "spektrafilm-video-session-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn make_clip(tools: &FfmpegTools, path: &Path, frames: u32) {
+    let out = Command::new(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=24",
+            "-frames:v",
+            &frames.to_string(),
+            "-vf",
+            "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "16",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(path)
+        .output()
+        .expect("spawn ffmpeg");
+    assert!(
+        out.status.success(),
+        "ffmpeg failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn decode_all(tools: &FfmpegTools, path: &Path) -> Vec<ImageBuf> {
+    let info = probe_video(path, tools).expect("probe rendered output");
+    let mut src =
+        FfmpegFrameSource::open(path, tools, &info, 0, None).expect("open rendered output");
+    let mut frames = Vec::new();
+    while let Some(frame) = src.next_frame().expect("decode rendered frame") {
+        frames.push(frame);
+    }
+    src.finish().expect("finish reading rendered output");
+    frames
+}
+
+fn max_abs_diff(a: &ImageBuf, b: &ImageBuf) -> f64 {
+    assert_eq!(a.data.len(), b.data.len());
+    a.data
+        .iter()
+        .zip(b.data.iter())
+        .map(|(x, y)| {
+            (spektrafilm_math::precision::to_f64(*x) - spektrafilm_math::precision::to_f64(*y))
+                .abs()
+        })
+        .fold(0.0_f64, f64::max)
+}
+
+#[test]
+fn prepared_session_reuses_state_and_matches_direct_engine_frame() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("reuse");
+    let input = dir.join("input.mp4");
+    make_clip(&tools, &input, 8);
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let mut recipe = StudioRecipe::default();
+    recipe.export.backend = ExportBackend::CpuF64;
+    recipe.export.output_color_space = WorkingColorSpace::Srgb;
+    recipe.runtime.film_render.grain.active = true;
+    assert!(recipe.runtime.camera.auto_exposure);
+
+    let temporal = TemporalParams {
+        seed: 20261229,
+        animate_grain: true,
+        grain_hold_frames: 1,
+        film_breath: FilmBreathParams {
+            enabled: true,
+            period: 2,
+            length: 12,
+            exposure: 30.0,
+            contrast: 10.0,
+            color: 20.0,
+            impact: 100.0,
+        },
+        gate_weave: GateWeaveParams {
+            enabled: true,
+            auto_zoom: true,
+            period: 3,
+            length: 12,
+            translate_curve_x: 20.0,
+            translate_curve_y: 20.0,
+            rotate_curve: 10.0,
+            ..GateWeaveParams::default()
+        },
+        ..TemporalParams::default()
+    };
+    let config = VideoRenderConfig {
+        temporal: temporal.clone(),
+        range: ClipRange::new(2, Some(4)),
+        max_dim: Some(160),
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        stabilize_auto_exposure: true,
+        ..VideoRenderConfig::default()
+    };
+
+    let mut session =
+        PreparedVideoSession::prepare(&input, &recipe, &config, &engine, &store).expect("prepare");
+    assert_eq!(session.info().frame_count, Some(8));
+    assert_eq!(session.plan().start_frame, 2);
+    assert_eq!(session.plan().frame_count, Some(4));
+    assert_eq!(session.output_dimensions(), (160, 120));
+    let locked_ev = session.locked_auto_exposure_ev();
+    assert!(locked_ev.is_some());
+    assert!(session.prepare_elapsed_ms() < 60_000);
+
+    // Render the trimmed range twice through the same prepared session.
+    let out1 = dir.join("out1.mp4");
+    let mut progress = Vec::new();
+    let summary1 = session
+        .render_to_file(&out1, None, |p| progress.push(p))
+        .expect("first session render");
+    assert_eq!(summary1.frames_rendered, 4);
+    assert_eq!(summary1.start_frame, 2);
+    assert_eq!((summary1.output_width, summary1.output_height), (160, 120));
+    assert_eq!(summary1.locked_auto_exposure_ev, locked_ev);
+    assert_eq!(
+        progress.iter().map(|p| p.source_frame).collect::<Vec<_>>(),
+        vec![2, 3, 4, 5]
+    );
+
+    let out2 = dir.join("out2.mp4");
+    let summary2 = session
+        .render_to_file(&out2, None, |_| {})
+        .expect("second session render");
+    assert_eq!(summary2.frames_rendered, 4);
+    assert_eq!(summary2.locked_auto_exposure_ev, locked_ev);
+    let frames1 = decode_all(&tools, &out1);
+    let frames2 = decode_all(&tools, &out2);
+    assert_eq!(frames1.len(), 4);
+    assert_eq!(frames2.len(), 4);
+    for (i, (a, b)) in frames1.iter().zip(frames2.iter()).enumerate() {
+        let diff = max_abs_diff(a, b);
+        assert!(diff < 1e-4, "session reuse drifted at frame {i}: {diff}");
+    }
+
+    // Wrapper must produce the same rendered clip as the session path.
+    let out3 = dir.join("out3.mp4");
+    render_video_file(
+        &input,
+        &out3,
+        &recipe,
+        &config,
+        &engine,
+        &store,
+        None,
+        |_| {},
+    )
+    .expect("wrapper render");
+    let frames3 = decode_all(&tools, &out3);
+    assert_eq!(frames3.len(), 4);
+    for (i, (a, b)) in frames1.iter().zip(frames3.iter()).enumerate() {
+        let diff = max_abs_diff(a, b);
+        assert!(diff < 1e-4, "wrapper drifted at frame {i}: {diff}");
+    }
+
+    // Direct single-frame preview must match a fresh uncached engine render
+    // using the same clip-locked EV, recipe seed and temporal motion.
+    let preview = session
+        .render_source_frame(3, None)
+        .expect("preview frame")
+        .expect("not cancelled");
+    assert_eq!(preview.source_frame, 3);
+
+    let info = probe_video(&input, &tools).unwrap();
+    let mut source = FfmpegFrameSource::open(&input, &tools, &info, 3, Some(1)).unwrap();
+    let native = source.next_frame().unwrap().unwrap();
+    source.finish().unwrap();
+    let frame_time = FrameTime {
+        output_index: 0,
+        source_index: 3,
+        fps: 24.0,
+    };
+    let frame_recipe = temporal.prepare_recipe(&recipe, frame_time);
+    let rendered = engine
+        .render_image_with_locked_ae(
+            &native,
+            &frame_recipe,
+            &store,
+            Some(160),
+            Some(ExportBackend::CpuF64),
+            locked_ev.unwrap(),
+            None,
+        )
+        .unwrap()
+        .unwrap()
+        .linear_rec2020;
+    let motion = temporal.evaluate_for_size(frame_time, 160, 120);
+    let expected = motion.apply(&rendered, &temporal, FullFrameCoord::full(160, 120));
+    let diff = max_abs_diff(&preview.image, &expected);
+    assert!(
+        diff <= 1e-12,
+        "prepared preview must match direct engine render (diff {diff})"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prepared_session_reports_out_of_range_preview_frame() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("preview-range");
+    let input = dir.join("input.mp4");
+    make_clip(&tools, &input, 4);
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let mut recipe = StudioRecipe::default();
+    recipe.export.backend = ExportBackend::CpuF64;
+    let config = VideoRenderConfig {
+        range: ClipRange::new(0, None),
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        ..VideoRenderConfig::default()
+    };
+    let mut session =
+        PreparedVideoSession::prepare(&input, &recipe, &config, &engine, &store).unwrap();
+    let err = session
+        .render_source_frame(999, None)
+        .expect_err("out-of-range source frame must fail");
+    assert!(
+        err.to_string().contains("outside the source clip")
+            || err.to_string().contains("decoder ended")
+            || err.to_string().contains("could not decode"),
+        "unexpected error: {err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
