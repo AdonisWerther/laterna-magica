@@ -155,6 +155,37 @@ fn make_all_active_test_state() -> StudioAppState {
         elapsed_ms: 145,
     });
     state.selected_match_index = Some(0);
+    state.video.path = Some(std::path::PathBuf::from("sample_clip_1080p.mp4"));
+    state.video.info = Some(spektrafilm_video::VideoInfo {
+        width: 1920,
+        height: 1080,
+        fps: spektrafilm_video::Rational { num: 24, den: 1 },
+        frame_count: Some(240),
+        duration_secs: Some(10.0),
+        rotation_deg: 0,
+        video_codec: Some("h264".to_string()),
+        pixel_format: Some("yuv420p".to_string()),
+        bit_depth: Some(8),
+        color_primaries: Some("bt709".to_string()),
+        color_transfer: Some("bt709".to_string()),
+        color_space: Some("bt709".to_string()),
+        color_range: Some("tv".to_string()),
+        has_audio: true,
+        audio_codec: Some("aac".to_string()),
+        container: Some("mp4".to_string()),
+    });
+    state.video.trim_in = 12;
+    state.video.trim_out = Some(220);
+    state.video.frame = 48;
+    state.video.temporal.film_shutter.enabled = true;
+    state.video.temporal.film_breath.enabled = true;
+    state.video.temporal.gate_weave.enabled = true;
+    state.video.temporal.film_damage.enabled = true;
+    state.video.temporal.film_damage.transport.enabled = true;
+    state.video.temporal.analog_video.enabled = true;
+    state.video.temporal.analog_video.tape.enabled = true;
+    state.video.temporal.analog_video.crt.enabled = true;
+    state.video.temporal.analog_video.crt.aperture_grille = 0.4;
     state
 }
 

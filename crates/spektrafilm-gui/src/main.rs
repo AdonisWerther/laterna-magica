@@ -20,7 +20,9 @@ use spektrafilm_gui::components::{ASCII_LOGO_COMPACT, accent_button, pill_button
 use spektrafilm_gui::export_dialog::{self, DialogAction};
 use spektrafilm_gui::histogram::PreviewHistogram;
 use spektrafilm_gui::panels::{self, PanelAction};
-use spektrafilm_gui::state::{CompareMode, DroppedFileKind, StudioAppState, classify_dropped_file};
+use spektrafilm_gui::state::{
+    CompareMode, DroppedFileKind, InspectorTab, MediaMode, StudioAppState, classify_dropped_file,
+};
 use spektrafilm_gui::theme::{self, StudioThemeConfig};
 use spektrafilm_lut::sanitize_lumix_filename;
 use spektrafilm_math::image::ImageBuf;
@@ -32,6 +34,10 @@ use spektrafilm_studio::{
     import_profile_json, import_spektrafilm_archive, import_spektrafilm_directory,
     is_raw_extension, load_image, match_reference_look, render_image_tiled_with_context,
     reset_overlay, rollback_overlay, save_image, tr, tr_fmt,
+};
+use spektrafilm_video::{
+    PreparedVideoSession, VideoInfo, VideoProgress, VideoRenderConfig, VideoRenderSummary,
+    probe_video_file, render_video_file,
 };
 
 const PREVIEW_MAX_DIM: u32 = 1600;
@@ -66,6 +72,46 @@ enum WorkerMsg {
         thumb: ColorImage,
     },
     Error(String),
+    VideoLoaded {
+        path: PathBuf,
+        info: Box<VideoInfo>,
+    },
+    VideoLoadFailed {
+        path: PathBuf,
+        error: String,
+    },
+    VideoPreviewDone {
+        generation: u64,
+        frame: u64,
+        image: ColorImage,
+        elapsed_ms: u64,
+        backend: String,
+    },
+    VideoPreviewFailed {
+        generation: u64,
+        error: String,
+    },
+    VideoExportProgress(f32),
+    VideoExportDone {
+        output: PathBuf,
+        summary: Box<VideoRenderSummary>,
+    },
+    VideoExportFailed {
+        error: String,
+        cancelled: bool,
+    },
+}
+
+struct VideoPreviewRequest {
+    generation: u64,
+    path: PathBuf,
+    frame: u64,
+    recipe: StudioRecipe,
+    config: VideoRenderConfig,
+    engine: Arc<StudioEngine>,
+    store: UserStore,
+    cancel: Arc<AtomicBool>,
+    ctx: egui::Context,
 }
 
 struct PreviewRequest {
@@ -99,6 +145,13 @@ struct SpektrafilmStudioApp {
     last_dirty_at: Option<Instant>,
     busy_export: bool,
     cancel_export: Arc<AtomicBool>,
+    video_tex: Option<TextureHandle>,
+    video_preview_slot: Arc<(Mutex<Option<VideoPreviewRequest>>, Condvar)>,
+    video_preview_gen: u64,
+    video_preview_cancel: Arc<AtomicBool>,
+    video_last_dirty_at: Option<Instant>,
+    busy_video_export: bool,
+    cancel_video_export: Arc<AtomicBool>,
 }
 
 impl SpektrafilmStudioApp {
@@ -213,6 +266,115 @@ impl SpektrafilmStudioApp {
                 .expect("failed to spawn preview worker thread");
         }
 
+        // Dedicated serialized video preview worker: keeps the prepared video
+        // session (FFmpeg tools, probe, clip AE lock, calibrated look cache)
+        // across scrubs and only rebuilds it when clip/look/trim/dimensions
+        // change.
+        let video_preview_slot: Arc<(Mutex<Option<VideoPreviewRequest>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        {
+            let worker_slot = video_preview_slot.clone();
+            let worker_tx = tx.clone();
+            std::thread::Builder::new()
+                .name("spektrafilm-video-preview-worker".to_string())
+                .spawn(move || {
+                    let (lock, cvar) = &*worker_slot;
+                    let mut cached_key: Option<String> = None;
+                    let mut cached_session: Option<PreparedVideoSession> = None;
+                    loop {
+                        let req = {
+                            let mut guard = match lock.lock() {
+                                Ok(g) => g,
+                                Err(p) => p.into_inner(),
+                            };
+                            while guard.is_none() {
+                                guard = match cvar.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(p) => p.into_inner(),
+                                };
+                            }
+                            guard.take().unwrap()
+                        };
+                        if req.cancel.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let outcome = std::panic::catch_unwind(AssertUnwindSafe(
+                            || -> anyhow::Result<Option<(ColorImage, u64, String)>> {
+                                let key = serde_json::to_string(&(
+                                    &req.path,
+                                    &req.recipe,
+                                    &req.config.temporal,
+                                    req.config.range.start_frame,
+                                    req.config.range.frame_count,
+                                    req.config.max_dim,
+                                    format!("{:?}", req.config.backend),
+                                ))
+                                .unwrap_or_default();
+                                if cached_key.as_deref() != Some(key.as_str())
+                                    || cached_session.is_none()
+                                {
+                                    cached_session = None;
+                                    cached_key = None;
+                                    let session = PreparedVideoSession::prepare(
+                                        &req.path,
+                                        &req.recipe,
+                                        &req.config,
+                                        &req.engine,
+                                        &req.store,
+                                    )?;
+                                    cached_session = Some(session);
+                                    cached_key = Some(key);
+                                }
+                                let started = Instant::now();
+                                let rendered = cached_session
+                                    .as_mut()
+                                    .expect("prepared video preview session")
+                                    .render_source_frame(req.frame, Some(&req.cancel))?;
+                                Ok(rendered.map(|frame| {
+                                    (
+                                        imagebuf_to_egui_color_image(&frame.image),
+                                        started.elapsed().as_millis() as u64,
+                                        frame.backend_used,
+                                    )
+                                }))
+                            },
+                        ));
+                        match outcome {
+                            Ok(Ok(Some((image, elapsed_ms, backend)))) => {
+                                if !req.cancel.load(Ordering::Relaxed) {
+                                    let _ = worker_tx.send(WorkerMsg::VideoPreviewDone {
+                                        generation: req.generation,
+                                        frame: req.frame,
+                                        image,
+                                        elapsed_ms,
+                                        backend,
+                                    });
+                                    req.ctx.request_repaint();
+                                }
+                            }
+                            Ok(Ok(None)) => {}
+                            Ok(Err(e)) => {
+                                if !req.cancel.load(Ordering::Relaxed) {
+                                    let _ = worker_tx.send(WorkerMsg::VideoPreviewFailed {
+                                        generation: req.generation,
+                                        error: format!("{e:#}"),
+                                    });
+                                    req.ctx.request_repaint();
+                                }
+                            }
+                            Err(_) => {
+                                let _ = worker_tx.send(WorkerMsg::VideoPreviewFailed {
+                                    generation: req.generation,
+                                    error: "video preview worker panicked".to_string(),
+                                });
+                                req.ctx.request_repaint();
+                            }
+                        }
+                    }
+                })
+                .expect("failed to spawn video preview worker thread");
+        }
+
         let mut app = Self {
             engine,
             state,
@@ -232,6 +394,13 @@ impl SpektrafilmStudioApp {
             last_dirty_at: None,
             busy_export: false,
             cancel_export: Arc::new(AtomicBool::new(false)),
+            video_tex: None,
+            video_preview_slot,
+            video_preview_gen: 0,
+            video_preview_cancel: Arc::new(AtomicBool::new(false)),
+            video_last_dirty_at: None,
+            busy_video_export: false,
+            cancel_video_export: Arc::new(AtomicBool::new(false)),
         };
 
         if let Some(path) = initial_file {
@@ -257,6 +426,7 @@ impl SpektrafilmStudioApp {
         self.state.error_message = None;
         match classify_dropped_file(path) {
             DroppedFileKind::Image => self.spawn_load_image(path.to_path_buf(), ctx.clone()),
+            DroppedFileKind::Video => self.open_video(path.to_path_buf(), ctx),
             DroppedFileKind::Lut => {
                 if let Err(e) = self.state.import_lut_file(path) {
                     let es = format!("{e:#}");
@@ -325,6 +495,154 @@ impl SpektrafilmStudioApp {
                     Some(self.state.tr_fmt("status.err_unsupported", &[("path", &ps)]));
             }
         }
+    }
+
+    fn open_video(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.state.media_mode = MediaMode::Video;
+        self.state.active_tab = InspectorTab::Video;
+        self.state.video.loading = true;
+        self.state.video.error = None;
+        self.state.video.info = None;
+        self.state.video.path = Some(path.clone());
+        self.state.video.frame = 0;
+        self.state.video.trim_in = 0;
+        self.state.video.trim_out = None;
+        self.state.video.preview_dirty = false;
+        self.state.video.force_preview = false;
+        self.state.video.preview_busy = false;
+        self.state.video.preview_error = None;
+        self.state.video.last_preview_frame = None;
+        self.state.video.last_preview_ms = None;
+        self.state.video.last_preview_backend = None;
+        self.video_preview_gen = self.video_preview_gen.wrapping_add(1);
+        self.video_preview_cancel.store(true, Ordering::Relaxed);
+        self.video_tex = None;
+        self.video_last_dirty_at = None;
+        let fname = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let lang = self.state.lang();
+        self.state.status_message = tr_fmt(lang, "status.video_probing", &[("name", &fname)]);
+        let tx = self.tx.clone();
+        let ctx_worker = ctx.clone();
+        std::thread::spawn(move || {
+            match probe_video_file(&path, None) {
+                Ok(info) => {
+                    let _ = tx.send(WorkerMsg::VideoLoaded {
+                        path,
+                        info: Box::new(info),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerMsg::VideoLoadFailed {
+                        path,
+                        error: format!("{e:#}"),
+                    });
+                }
+            }
+            ctx_worker.request_repaint();
+        });
+    }
+
+    fn spawn_video_preview(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.state.video.path.clone() else {
+            return;
+        };
+        if self.state.video.loading || self.state.video.info.is_none() {
+            return;
+        }
+        self.video_preview_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.video_preview_cancel = cancel.clone();
+        self.video_preview_gen = self.video_preview_gen.wrapping_add(1);
+        let generation = self.video_preview_gen;
+        let req = VideoPreviewRequest {
+            generation,
+            path,
+            frame: self.state.video.frame,
+            recipe: self.state.recipe.clone(),
+            config: self.state.video.preview_config(),
+            engine: self.engine.clone(),
+            store: self.state.store.clone(),
+            cancel,
+            ctx: ctx.clone(),
+        };
+        self.state.video.preview_dirty = false;
+        self.state.video.force_preview = false;
+        self.state.video.preview_busy = true;
+        self.state.video.preview_error = None;
+        {
+            let (lock, cvar) = &*self.video_preview_slot;
+            let mut guard = match lock.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            *guard = Some(req);
+            cvar.notify_one();
+        }
+        ctx.request_repaint();
+    }
+
+    fn spawn_video_export(&mut self, out_path: PathBuf, ctx: egui::Context) {
+        let Some(input) = self.state.video.path.clone() else {
+            return;
+        };
+        if self.busy_video_export || self.busy_export {
+            return;
+        }
+        let recipe = self.state.recipe.clone();
+        let config = self.state.video.export_config();
+        let engine = self.engine.clone();
+        let store = self.state.store.clone();
+        let tx = self.tx.clone();
+        let cancel = self.cancel_video_export.clone();
+        cancel.store(false, Ordering::Relaxed);
+        let lang = self.state.lang();
+        self.state.video.exporting = true;
+        self.busy_video_export = true;
+        self.state.video.export_progress = Some(0.0);
+        self.state.error_message = None;
+        self.state.status_message = tr(lang, "status.video_exporting").to_string();
+        let ctx_worker = ctx.clone();
+        std::thread::spawn(move || {
+            let tx_prog = tx.clone();
+            let ctx_prog = ctx_worker.clone();
+            let on_progress = move |p: VideoProgress| {
+                let frac = p
+                    .total_frames
+                    .map(|total| {
+                        ((p.output_frame + 1) as f32 / total.max(1) as f32).clamp(0.0, 1.0)
+                    })
+                    .unwrap_or(0.0);
+                let _ = tx_prog.send(WorkerMsg::VideoExportProgress(frac));
+                ctx_prog.request_repaint();
+            };
+            match render_video_file(
+                &input,
+                &out_path,
+                &recipe,
+                &config,
+                &engine,
+                &store,
+                Some(&cancel),
+                on_progress,
+            ) {
+                Ok(summary) => {
+                    let _ = tx.send(WorkerMsg::VideoExportDone {
+                        output: out_path,
+                        summary: Box::new(summary),
+                    });
+                }
+                Err(e) => {
+                    let error = format!("{e:#}");
+                    let cancelled = error.contains("cancelled");
+                    let _ = tx.send(WorkerMsg::VideoExportFailed { error, cancelled });
+                }
+            }
+            ctx_worker.request_repaint();
+        });
     }
 
     fn spawn_load_image(&mut self, path: PathBuf, ctx: egui::Context) {
@@ -774,6 +1092,10 @@ impl SpektrafilmStudioApp {
                     preview_input,
                     original_display,
                 } => {
+                    self.state.media_mode = MediaMode::Photo;
+                    if self.state.active_tab == InspectorTab::Video {
+                        self.state.active_tab = InspectorTab::Film;
+                    }
                     self.state.current_image_path = Some(path.clone());
                     self.state.image_dims = Some((
                         loaded.metadata.original_width,
@@ -897,6 +1219,98 @@ impl SpektrafilmStudioApp {
                         .tr_fmt("double.status_loaded", &[("name", &fname)]);
                     self.state.mark_dirty();
                 }
+                WorkerMsg::VideoLoaded { path, info } => {
+                    if self.state.video.path.as_ref() == Some(&path) && self.state.video.loading
+                    {
+                        let w = info.width;
+                        let h = info.height;
+                        let fps = info.fps.as_f64();
+                        self.state.video.set_loaded_clip(path.clone(), *info);
+                        self.state.video.preview_busy = false;
+                        self.video_tex = None;
+                        self.state.error_message = None;
+                        let fname = path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string();
+                        let ws = w.to_string();
+                        let hs = h.to_string();
+                        let fps_s = format!("{fps:.3}");
+                        self.state.status_message = self.state.tr_fmt(
+                            "status.video_loaded",
+                            &[("name", &fname), ("w", &ws), ("h", &hs), ("fps", &fps_s)],
+                        );
+                    }
+                }
+                WorkerMsg::VideoLoadFailed { path, error } => {
+                    if self.state.video.path.as_ref() == Some(&path) && self.state.video.loading
+                    {
+                        self.state.video.loading = false;
+                        self.state.video.info = None;
+                        self.state.video.preview_dirty = false;
+                        self.state.video.preview_busy = false;
+                        self.state.video.error = Some(error.clone());
+                        self.state.error_message = Some(error);
+                    }
+                }
+                WorkerMsg::VideoPreviewDone {
+                    generation,
+                    frame,
+                    image,
+                    elapsed_ms,
+                    backend,
+                } => {
+                    if generation == self.video_preview_gen {
+                        self.video_tex = Some(ctx.load_texture(
+                            "video_preview",
+                            image,
+                            TextureOptions::LINEAR,
+                        ));
+                        self.state.video.preview_busy = false;
+                        self.state.video.preview_error = None;
+                        self.state.video.last_preview_frame = Some(frame);
+                        self.state.video.last_preview_ms = Some(elapsed_ms);
+                        self.state.video.last_preview_backend = Some(backend);
+                    }
+                }
+                WorkerMsg::VideoPreviewFailed { generation, error } => {
+                    if generation == self.video_preview_gen {
+                        self.state.video.preview_busy = false;
+                        self.state.video.preview_error = Some(error.clone());
+                        self.state.error_message = Some(error);
+                    }
+                }
+                WorkerMsg::VideoExportProgress(p) => {
+                    self.state.video.export_progress = Some(p.clamp(0.0, 1.0));
+                }
+                WorkerMsg::VideoExportDone { output, summary } => {
+                    self.busy_video_export = false;
+                    self.state.video.exporting = false;
+                    self.state.video.export_progress = None;
+                    let ps = output.display().to_string();
+                    let frames = summary.frames_rendered.to_string();
+                    let seconds = format!("{:.1}", summary.duration_secs);
+                    self.state.status_message = self.state.tr_fmt(
+                        "video.export_done",
+                        &[("path", &ps), ("frames", &frames), ("seconds", &seconds)],
+                    );
+                    self.state.error_message = None;
+                }
+                WorkerMsg::VideoExportFailed { error, cancelled } => {
+                    self.busy_video_export = false;
+                    self.state.video.exporting = false;
+                    self.state.video.export_progress = None;
+                    if cancelled {
+                        self.state.status_message =
+                            self.state.tr("video.export_cancelled").to_string();
+                    } else {
+                        self.state.error_message = Some(self.state.tr_fmt(
+                            "video.export_failed",
+                            &[("error", &error)],
+                        ));
+                    }
+                }
                 WorkerMsg::Error(err) => {
                     self.busy_export = false;
                     self.state.export_progress = None;
@@ -941,6 +1355,17 @@ impl SpektrafilmStudioApp {
                 {
                     self.handle_file_path(&path, ctx);
                 }
+            }
+            if pill_button(
+                ui,
+                theme_cfg,
+                tr(lang, "app.open_video"),
+                self.state.media_mode == MediaMode::Video,
+            )
+            .on_hover_text(tr(lang, "app.open_video_tip"))
+            .clicked()
+            {
+                self.handle_panel_action(PanelAction::OpenVideoDialog, ctx);
             }
             if pill_button(ui, theme_cfg, tr(lang, "app.batch"), false).clicked() {
                 self.state.show_batch_dialog = true;
@@ -1008,15 +1433,23 @@ impl SpektrafilmStudioApp {
                     self.state.set_color_space(cs);
                 });
 
-            if accent_button(
-                ui,
-                theme_cfg,
-                tr(lang, "app.export_100"),
-                self.loaded_image.is_some() && !self.busy_export,
-            )
-            .clicked()
-            {
-                self.state.show_export_dialog = true;
+            let video_mode = self.state.media_mode == MediaMode::Video;
+            let export_enabled = if video_mode {
+                self.state.video.path.is_some() && !self.state.video.exporting
+            } else {
+                self.loaded_image.is_some() && !self.busy_export
+            };
+            let export_label = if video_mode {
+                tr(lang, "video.export_top")
+            } else {
+                tr(lang, "app.export_100")
+            };
+            if accent_button(ui, theme_cfg, export_label, export_enabled).clicked() {
+                if video_mode {
+                    self.state.video.show_export_dialog = true;
+                } else {
+                    self.state.show_export_dialog = true;
+                }
             }
             if theme_cfg.glass_ui {
                 let panel_lbl = if self.state.inspector_collapsed {
@@ -1073,6 +1506,20 @@ impl SpektrafilmStudioApp {
                     self.state.status_message = tr(lang, "status.cancel_requested").to_string();
                 }
                 if let Some(p) = self.state.export_progress {
+                    ui.add(
+                        egui::ProgressBar::new(p)
+                            .desired_width(110.0)
+                            .show_percentage(),
+                    );
+                }
+            }
+            if self.busy_video_export {
+                if ui.small_button(tr(lang, "app.cancel")).clicked() {
+                    self.cancel_video_export.store(true, Ordering::Relaxed);
+                    self.state.status_message =
+                        tr(lang, "status.cancel_requested").to_string();
+                }
+                if let Some(p) = self.state.video.export_progress {
                     ui.add(
                         egui::ProgressBar::new(p)
                             .desired_width(110.0)
@@ -1337,6 +1784,22 @@ impl SpektrafilmStudioApp {
                 self.state.recipe.double_exposure.active = false;
                 self.state.mark_dirty();
             }
+            PanelAction::OpenVideoDialog => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter(
+                        tr(lang, "dialog.filter_video"),
+                        &["mp4", "mov", "mkv", "webm", "m4v", "avi"],
+                    )
+                    .pick_file()
+                {
+                    self.open_video(path, ctx);
+                }
+            }
+            PanelAction::OpenVideoExportDialog => {
+                if self.state.video.path.is_some() && !self.state.video.exporting {
+                    self.state.video.show_export_dialog = true;
+                }
+            }
         }
     }
 }
@@ -1413,13 +1876,30 @@ impl eframe::App for SpektrafilmStudioApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
+                    let video_mode = self.state.media_mode == MediaMode::Video;
                     canvas::show_canvas(
                         ui,
                         &mut self.state,
-                        self.processed_tex.as_ref(),
-                        self.original_tex.as_ref(),
-                        self.histogram.as_ref(),
-                        self.depth_map.as_ref().map(|(_, dm)| dm.as_ref()),
+                        if video_mode {
+                            self.video_tex.as_ref()
+                        } else {
+                            self.processed_tex.as_ref()
+                        },
+                        if video_mode {
+                            None
+                        } else {
+                            self.original_tex.as_ref()
+                        },
+                        if video_mode {
+                            None
+                        } else {
+                            self.histogram.as_ref()
+                        },
+                        if video_mode {
+                            None
+                        } else {
+                            self.depth_map.as_ref().map(|(_, dm)| dm.as_ref())
+                        },
                         [8.0, top_bar_est_h + 12.0, right_inset, bot_bar_h + 14.0],
                     );
                 });
@@ -1558,13 +2038,30 @@ impl eframe::App for SpektrafilmStudioApp {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
+                    let video_mode = self.state.media_mode == MediaMode::Video;
                     canvas::show_canvas(
                         ui,
                         &mut self.state,
-                        self.processed_tex.as_ref(),
-                        self.original_tex.as_ref(),
-                        self.histogram.as_ref(),
-                        self.depth_map.as_ref().map(|(_, dm)| dm.as_ref()),
+                        if video_mode {
+                            self.video_tex.as_ref()
+                        } else {
+                            self.processed_tex.as_ref()
+                        },
+                        if video_mode {
+                            None
+                        } else {
+                            self.original_tex.as_ref()
+                        },
+                        if video_mode {
+                            None
+                        } else {
+                            self.histogram.as_ref()
+                        },
+                        if video_mode {
+                            None
+                        } else {
+                            self.depth_map.as_ref().map(|(_, dm)| dm.as_ref())
+                        },
                         [0.0; 4],
                     );
                 });
@@ -1606,6 +2103,31 @@ impl eframe::App for SpektrafilmStudioApp {
                     self.spawn_s9_lut_export(out, ctx.clone());
                 }
             }
+            DialogAction::StartVideoExport => {
+                if let Some(input) = self.state.video.path.clone() {
+                    let stem = input
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("clip");
+                    let ext = if self.state.video.codec == "prores_ks" {
+                        "mov"
+                    } else {
+                        "mp4"
+                    };
+                    let default_name = format!("{stem}_analog.{ext}");
+                    if let Some(out) = rfd::FileDialog::new()
+                        .set_file_name(&default_name)
+                        .add_filter(tr(self.state.lang(), "dialog.filter_video_output"), &[ext])
+                        .save_file()
+                    {
+                        if out.exists() {
+                            self.state.video.overwrite = true;
+                        }
+                        self.state.video.show_export_dialog = false;
+                        self.spawn_video_export(out, ctx.clone());
+                    }
+                }
+            }
         }
 
         // Commit coalesced Undo snapshot once pointer is released (1 step per click or slider drag)
@@ -1614,7 +2136,10 @@ impl eframe::App for SpektrafilmStudioApp {
 
         // Trigger debounced preview render AFTER all UI panels & canvas ran so every click
         // schedules a repaint in the exact same frame (never stalling until the next mouse move!).
-        if self.state.preview_dirty && self.preview_input.is_some() {
+        if self.state.media_mode == MediaMode::Photo
+            && self.state.preview_dirty
+            && self.preview_input.is_some()
+        {
             let now = Instant::now();
             match self.last_dirty_at {
                 None => {
@@ -1629,6 +2154,32 @@ impl eframe::App for SpektrafilmStudioApp {
                     ctx.request_repaint_after(Duration::from_millis(20));
                 }
             }
+        }
+
+        // Debounced video scrub/look preview. The worker reuses its prepared
+        // session while only the frame index changes.
+        let want_video_preview = self.state.media_mode == MediaMode::Video
+            && self.state.video.preview_dirty
+            && self.state.video.info.is_some()
+            && !self.state.video.loading
+            && (self.state.video.auto_preview || self.state.video.force_preview);
+        if want_video_preview {
+            let now = Instant::now();
+            match self.video_last_dirty_at {
+                None => {
+                    self.video_last_dirty_at = Some(now);
+                    ctx.request_repaint_after(Duration::from_millis(70));
+                }
+                Some(t) if now.duration_since(t) >= Duration::from_millis(70) => {
+                    self.video_last_dirty_at = None;
+                    self.spawn_video_preview(ctx);
+                }
+                _ => {
+                    ctx.request_repaint_after(Duration::from_millis(20));
+                }
+            }
+        } else {
+            self.video_last_dirty_at = None;
         }
     }
 }

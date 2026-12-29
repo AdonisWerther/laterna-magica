@@ -23,6 +23,8 @@ pub enum PanelAction {
     SaveMatchPreset,
     LoadSecondExposureDialog,
     ClearSecondExposure,
+    OpenVideoDialog,
+    OpenVideoExportDialog,
 }
 
 /// Entry point for the modular right studio inspector panel.

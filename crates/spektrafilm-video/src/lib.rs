@@ -11,6 +11,7 @@
 //! photo defects) stay in [`spektrafilm_studio::StudioRecipe`]; only temporal
 //! motion lives in [`TemporalParams`].
 
+pub mod analog_video;
 pub mod color;
 pub mod ffmpeg;
 pub mod motion;
@@ -39,3 +40,7 @@ pub use process::{
 pub use session::{PreparedVideoFrame, PreparedVideoSession};
 pub use shutter::{ShutterParams, ShutterWeights, blend_shutter_frames};
 pub use timeline::{ClipRange, FrameTime, TimelinePlan, scaled_dimensions};
+pub use analog_video::{
+    AnalogVideoParams, AnalogVideoProcessor, CrtParams, TapePreset, TapeSignalParams, TapeSpeed,
+    apply_analog_video_frame,
+};

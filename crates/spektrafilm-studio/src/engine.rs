@@ -7,7 +7,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use spektrafilm_core::pipeline::Pipeline;
+use spektrafilm_core::pipeline::{Pipeline, PreparedResidentChain};
 use spektrafilm_core::profile;
 use spektrafilm_gpu::ComputeBackend;
 use spektrafilm_gpu::cpu_backend::CpuBackend;
@@ -102,10 +102,456 @@ struct StudioRenderCache {
 }
 
 struct CachedCorePipeline {
-    key: String,
+    key: CorePipelineKey,
     pipeline: Pipeline,
     spectral_ok: bool,
     film_is_bw: bool,
+    resident: Option<ResidentChainCache>,
+}
+
+/// Stable, allocation-free fingerprint of the calibration-relevant runtime
+/// parameters (grain seed zeroed) plus the profile/overlay identity. Replaces
+/// the per-frame JSON cache key while keeping the same invalidation semantics.
+#[derive(PartialEq, Eq)]
+struct CorePipelineKey {
+    film_profile: String,
+    print_name: String,
+    overlay_dir: Option<PathBuf>,
+    effective_data_dir: PathBuf,
+    effective_scan_film: bool,
+    mono_override: bool,
+    params_fingerprint: u128,
+}
+
+/// Resolution-keyed CPU-resident film chain inputs derived from the cached
+/// [`Pipeline`]; rebuilt only when the pipeline or working size changes.
+struct ResidentChainCache {
+    width: u32,
+    height: u32,
+    chain: PreparedResidentChain,
+}
+
+/// Deterministic 128-bit fingerprint of a serializable value without
+/// allocating a textual key.
+struct FingerprintHasher {
+    h1: u64,
+    h2: u64,
+}
+
+impl FingerprintHasher {
+    fn new() -> Self {
+        Self {
+            h1: 0xcbf2_9ce4_8422_2325,
+            h2: 0x8422_2325_cbf2_9ce4,
+        }
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.h1 ^= b as u64;
+            self.h1 = self.h1.wrapping_mul(0x0000_0100_0000_01b3);
+            self.h2 ^= b as u64;
+            self.h2 = self.h2.wrapping_mul(0x9e37_79b1_85eb_ca87);
+        }
+    }
+
+    #[inline]
+    fn tag(&mut self, tag: u8) {
+        self.write_bytes(&[tag]);
+    }
+
+    #[inline]
+    fn write_len(&mut self, len: usize) {
+        self.write_bytes(&(len as u64).to_le_bytes());
+    }
+
+    #[inline]
+    fn write_str(&mut self, s: &str) {
+        self.tag(0x05);
+        self.write_len(s.len());
+        self.write_bytes(s.as_bytes());
+    }
+
+    fn finish(&self) -> u128 {
+        ((self.h1 as u128) << 64) | self.h2 as u128
+    }
+}
+
+#[derive(Debug)]
+struct FingerprintError;
+
+impl std::fmt::Display for FingerprintError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("fingerprint serialization error")
+    }
+}
+
+impl std::error::Error for FingerprintError {}
+
+impl serde::ser::Error for FingerprintError {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        FingerprintError
+    }
+}
+
+struct FingerprintCompound<'a> {
+    hasher: &'a mut FingerprintHasher,
+}
+
+impl<'a> serde::ser::SerializeSeq for FingerprintCompound<'a> {
+    type Ok = ();
+    type Error = FingerprintError;
+    fn serialize_element<T: ?Sized + serde::Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(&mut *self.hasher)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        self.hasher.tag(0xFE);
+        Ok(())
+    }
+}
+
+impl<'a> serde::ser::SerializeTuple for FingerprintCompound<'a> {
+    type Ok = ();
+    type Error = FingerprintError;
+    fn serialize_element<T: ?Sized + serde::Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(&mut *self.hasher)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        self.hasher.tag(0xFE);
+        Ok(())
+    }
+}
+
+impl<'a> serde::ser::SerializeTupleStruct for FingerprintCompound<'a> {
+    type Ok = ();
+    type Error = FingerprintError;
+    fn serialize_field<T: ?Sized + serde::Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(&mut *self.hasher)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        self.hasher.tag(0xFE);
+        Ok(())
+    }
+}
+
+impl<'a> serde::ser::SerializeTupleVariant for FingerprintCompound<'a> {
+    type Ok = ();
+    type Error = FingerprintError;
+    fn serialize_field<T: ?Sized + serde::Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(&mut *self.hasher)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        self.hasher.tag(0xFE);
+        Ok(())
+    }
+}
+
+impl<'a> serde::ser::SerializeMap for FingerprintCompound<'a> {
+    type Ok = ();
+    type Error = FingerprintError;
+    fn serialize_key<T: ?Sized + serde::Serialize>(
+        &mut self,
+        key: &T,
+    ) -> Result<(), Self::Error> {
+        key.serialize(&mut *self.hasher)
+    }
+    fn serialize_value<T: ?Sized + serde::Serialize>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        value.serialize(&mut *self.hasher)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        self.hasher.tag(0xFE);
+        Ok(())
+    }
+}
+
+impl<'a> serde::ser::SerializeStruct for FingerprintCompound<'a> {
+    type Ok = ();
+    type Error = FingerprintError;
+    fn serialize_field<T: ?Sized + serde::Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.hasher.write_str(key);
+        value.serialize(&mut *self.hasher)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        self.hasher.tag(0xFE);
+        Ok(())
+    }
+}
+
+impl<'a> serde::ser::SerializeStructVariant for FingerprintCompound<'a> {
+    type Ok = ();
+    type Error = FingerprintError;
+    fn serialize_field<T: ?Sized + serde::Serialize>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.hasher.write_str(key);
+        value.serialize(&mut *self.hasher)
+    }
+    fn end(self) -> Result<(), Self::Error> {
+        self.hasher.tag(0xFE);
+        Ok(())
+    }
+}
+
+impl<'a> serde::Serializer for &'a mut FingerprintHasher {
+    type Ok = ();
+    type Error = FingerprintError;
+    type SerializeSeq = FingerprintCompound<'a>;
+    type SerializeTuple = FingerprintCompound<'a>;
+    type SerializeTupleStruct = FingerprintCompound<'a>;
+    type SerializeTupleVariant = FingerprintCompound<'a>;
+    type SerializeMap = FingerprintCompound<'a>;
+    type SerializeStruct = FingerprintCompound<'a>;
+    type SerializeStructVariant = FingerprintCompound<'a>;
+
+    fn serialize_bool(self, v: bool) -> Result<(), Self::Error> {
+        self.tag(if v { 0xB1 } else { 0xB0 });
+        Ok(())
+    }
+    fn serialize_i8(self, v: i8) -> Result<(), Self::Error> {
+        self.tag(0x11);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_i16(self, v: i16) -> Result<(), Self::Error> {
+        self.tag(0x12);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_i32(self, v: i32) -> Result<(), Self::Error> {
+        self.tag(0x13);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_i64(self, v: i64) -> Result<(), Self::Error> {
+        self.tag(0x14);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_i128(self, v: i128) -> Result<(), Self::Error> {
+        self.tag(0x15);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_u8(self, v: u8) -> Result<(), Self::Error> {
+        self.tag(0x21);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_u16(self, v: u16) -> Result<(), Self::Error> {
+        self.tag(0x22);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_u32(self, v: u32) -> Result<(), Self::Error> {
+        self.tag(0x23);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_u64(self, v: u64) -> Result<(), Self::Error> {
+        self.tag(0x24);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_u128(self, v: u128) -> Result<(), Self::Error> {
+        self.tag(0x25);
+        self.write_bytes(&v.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_f32(self, v: f32) -> Result<(), Self::Error> {
+        self.tag(0x31);
+        let bits = if v.is_nan() { f32::NAN.to_bits() } else { v.to_bits() };
+        self.write_bytes(&bits.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_f64(self, v: f64) -> Result<(), Self::Error> {
+        self.tag(0x32);
+        let bits = if v.is_nan() { f64::NAN.to_bits() } else { v.to_bits() };
+        self.write_bytes(&bits.to_le_bytes());
+        Ok(())
+    }
+    fn serialize_char(self, v: char) -> Result<(), Self::Error> {
+        self.tag(0x41);
+        self.write_bytes(&(v as u32).to_le_bytes());
+        Ok(())
+    }
+    fn serialize_str(self, v: &str) -> Result<(), Self::Error> {
+        self.write_str(v);
+        Ok(())
+    }
+    fn serialize_bytes(self, v: &[u8]) -> Result<(), Self::Error> {
+        self.tag(0x44);
+        self.write_len(v.len());
+        self.write_bytes(v);
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<(), Self::Error> {
+        self.tag(0x50);
+        Ok(())
+    }
+    fn serialize_some<T: ?Sized + serde::Serialize>(
+        self,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.tag(0x51);
+        value.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), Self::Error> {
+        self.tag(0x60);
+        Ok(())
+    }
+    fn serialize_unit_struct(self, name: &'static str) -> Result<(), Self::Error> {
+        self.tag(0x61);
+        self.write_str(name);
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        name: &'static str,
+        variant_index: u32,
+        variant: &'static str,
+    ) -> Result<(), Self::Error> {
+        self.tag(0x62);
+        self.write_str(name);
+        self.write_bytes(&variant_index.to_le_bytes());
+        self.write_str(variant);
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: ?Sized + serde::Serialize>(
+        self,
+        name: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.tag(0x63);
+        self.write_str(name);
+        value.serialize(self)
+    }
+    fn serialize_newtype_variant<T: ?Sized + serde::Serialize>(
+        self,
+        name: &'static str,
+        variant_index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.tag(0x64);
+        self.write_str(name);
+        self.write_bytes(&variant_index.to_le_bytes());
+        self.write_str(variant);
+        value.serialize(self)
+    }
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+        self.tag(0x70);
+        match len {
+            Some(n) => {
+                self.tag(1);
+                self.write_len(n);
+            }
+            None => self.tag(0),
+        }
+        Ok(FingerprintCompound { hasher: self })
+    }
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        self.tag(0x71);
+        self.write_len(len);
+        Ok(FingerprintCompound { hasher: self })
+    }
+    fn serialize_tuple_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+        self.tag(0x72);
+        self.write_str(name);
+        self.write_len(len);
+        Ok(FingerprintCompound { hasher: self })
+    }
+    fn serialize_tuple_variant(
+        self,
+        name: &'static str,
+        variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        self.tag(0x73);
+        self.write_str(name);
+        self.write_bytes(&variant_index.to_le_bytes());
+        self.write_str(variant);
+        self.write_len(len);
+        Ok(FingerprintCompound { hasher: self })
+    }
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        self.tag(0x74);
+        match len {
+            Some(n) => {
+                self.tag(1);
+                self.write_len(n);
+            }
+            None => self.tag(0),
+        }
+        Ok(FingerprintCompound { hasher: self })
+    }
+    fn serialize_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStruct, Self::Error> {
+        self.tag(0x75);
+        self.write_str(name);
+        self.write_len(len);
+        Ok(FingerprintCompound { hasher: self })
+    }
+    fn serialize_struct_variant(
+        self,
+        name: &'static str,
+        variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        self.tag(0x76);
+        self.write_str(name);
+        self.write_bytes(&variant_index.to_le_bytes());
+        self.write_str(variant);
+        self.write_len(len);
+        Ok(FingerprintCompound { hasher: self })
+    }
+    fn is_human_readable(&self) -> bool {
+        false
+    }
+}
+
+fn stable_fingerprint<T: serde::Serialize>(value: &T) -> u128 {
+    let mut hasher = FingerprintHasher::new();
+    match serde::Serialize::serialize(value, &mut hasher) {
+        Ok(()) => hasher.finish(),
+        Err(_) => {
+            // Every serializer method above returns Ok; keep a distinct
+            // fallback so an unexpected failure can never alias a real hash.
+            let mut fallback = FingerprintHasher::new();
+            fallback.write_str("fingerprint-error");
+            fallback.finish()
+        }
+    }
 }
 
 /// Reusable render context created from a [`StudioEngine`].
@@ -131,6 +577,45 @@ fn run_pipeline_borrowed(
         }
     }
     pipeline.process(input_linear_rec2020.clone(), backend)
+}
+
+fn run_pipeline_borrowed_prepared(
+    pipeline: &Pipeline,
+    resident: &mut Option<ResidentChainCache>,
+    input_linear_rec2020: &ImageBuf,
+    backend: &dyn ComputeBackend,
+) -> ImageBuf {
+    if backend.is_gpu() {
+        let width = input_linear_rec2020.width;
+        let height = input_linear_rec2020.height;
+        if resident
+            .as_ref()
+            .is_some_and(|c| c.width != width || c.height != height)
+        {
+            *resident = None;
+        }
+        if resident.is_none() {
+            if let Some(chain) = pipeline.prepare_resident_chain(width, height) {
+                *resident = Some(ResidentChainCache {
+                    width,
+                    height,
+                    chain,
+                });
+            }
+        }
+        if let Some(cache) = resident.as_ref() {
+            let grain = &pipeline.params.film_render.grain;
+            if let Some(out) = cache.chain.render_resident_borrowed(
+                input_linear_rec2020,
+                backend,
+                grain.seed,
+                grain.monochrome,
+            ) {
+                return out;
+            }
+        }
+    }
+    run_pipeline_borrowed(pipeline, input_linear_rec2020, backend)
 }
 
 impl PreparedStudioRender {
@@ -624,7 +1109,7 @@ impl StudioEngine {
             backend.name().to_string()
         };
 
-        let working = match max_dim {
+        let mut working = match max_dim {
             Some(m) if m > 0 => resize_max_dim(input_linear_rec2020, m),
             _ => input_linear_rec2020.clone(),
         };
@@ -638,8 +1123,11 @@ impl StudioEngine {
         let eff_coord =
             coord.unwrap_or_else(|| FullFrameCoord::full(working.width, working.height));
 
-        // 1. Digital/AI pre-conditioning (softening + highlight headroom)
-        let mut conditioned = apply_preconditioning(&working, &recipe.preconditioning);
+        // 1. Digital/AI pre-conditioning (softening + highlight headroom).
+        // `working` is already a private copy here, so mutate it in place
+        // instead of cloning the full frame a second time.
+        apply_preconditioning_in_place(&mut working, &recipe.preconditioning);
+        let mut conditioned = working;
 
         // Hoist physical camera auto-exposure BEFORE pre-film Light Leaks / Bokeh / CA by scaling
         // linear scene pixels directly by 2^ae_ev (matching `filming.rs`) WITHOUT touching
@@ -1261,26 +1749,26 @@ impl StudioEngine {
         let apply_chroma_sat =
             grain_active && !film.is_bw() && (color_sat - 1.0).abs() >= 0.01 && color_sat > 0.01;
 
-        let cache_key = cache.as_deref().and_then(|_| {
-            let mut key_params = params.clone();
-            key_params.film_render.grain.seed = 0;
-            serde_json::to_string(&key_params).ok().map(|params_json| {
-                format!(
-                    "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
-                    recipe.film_profile,
-                    print_name,
-                    overlay_dir
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                    effective_data_dir.to_string_lossy(),
-                    effective_scan_film,
-                    mono_override,
-                    params_json
-                )
-            })
+        let cache_key = cache.as_deref().map(|_| {
+            // The grain seed advances per frame and must not invalidate the
+            // calibrated pipeline cache. Hash all other parameters directly
+            // instead of allocating a JSON string on every frame.
+            let grain_seed = params.film_render.grain.seed;
+            params.film_render.grain.seed = 0;
+            let params_fingerprint = stable_fingerprint(&params);
+            params.film_render.grain.seed = grain_seed;
+            CorePipelineKey {
+                film_profile: recipe.film_profile.clone(),
+                print_name: print_name.clone(),
+                overlay_dir: overlay_dir.map(|p| p.to_path_buf()),
+                effective_data_dir: effective_data_dir.to_path_buf(),
+                effective_scan_film,
+                mono_override,
+                params_fingerprint,
+            }
         });
 
-        if let (Some(cache), Some(key)) = (cache.as_deref_mut(), cache_key.as_deref()) {
+        if let (Some(cache), Some(key)) = (cache.as_deref_mut(), cache_key.as_ref()) {
             if let Some(entry) = cache.core_pipeline.as_mut().filter(|e| e.key == *key) {
                 entry.pipeline.params.film_render.grain.seed = params.film_render.grain.seed;
                 entry.pipeline.params.film_render.grain.monochrome = if mono_override {
@@ -1290,7 +1778,12 @@ impl StudioEngine {
                 } else {
                     params.film_render.grain.monochrome
                 };
-                let mut out = run_pipeline_borrowed(&entry.pipeline, input_linear_rec2020, backend);
+                let mut out = run_pipeline_borrowed_prepared(
+                    &entry.pipeline,
+                    &mut entry.resident,
+                    input_linear_rec2020,
+                    backend,
+                );
                 if apply_chroma_sat {
                     apply_grain_chroma_saturation(&mut out, color_sat);
                 }
@@ -1327,7 +1820,13 @@ impl StudioEngine {
             pipeline.params.film_render.grain.monochrome = true;
         }
 
-        let mut out = run_pipeline_borrowed(&pipeline, input_linear_rec2020, backend);
+        let mut resident = None;
+        let mut out = run_pipeline_borrowed_prepared(
+            &pipeline,
+            &mut resident,
+            input_linear_rec2020,
+            backend,
+        );
         if apply_chroma_sat {
             apply_grain_chroma_saturation(&mut out, color_sat);
         }
@@ -1338,6 +1837,7 @@ impl StudioEngine {
                 pipeline,
                 spectral_ok,
                 film_is_bw: film_arc.is_bw(),
+                resident,
             });
         }
 
@@ -1561,7 +2061,12 @@ pub fn apply_preconditioning(img: &ImageBuf, pre: &PreConditioningParams) -> Ima
     } else {
         img.clone()
     };
+    apply_preconditioning_highlight_in_place(&mut work, pre);
+    work
+}
 
+/// In-place variant of the highlight-headroom half of pre-conditioning.
+fn apply_preconditioning_highlight_in_place(work: &mut ImageBuf, pre: &PreConditioningParams) {
     let h = pre.highlight_headroom.clamp(0.0, 1.0) as f64;
     if h > 0.001 {
         let knee = 0.65;
@@ -1577,7 +2082,17 @@ pub fn apply_preconditioning(img: &ImageBuf, pre: &PreConditioningParams) -> Ima
             *v = from_f64(out);
         });
     }
-    work
+}
+
+/// Apply pre-conditioning in place on an owned frame buffer, avoiding the
+/// extra full-frame clone when neither softening nor headroom compression is
+/// active and reusing the existing buffer when softening is active.
+fn apply_preconditioning_in_place(work: &mut ImageBuf, pre: &PreConditioningParams) {
+    if pre.softening_sigma > 0.05 {
+        let softened = gaussian::gaussian_blur(work, pre.softening_sigma);
+        *work = softened;
+    }
+    apply_preconditioning_highlight_in_place(work, pre);
 }
 
 /// Convert linear `ITU-R BT.2020` -> LUT encoded input space -> apply tetrahedral LUT -> decode output back to linear `ITU-R BT.2020`.
@@ -1644,6 +2159,62 @@ pub fn apply_lut_to_linear_rec2020(
         }
     });
     out
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::*;
+    use spektrafilm_core::params::RuntimeParams;
+
+    #[test]
+    fn runtime_params_fingerprint_is_stable_and_sensitive() {
+        let baseline = RuntimeParams::default();
+        assert_eq!(
+            stable_fingerprint(&baseline),
+            stable_fingerprint(&RuntimeParams::default())
+        );
+
+        let mut ev = RuntimeParams::default();
+        ev.camera.exposure_compensation_ev = 0.75;
+        assert_ne!(
+            stable_fingerprint(&baseline),
+            stable_fingerprint(&ev),
+            "exposure compensation must change the calibration key"
+        );
+
+        let mut grain_blur = RuntimeParams::default();
+        grain_blur.film_render.grain.blur += 0.1;
+        assert_ne!(
+            stable_fingerprint(&baseline),
+            stable_fingerprint(&grain_blur),
+            "look parameters must change the key"
+        );
+
+        let mut method = RuntimeParams::default();
+        method.camera.auto_exposure_method = "spot".to_string();
+        assert_ne!(
+            stable_fingerprint(&baseline),
+            stable_fingerprint(&method),
+            "string parameters must change the key"
+        );
+
+        let mut seed_a = RuntimeParams::default();
+        seed_a.film_render.grain.seed = 41;
+        let mut seed_b = RuntimeParams::default();
+        seed_b.film_render.grain.seed = 99;
+        assert_ne!(
+            stable_fingerprint(&seed_a),
+            stable_fingerprint(&seed_b),
+            "the raw serializer must distinguish seeds"
+        );
+        seed_a.film_render.grain.seed = 0;
+        seed_b.film_render.grain.seed = 0;
+        assert_eq!(
+            stable_fingerprint(&seed_a),
+            stable_fingerprint(&seed_b),
+            "callers zero the seed before fingerprinting"
+        );
+    }
 }
 
 /// Infer `ExportFormat` from an output file extension if recognized (keeps `Png16` when `.png` and fallback is `Png16`).

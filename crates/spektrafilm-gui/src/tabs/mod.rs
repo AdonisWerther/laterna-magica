@@ -9,13 +9,14 @@ pub mod optics;
 pub mod reference_match;
 pub mod scanner;
 pub mod setup;
+pub mod video;
 
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use spektrafilm_studio::WorkflowMode;
 
 use crate::components::{engraved_divider, pill_button, pill_button_enabled};
 use crate::panels::PanelAction;
-use crate::state::{InspectorTab, StudioAppState};
+use crate::state::{InspectorTab, MediaMode, StudioAppState};
 
 /// Render the unified Laterna Magica right inspector: workflow mode bar + 9 modular tabs.
 pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
@@ -79,6 +80,13 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
             let active = state.active_tab == tab;
             if pill_button_enabled(ui, &theme, tab.label_for(lang), active, !disabled).clicked() {
                 state.active_tab = tab;
+                if tab == InspectorTab::Video
+                    && state.video.path.is_some()
+                    && state.media_mode != MediaMode::Video
+                {
+                    state.media_mode = MediaMode::Video;
+                    state.video.preview_dirty = true;
+                }
             }
         }
     });
@@ -103,6 +111,7 @@ pub fn show_studio_inspector(ui: &mut Ui, state: &mut StudioAppState) -> PanelAc
                 InspectorTab::Frame => frame::show(ui, state),
                 InspectorTab::Scanner => scanner::show(ui, state),
                 InspectorTab::Defects => defects::show(ui, state),
+                InspectorTab::Video => action = video::show(ui, state),
                 InspectorTab::Lut => action = lut::show(ui, state),
                 InspectorTab::Setup => action = setup::show(ui, state),
             }

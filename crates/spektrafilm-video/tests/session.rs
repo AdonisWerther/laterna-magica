@@ -9,9 +9,10 @@ use spektrafilm_studio::{
     ExportBackend, FullFrameCoord, StudioEngine, StudioRecipe, UserStore, WorkingColorSpace,
 };
 use spektrafilm_video::{
-    AudioMode, ClipRange, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, FilmBreathParams,
-    FrameTime, GateWeaveParams, PreparedVideoSession, ShutterParams, TemporalParams,
-    VideoRenderConfig, blend_shutter_frames, probe_video, render_video_file,
+    AnalogVideoParams, AudioMode, ClipRange, CrtParams, FfmpegFrameEncoder, FfmpegFrameSource,
+    FfmpegTools, FilmBreathParams, FrameTime, GateWeaveParams, PreparedVideoSession, ShutterParams,
+    TapePreset, TapeSignalParams, TapeSpeed, TemporalParams, VideoRenderConfig,
+    apply_analog_video_frame, blend_shutter_frames, probe_video, render_video_file,
 };
 
 fn tools_or_skip() -> Option<FfmpegTools> {
@@ -389,6 +390,155 @@ fn shutter_integration_blends_neighbour_frames_into_export_and_preview() {
         let diff = max_abs_diff(actual, expected);
         assert!(diff < 1e-4, "shutter export mismatch at frame {i}: {diff}");
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parallel_encode_matches_sequential_output_frame_for_frame() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("parallel");
+    let input = dir.join("input.mp4");
+    make_clip(&tools, &input, 6);
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let recipe = neutral_recipe();
+    let mut config = VideoRenderConfig {
+        temporal: TemporalParams::default(),
+        range: ClipRange::new(0, Some(6)),
+        max_dim: Some(160),
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        parallel_encode: true,
+        ..VideoRenderConfig::default()
+    };
+
+    let sequential_out = dir.join("sequential.mp4");
+    config.parallel_encode = false;
+    let mut sequential = PreparedVideoSession::prepare(&input, &recipe, &config, &engine, &store)
+        .expect("prepare sequential");
+    let mut seq_progress = Vec::new();
+    let seq_summary = sequential
+        .render_to_file(&sequential_out, None, |p| seq_progress.push(p.output_frame))
+        .expect("sequential render");
+    assert_eq!(seq_summary.frames_rendered, 6);
+    assert_eq!(seq_progress, vec![0, 1, 2, 3, 4, 5]);
+
+    let parallel_out = dir.join("parallel.mp4");
+    config.parallel_encode = true;
+    let mut parallel = PreparedVideoSession::prepare(&input, &recipe, &config, &engine, &store)
+        .expect("prepare parallel");
+    let mut par_progress = Vec::new();
+    let par_summary = parallel
+        .render_to_file(&parallel_out, None, |p| par_progress.push(p.output_frame))
+        .expect("parallel render");
+    assert_eq!(par_summary.frames_rendered, 6);
+    assert_eq!(par_progress, vec![0, 1, 2, 3, 4, 5]);
+
+    let seq_frames = decode_all(&tools, &sequential_out);
+    let par_frames = decode_all(&tools, &parallel_out);
+    assert_eq!(seq_frames.len(), 6);
+    assert_eq!(par_frames.len(), 6);
+    for (i, (a, b)) in seq_frames.iter().zip(par_frames.iter()).enumerate() {
+        let diff = max_abs_diff(a, b);
+        assert!(
+            diff <= 1e-9,
+            "parallel encoder drifted from sequential at frame {i}: {diff}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn analog_video_preview_and_export_are_deterministic() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("analog");
+    let input = dir.join("input.mp4");
+    make_clip(&tools, &input, 3);
+    let source_frames = decode_all(&tools, &input);
+    assert_eq!(source_frames.len(), 3);
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let recipe = neutral_recipe();
+    let analog = AnalogVideoParams {
+        enabled: true,
+        tape: TapeSignalParams {
+            enabled: true,
+            preset: TapePreset::VhsWorn,
+            seed: 42,
+            tape_speed: TapeSpeed::Lp,
+            wear: 1.2,
+        },
+        crt: CrtParams {
+            enabled: true,
+            curvature: 0.12,
+            scanline_strength: 0.25,
+            scanline_count: 180.0,
+            aperture_grille: 0.25,
+            triad_columns: 160.0,
+            bloom: 0.2,
+            bloom_radius: 0.015,
+            vignette: 0.18,
+            phosphor_persistence: 0.3,
+        },
+    };
+    let config = VideoRenderConfig {
+        temporal: TemporalParams {
+            analog_video: analog.clone(),
+            ..TemporalParams::default()
+        },
+        range: ClipRange::new(0, Some(3)),
+        max_dim: None,
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        ..VideoRenderConfig::default()
+    };
+    let mut session =
+        PreparedVideoSession::prepare(&input, &recipe, &config, &engine, &store).expect("prepare");
+
+    let expected_mid = apply_analog_video_frame(&source_frames[1], &analog, 1);
+    let preview_a = session
+        .render_source_frame(1, None)
+        .expect("analog preview")
+        .expect("not cancelled");
+    let preview_b = session
+        .render_source_frame(1, None)
+        .expect("analog preview repeated")
+        .expect("not cancelled");
+    assert_eq!(preview_a.source_frame, 1);
+    assert_eq!(
+        preview_a.image.data, expected_mid.data,
+        "prepared analog preview must match one-shot analog frame processing"
+    );
+    assert_eq!(preview_a.image.data, preview_b.image.data);
+    let changed = max_abs_diff(&preview_a.image, &source_frames[1]);
+    assert!(
+        changed > 1e-3,
+        "analog video chain should visibly change the frame (diff {changed})"
+    );
+
+    let out = dir.join("analog.mp4");
+    let summary = session
+        .render_to_file(&out, None, |_| {})
+        .expect("analog export");
+    assert_eq!(summary.frames_rendered, 3);
+    assert_eq!((summary.output_width, summary.output_height), (320, 240));
+    let rendered = decode_all(&tools, &out);
+    assert_eq!(rendered.len(), 3);
+    let frame_diff = max_abs_diff(&rendered[0], &rendered[1]);
+    assert!(
+        frame_diff > 1e-4,
+        "consecutive analog frames should not collapse to identical pixels: {frame_diff}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

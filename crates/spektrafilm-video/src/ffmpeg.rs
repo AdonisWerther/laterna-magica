@@ -632,6 +632,23 @@ fn codec_supports_preset(codec: &str) -> bool {
     matches!(codec, "libx264" | "libx265")
 }
 
+fn codec_is_nvenc(codec: &str) -> bool {
+    matches!(codec, "h264_nvenc" | "hevc_nvenc" | "av1_nvenc")
+}
+
+fn nvenc_preset(preset: &str) -> &str {
+    match preset {
+        "ultrafast" | "veryfast" => "p1",
+        "faster" | "fast" => "p2",
+        "medium" => "p4",
+        "slow" => "p5",
+        "slower" => "p6",
+        "veryslow" => "p7",
+        p if matches!(p, "p1" | "p2" | "p3" | "p4" | "p5" | "p6" | "p7") => p,
+        _ => "p4",
+    }
+}
+
 /// Streaming raw-frame encoder that pipes `rgb48le` frames into FFmpeg.
 pub struct FfmpegFrameEncoder {
     child: Option<Child>,
@@ -723,6 +740,17 @@ impl FfmpegFrameEncoder {
         if codec_supports_crf(&config.video_codec) {
             if let Some(crf) = config.crf {
                 cmd.arg("-crf").arg(crf.to_string());
+            }
+        } else if codec_is_nvenc(&config.video_codec) {
+            let preset = config
+                .preset
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map(nvenc_preset)
+                .unwrap_or("p4");
+            cmd.arg("-preset").arg(preset).arg("-tune").arg("hq");
+            if let Some(crf) = config.crf {
+                cmd.arg("-rc").arg("vbr").arg("-cq").arg(crf.to_string()).arg("-b:v").arg("0");
             }
         }
         if copy_audio {
@@ -935,5 +963,20 @@ mod tests {
         assert!(info.is_hdr());
         info.color_transfer = Some("bt709".into());
         assert!(!info.is_hdr());
+    }
+
+    #[test]
+    fn nvenc_codec_and_preset_mapping() {
+        assert!(codec_is_nvenc("h264_nvenc"));
+        assert!(codec_is_nvenc("hevc_nvenc"));
+        assert!(codec_is_nvenc("av1_nvenc"));
+        assert!(!codec_is_nvenc("libx264"));
+        assert_eq!(nvenc_preset("ultrafast"), "p1");
+        assert_eq!(nvenc_preset("fast"), "p2");
+        assert_eq!(nvenc_preset("medium"), "p4");
+        assert_eq!(nvenc_preset("slow"), "p5");
+        assert_eq!(nvenc_preset("veryslow"), "p7");
+        assert_eq!(nvenc_preset("p6"), "p6");
+        assert_eq!(nvenc_preset("unknown"), "p4");
     }
 }

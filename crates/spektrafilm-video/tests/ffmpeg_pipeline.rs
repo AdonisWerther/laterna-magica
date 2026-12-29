@@ -132,6 +132,7 @@ fn active_motion() -> TemporalParams {
         animate_grain: true,
         grain_hold_frames: 1,
         film_shutter: Default::default(),
+        analog_video: Default::default(),
         film_breath: FilmBreathParams {
             enabled: true,
             period: 2,
@@ -545,6 +546,7 @@ fn phase_b_clip_renders_with_shutter_direct_scan_and_transport_damage() {
             enabled: true,
             angle_deg: 180.0,
         },
+        analog_video: Default::default(),
         film_breath: FilmBreathParams::default(),
         gate_weave: GateWeaveParams::default(),
         film_damage: FilmDamageParams {

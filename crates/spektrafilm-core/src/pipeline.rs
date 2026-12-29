@@ -118,6 +118,240 @@ pub struct Pipeline {
     output_gamut: crate::gamut_compression::OutputGamutCompress,
 }
 
+/// Pre-computed CPU tables and resolution-dependent parameters for the
+/// GPU-resident film chain. Built once from a calibrated [`Pipeline`] for one
+/// working resolution; per-frame calls only fold the exposure scale and apply
+/// the grain seed/monochrome flag before calling the backend.
+pub struct PreparedResidentChain {
+    width: u32,
+    height: u32,
+    front: PreparedFront,
+    auto_exposure: Option<AutoExposureMetering>,
+    exposure_compensation_ev: f64,
+    filming_exposure_correction: f64,
+    film_log_exp: Vec<f64>,
+    film_curves_norm: Vec<[f64; 3]>,
+    film_gamma: f64,
+    film_channel_density: Vec<[f64; 3]>,
+    film_base_density: Vec<f64>,
+    print_illuminant: Vec<f64>,
+    print_sens: Vec<[f64; 3]>,
+    print_norm_factor: f64,
+    print_log_exp: Vec<f64>,
+    print_density_curves: Vec<[f64; 3]>,
+    print_gamma: f64,
+    print_channel_density: Vec<[f64; 3]>,
+    print_base_density: Vec<f64>,
+    preflash: [f64; 3],
+    viewing_illuminant: Vec<f64>,
+    scan_norm: f64,
+    scan_xyz_to_rgb: [[f64; 3]; 3],
+    bw_xyz_remap: Option<(f64, f64)>,
+    scan_film: bool,
+    halation: Option<spektrafilm_gpu::HalationGpuParams>,
+    dir: Option<PreparedDirCouplers>,
+    grain: Option<spektrafilm_gpu::GrainGpuParams>,
+    glare: Option<spektrafilm_gpu::GlareGpuParams>,
+    gamut: Option<PreparedGamut>,
+    unsharp: Option<spektrafilm_gpu::UnsharpGpuParams>,
+    camera_lens_blur_px: Option<f32>,
+    scanner_lens_blur_px: Option<f32>,
+    highlight_boost: Option<spektrafilm_gpu::HighlightBoostGpuParams>,
+    diffusion: Option<spektrafilm_gpu::DiffusionGpuPlan>,
+    enlarger_diffusion: Option<spektrafilm_gpu::DiffusionGpuPlan>,
+    print_exposure_scale: f64,
+    output_cctf_encoding: bool,
+}
+
+enum PreparedFront {
+    Hanatos2025 {
+        tc_lut: TcLut,
+        rgb_to_adapted_base: [[f64; 3]; 3],
+    },
+    Mallett2019 {
+        matrix_base: [[f64; 3]; 3],
+    },
+}
+
+struct AutoExposureMetering {
+    rgb_to_xyz_f32: [[f32; 3]; 3],
+    method: String,
+}
+
+struct PreparedDirCouplers {
+    density_curves_0: Vec<[f64; 3]>,
+    matrix_scaled: [[f32; 3]; 3],
+    density_max: [f32; 3],
+    is_positive: bool,
+    diffusion_size_px: f32,
+    diffusion_tail_px: f32,
+    diffusion_tail_weight: f32,
+    gamma_factor: f64,
+}
+
+struct PreparedGamut {
+    mode: u32,
+    knee: [f32; 3],
+    lightness: Option<[f32; 3]>,
+    l_white: f32,
+    l_min: f32,
+    l_max: f32,
+    cmax: Vec<f64>,
+    n_l: u32,
+    n_h: u32,
+}
+
+impl PreparedResidentChain {
+    /// Run the resident chain for one frame and return the raw backend output.
+    /// `None` when the image dimensions do not match the prepared resolution or
+    /// the backend does not implement the resident chain.
+    pub fn render_raw(
+        &self,
+        image: &ImageBuf,
+        backend: &dyn ComputeBackend,
+        grain_seed: u32,
+        grain_monochrome: bool,
+    ) -> Option<ImageBuf> {
+        if image.width != self.width || image.height != self.height {
+            return None;
+        }
+        // Bake the exposure scale (auto-exposure × manual EV compensation)
+        // into the front-pass matrix. Both upsamplers (hanatos and mallett)
+        // are homogeneous in the input RGB, so scaling the matrix is
+        // equivalent to scaling the input — saves a separate "scale" compute
+        // pass at the head of the chain.
+        let mut exposure_scale_f64 = 1.0f64;
+        if let Some(ae) = self.auto_exposure.as_ref() {
+            let ae_ev = stages::filming::measure_autoexposure_ev(
+                image,
+                &ae.rgb_to_xyz_f32,
+                &ae.method,
+            );
+            exposure_scale_f64 *= 2.0f64.powf(ae_ev as f64);
+        }
+        if self.exposure_compensation_ev != 0.0 {
+            exposure_scale_f64 *= 2.0f64.powf(self.exposure_compensation_ev);
+        }
+        // B&W/slide filming exposure correction is a linear scale on the raw
+        // film exposure (CPU: `raw *= factor` before log10). Since both
+        // upsamplers are homogeneous in the input RGB, folding it into the
+        // exposure scale is equivalent. 1.0 (no-op) on every path except a
+        // corrected slide scan.
+        exposure_scale_f64 *= self.filming_exposure_correction;
+        let fold_exposure = |m: &mut [[f64; 3]; 3]| {
+            if (exposure_scale_f64 - 1.0).abs() > 1e-9 {
+                for row in m.iter_mut() {
+                    for v in row.iter_mut() {
+                        *v *= exposure_scale_f64;
+                    }
+                }
+            }
+        };
+        let front = match &self.front {
+            PreparedFront::Hanatos2025 {
+                tc_lut,
+                rgb_to_adapted_base,
+            } => {
+                let mut m = *rgb_to_adapted_base;
+                fold_exposure(&mut m);
+                spektrafilm_gpu::FrontPass::Hanatos2025 {
+                    tc_lut,
+                    rgb_to_adapted_xyz: m,
+                }
+            }
+            PreparedFront::Mallett2019 { matrix_base } => {
+                let mut m = *matrix_base;
+                fold_exposure(&mut m);
+                spektrafilm_gpu::FrontPass::Mallett2019 { matrix: m }
+            }
+        };
+        let dir_couplers = self
+            .dir
+            .as_ref()
+            .map(|d| spektrafilm_gpu::DirCouplersGpuParams {
+                couplers_matrix_scaled: d.matrix_scaled,
+                density_max: d.density_max,
+                is_positive: d.is_positive,
+                diffusion_size_px: d.diffusion_size_px,
+                diffusion_tail_px: d.diffusion_tail_px,
+                diffusion_tail_weight: d.diffusion_tail_weight,
+                density_curves_0: &d.density_curves_0,
+                log_exposure: &self.film_log_exp,
+                gamma_factor: d.gamma_factor,
+            });
+        let grain = self.grain.map(|mut g| {
+            g.base_seed = grain_seed;
+            g.monochrome = grain_monochrome;
+            g
+        });
+        let gamut_params = self.gamut.as_ref().map(|g| spektrafilm_gpu::GamutGpuParams {
+            mode: g.mode,
+            knee: g.knee,
+            lightness: g.lightness,
+            l_white: g.l_white,
+            l_min: g.l_min,
+            l_max: g.l_max,
+            cmax: &g.cmax,
+            n_l: g.n_l,
+            n_h: g.n_h,
+        });
+        let params = spektrafilm_gpu::FilmChainParams {
+            image,
+            front,
+            film_log_exposure: &self.film_log_exp,
+            film_density_curves_normalized: &self.film_curves_norm,
+            film_gamma: self.film_gamma,
+            film_channel_density: &self.film_channel_density,
+            film_base_density: &self.film_base_density,
+            print_illuminant: &self.print_illuminant,
+            print_sensitivity: &self.print_sens,
+            print_normalization_factor: self.print_norm_factor,
+            print_log_exposure: &self.print_log_exp,
+            print_density_curves: &self.print_density_curves,
+            print_gamma: self.print_gamma,
+            print_channel_density: &self.print_channel_density,
+            print_base_density: &self.print_base_density,
+            preflash: self.preflash,
+            viewing_illuminant: &self.viewing_illuminant,
+            scan_normalization: self.scan_norm,
+            scan_xyz_to_rgb: &self.scan_xyz_to_rgb,
+            bw_xyz_remap: self.bw_xyz_remap,
+            scan_film: self.scan_film,
+            halation: self.halation,
+            dir_couplers,
+            grain,
+            glare: self.glare,
+            gamut: gamut_params,
+            unsharp: self.unsharp,
+            camera_lens_blur_px: self.camera_lens_blur_px,
+            scanner_lens_blur_px: self.scanner_lens_blur_px,
+            highlight_boost: self.highlight_boost,
+            diffusion: self.diffusion.clone(),
+            enlarger_diffusion: self.enlarger_diffusion.clone(),
+            print_exposure_scale: self.print_exposure_scale,
+            output_cctf_encoding: self.output_cctf_encoding,
+        };
+        backend.try_run_film_chain(&params)
+    }
+
+    /// Match [`Pipeline::process_resident_borrowed`]: apply the final post-scan
+    /// encoding only when the backend does not already do it in the chain.
+    pub fn render_resident_borrowed(
+        &self,
+        image: &ImageBuf,
+        backend: &dyn ComputeBackend,
+        grain_seed: u32,
+        grain_monochrome: bool,
+    ) -> Option<ImageBuf> {
+        let out = self.render_raw(image, backend, grain_seed, grain_monochrome)?;
+        if backend.resident_chain_applies_post_scan() {
+            Some(out)
+        } else {
+            Some(apply_post_scan_encoding(out, self.output_cctf_encoding))
+        }
+    }
+}
+
 impl Pipeline {
     /// Accessor for the pre-computed TC LUT (used by parity tests).
     pub fn tc_lut(&self) -> Option<&TcLut> {
@@ -773,19 +1007,13 @@ impl Pipeline {
             return None;
         }
         tracing::info!(backend = backend.name(), "pipeline: borrowed resident start");
-        let color_ref = crate::color_reference::ColorReference::compute(
-            &self.film,
-            &self.print,
-            &self.params,
-            &self.print_illuminant,
-            self.print_exposure_factor,
-        );
-        let out = self.try_gpu_resident(image, backend, &color_ref)?;
-        if backend.resident_chain_applies_post_scan() {
-            Some(out)
-        } else {
-            Some(self.apply_post_scan(out))
-        }
+        let chain = self.prepare_resident_chain(image.width, image.height)?;
+        chain.render_resident_borrowed(
+            image,
+            backend,
+            self.params.film_render.grain.seed,
+            self.params.film_render.grain.monochrome,
+        )
     }
 
     /// Resize the working image by `io.upscale_factor` (bicubic), mirroring
@@ -818,6 +1046,32 @@ impl Pipeline {
         ImageBuf::from_data(new_w, new_h, data)
     }
 
+    /// Build the pre-computed CPU inputs for the GPU-resident film chain at
+    /// `width × height`. Callers can reuse the returned value across frames as
+    /// long as the pipeline parameters, resolution and backend output mode stay
+    /// the same; grain seed/monochrome and auto-exposure metering are applied
+    /// per frame by [`PreparedResidentChain::render_raw`].
+    pub fn prepare_resident_chain(
+        &self,
+        width: u32,
+        height: u32,
+    ) -> Option<PreparedResidentChain> {
+        if self.params.io.scan_negative_invert {
+            return None;
+        }
+        if self.tc_lut.is_none() && self.mallett_core.is_none() {
+            return None;
+        }
+        let color_ref = crate::color_reference::ColorReference::compute(
+            &self.film,
+            &self.print,
+            &self.params,
+            &self.print_illuminant,
+            self.print_exposure_factor,
+        );
+        self.prepare_resident_chain_with_color_ref(width, height, &color_ref)
+    }
+
     /// Try the GPU-resident fast path. Builds all the per-stage data and
     /// hands it to the backend's `try_run_film_chain`. The output is linear RGB
     /// (clipped to [0,1]) — sRGB encoding is applied by `apply_post_scan`.
@@ -827,64 +1081,57 @@ impl Pipeline {
         backend: &dyn ComputeBackend,
         color_ref: &crate::color_reference::ColorReference,
     ) -> Option<ImageBuf> {
-        // Bake the exposure scale (auto-exposure × manual EV compensation)
-        // into the front-pass matrix. Both upsamplers (hanatos and mallett)
-        // are homogeneous in the input RGB, so scaling the matrix is
-        // equivalent to scaling the input — saves a separate "scale" compute
-        // pass at the head of the chain. Auto-exposure metering itself stays
-        // on CPU (~30 ms at 6 MP after the per-row rayon parallelization);
-        // the result is a single float that's cheap to roll into the matrix.
-        let mut exposure_scale_f64 = 1.0f64;
-        if self.params.camera.auto_exposure {
-            // Borrow back the f32 matrix shape that the CPU metering
-            // function expects.
+        let chain = self.prepare_resident_chain_with_color_ref(
+            image.width,
+            image.height,
+            color_ref,
+        )?;
+        chain.render_raw(
+            image,
+            backend,
+            self.params.film_render.grain.seed,
+            self.params.film_render.grain.monochrome,
+        )
+    }
+
+    fn prepare_resident_chain_with_color_ref(
+        &self,
+        width: u32,
+        height: u32,
+        color_ref: &crate::color_reference::ColorReference,
+    ) -> Option<PreparedResidentChain> {
+        // Auto-exposure metering depends on the per-frame image content, so
+        // its static inputs are cached here and the measurement itself runs
+        // in `PreparedResidentChain::render_raw`.
+        let auto_exposure = if self.params.camera.auto_exposure {
             let rgb_to_xyz_f32 =
                 stages::filming::input_colorspace_to_xyz(&self.params.io.input_color_space);
-            let ae_ev = stages::filming::measure_autoexposure_ev(
-                image,
-                &rgb_to_xyz_f32,
-                &self.params.camera.auto_exposure_method,
-            );
-            exposure_scale_f64 *= 2.0f64.powf(ae_ev as f64);
-        }
-        if self.params.camera.exposure_compensation_ev != 0.0 {
-            exposure_scale_f64 *= 2.0f64.powf(self.params.camera.exposure_compensation_ev as f64);
-        }
-        // B&W/slide filming exposure correction is a linear scale on the raw
-        // film exposure (CPU: `raw *= factor` before log10). Since both
-        // upsamplers are homogeneous in the input RGB, folding it into the
-        // exposure scale is equivalent. 1.0 (no-op) on every path except a
-        // corrected slide scan.
-        exposure_scale_f64 *= color_ref.filming_exposure_correction;
-        let fold_exposure = |m: &mut [[f64; 3]; 3]| {
-            if (exposure_scale_f64 - 1.0).abs() > 1e-9 {
-                for row in m.iter_mut() {
-                    for v in row.iter_mut() {
-                        *v *= exposure_scale_f64;
-                    }
-                }
-            }
+            Some(AutoExposureMetering {
+                rgb_to_xyz_f32,
+                method: self.params.camera.auto_exposure_method.clone(),
+            })
+        } else {
+            None
         };
-
         // Front pass: hanatos TC LUT lookup, or the mallett 3×3 matmul
         // (`core · M_cs`, same fold as the CPU `expose` dispatch).
         let front = if let Some(tc_lut) = self.tc_lut.as_ref() {
             let ref_illuminant = crate::illuminants::select_illuminant_f32(&self.front_illuminant, false);
-            let mut rgb_to_adapted = spektrafilm_math::spectral::build_rgb_to_adapted_xyz(
+            let rgb_to_adapted = spektrafilm_math::spectral::build_rgb_to_adapted_xyz(
                 &self.params.io.input_color_space,
                 &ref_illuminant,
                 self.params.settings.use_cat16,
             );
-            fold_exposure(&mut rgb_to_adapted);
-            spektrafilm_gpu::FrontPass::Hanatos2025 {
-                tc_lut,
-                rgb_to_adapted_xyz: rgb_to_adapted,
+            PreparedFront::Hanatos2025 {
+                tc_lut: tc_lut.clone(),
+                rgb_to_adapted_base: rgb_to_adapted,
             }
         } else {
             let core = self.mallett_core.as_ref()?;
-            let mut matrix = crate::mallett::film_matrix(core, &self.params.io.input_color_space);
-            fold_exposure(&mut matrix);
-            spektrafilm_gpu::FrontPass::Mallett2019 { matrix }
+            let matrix = crate::mallett::film_matrix(core, &self.params.io.input_color_space);
+            PreparedFront::Mallett2019 {
+                matrix_base: matrix,
+            }
         };
 
         // Film density curves: normalized (filming.develop subtracts nanmin).
@@ -1016,8 +1263,8 @@ impl Pipeline {
 
         let pix_um = stages::filming::pixel_size_um(
             self.params.camera.film_format_mm,
-            image.width,
-            image.height,
+            width,
+            height,
         );
 
         // print_exposure_factor × print_exposure, with the B&W printing
@@ -1035,8 +1282,8 @@ impl Pipeline {
         let halation = if self.params.film_render.halation.active {
             let pix_um = stages::filming::pixel_size_um(
                 self.params.camera.film_format_mm,
-                image.width,
-                image.height,
+                width,
+                height,
             );
             let h = &self.params.film_render.halation;
             // GPU shaders take f32 — narrow at the boundary.
@@ -1081,8 +1328,8 @@ impl Pipeline {
         let dir_inputs = if self.params.film_render.dir_couplers.active {
             let pix_um = stages::filming::pixel_size_um(
                 self.params.camera.film_format_mm,
-                image.width,
-                image.height,
+                width,
+                height,
             );
             let dir = &self.params.film_render.dir_couplers;
             let matrix = spektrafilm_model::couplers::compute_dir_couplers_matrix(
@@ -1147,22 +1394,21 @@ impl Pipeline {
         } else {
             None
         };
-        let dir_couplers = dir_inputs.as_ref().map(|d| {
+        let dir = dir_inputs.map(|d| {
             // GPU shader path is f32 — narrow at the boundary.
             let matrix_f32: [[f32; 3]; 3] = [
                 [d.1[0][0] as f32, d.1[0][1] as f32, d.1[0][2] as f32],
                 [d.1[1][0] as f32, d.1[1][1] as f32, d.1[1][2] as f32],
                 [d.1[2][0] as f32, d.1[2][1] as f32, d.1[2][2] as f32],
             ];
-            spektrafilm_gpu::DirCouplersGpuParams {
-                couplers_matrix_scaled: matrix_f32,
+            PreparedDirCouplers {
+                density_curves_0: d.0,
+                matrix_scaled: matrix_f32,
                 density_max: d.2,
                 is_positive: d.7,
                 diffusion_size_px: (d.4 / d.3 as f64) as f32,
                 diffusion_tail_px: (d.5 / d.3 as f64) as f32,
                 diffusion_tail_weight: d.6 as f32,
-                density_curves_0: &d.0,
-                log_exposure: &film_log_exp,
                 gamma_factor: d.8,
             }
         });
@@ -1174,8 +1420,8 @@ impl Pipeline {
         let grain = if self.params.film_render.grain.active {
             let pix_um = stages::filming::pixel_size_um(
                 self.params.camera.film_format_mm,
-                image.width,
-                image.height,
+                width,
+                height,
             )
             .max(1e-3);
             let g = &self.params.film_render.grain;
@@ -1324,8 +1570,8 @@ impl Pipeline {
             spektrafilm_model::diffusion::diffusion_gpu_plan(
                 &self.params.camera.diffusion_filter.to_model(),
                 pix_um as f64,
-                image.width,
-                image.height,
+                width,
+                height,
             )
         } else {
             None
@@ -1336,40 +1582,54 @@ impl Pipeline {
                 spektrafilm_model::diffusion::diffusion_gpu_plan(
                     &self.params.enlarger.diffusion_filter.to_model(),
                     pix_um as f64,
-                    image.width,
-                    image.height,
+                    width,
+                    height,
                 )
             } else {
                 None
             };
 
-        let params = spektrafilm_gpu::FilmChainParams {
-            image,
+        Some(PreparedResidentChain {
+            width,
+            height,
             front,
-            film_log_exposure: &film_log_exp,
-            film_density_curves_normalized: &film_curves_norm,
+            auto_exposure,
+            exposure_compensation_ev: self.params.camera.exposure_compensation_ev as f64,
+            filming_exposure_correction: color_ref.filming_exposure_correction,
+            film_log_exp,
+            film_curves_norm,
             film_gamma: self.params.film_render.density_curve_gamma as f64,
-            film_channel_density: &film_channel_density,
-            film_base_density: &film_base_density,
-            print_illuminant: &self.print_illuminant,
-            print_sensitivity: &print_sens,
-            print_normalization_factor: print_norm_factor,
-            print_log_exposure: &print_log_exp,
-            print_density_curves: &print_curves,
+            film_channel_density,
+            film_base_density,
+            print_illuminant: self.print_illuminant.clone(),
+            print_sens,
+            print_norm_factor,
+            print_log_exp,
+            print_density_curves: print_curves,
             print_gamma: print_gamma_eff,
-            print_channel_density: &print_channel_density,
-            print_base_density: &print_base_density,
+            print_channel_density,
+            print_base_density,
             preflash: self.preflash_raw,
-            viewing_illuminant: &viewing_illu,
-            scan_normalization: scan_norm,
-            scan_xyz_to_rgb: &scan_xyz_to_rgb,
+            viewing_illuminant: viewing_illu,
+            scan_norm,
+            scan_xyz_to_rgb,
             bw_xyz_remap: color_ref.xyz_remap(),
             scan_film: self.params.io.scan_film,
             halation,
-            dir_couplers,
+            dir,
             grain,
             glare,
-            gamut: self.output_gamut.gpu_params(),
+            gamut: self.output_gamut.gpu_params().map(|g| PreparedGamut {
+                mode: g.mode,
+                knee: g.knee,
+                lightness: g.lightness,
+                l_white: g.l_white,
+                l_min: g.l_min,
+                l_max: g.l_max,
+                cmax: g.cmax.to_vec(),
+                n_l: g.n_l,
+                n_h: g.n_h,
+            }),
             unsharp,
             camera_lens_blur_px,
             scanner_lens_blur_px,
@@ -1378,28 +1638,31 @@ impl Pipeline {
             enlarger_diffusion,
             print_exposure_scale,
             output_cctf_encoding: self.params.io.output_cctf_encoding,
-        };
-        backend.try_run_film_chain(&params)
+        })
     }
 
     /// After the GPU fast path returns linear RGB, apply sRGB encoding + clip
     /// (the only post-scan op when no scanner blur/unsharp/glare is active).
-    fn apply_post_scan(&self, mut rgb: ImageBuf) -> ImageBuf {
-        use rayon::prelude::*;
-        use spektrafilm_math::precision::from_f64;
-        let zero = from_f64(0.0);
-        let one = from_f64(1.0);
-        if self.params.io.output_cctf_encoding {
-            rgb.data.par_iter_mut().for_each(|v| {
-                *v = spektrafilm_math::precision::srgb_encode((*v).clamp(zero, one));
-            });
-        } else {
-            rgb.data
-                .par_iter_mut()
-                .for_each(|v| *v = (*v).clamp(zero, one));
-        }
-        rgb
+    fn apply_post_scan(&self, rgb: ImageBuf) -> ImageBuf {
+        apply_post_scan_encoding(rgb, self.params.io.output_cctf_encoding)
     }
+}
+
+fn apply_post_scan_encoding(mut rgb: ImageBuf, output_cctf_encoding: bool) -> ImageBuf {
+    use rayon::prelude::*;
+    use spektrafilm_math::precision::from_f64;
+    let zero = from_f64(0.0);
+    let one = from_f64(1.0);
+    if output_cctf_encoding {
+        rgb.data.par_iter_mut().for_each(|v| {
+            *v = spektrafilm_math::precision::srgb_encode((*v).clamp(zero, one));
+        });
+    } else {
+        rgb.data
+            .par_iter_mut()
+            .for_each(|v| *v = (*v).clamp(zero, one));
+    }
+    rgb
 }
 
 fn select_illuminant(name: &str) -> &'static [f32] {

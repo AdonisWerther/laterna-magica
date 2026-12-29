@@ -30,6 +30,7 @@ spektrafilm-gpu.workspace = true
 spektrafilm-math.workspace = true
 spektrafilm-lut.workspace = true
 spektrafilm-studio.workspace = true
+spektrafilm-video.workspace = true
 eframe.workspace = true
 egui.workspace = true
 image.workspace = true

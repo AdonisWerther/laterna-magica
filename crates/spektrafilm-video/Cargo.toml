@@ -13,3 +13,4 @@ serde_json.workspace = true
 anyhow.workspace = true
 rayon.workspace = true
 tracing.workspace = true
+ntsc-rs = { git = "https://github.com/ntsc-rs/ntsc-rs", rev = "3b31af98cfd5bbb93f1030d812ede1dc5a4edaf7", default-features = false, features = ["std", "rayon"] }

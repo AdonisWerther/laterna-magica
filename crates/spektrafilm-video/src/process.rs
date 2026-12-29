@@ -44,6 +44,9 @@ pub struct VideoRenderConfig {
     /// frame-to-frame exposure pumping). Set `false` for per-frame auto
     /// exposure.
     pub stabilize_auto_exposure: bool,
+    /// Overlap FFmpeg encoding (CPU color conversion + stdin pipe write) with
+    /// decoding/rendering of the next frame using a bounded worker queue.
+    pub parallel_encode: bool,
     /// Explicit directory containing `ffmpeg` and `ffprobe`.
     pub ffmpeg_dir: Option<PathBuf>,
 }
@@ -59,6 +62,7 @@ impl Default for VideoRenderConfig {
             audio: AudioMode::default(),
             overwrite: false,
             stabilize_auto_exposure: true,
+            parallel_encode: true,
             ffmpeg_dir: None,
         }
     }
@@ -230,5 +234,10 @@ pub fn render_video_frame_linear(
     let img = rendered.linear_rec2020;
     let coord = FullFrameCoord::full(img.width, img.height);
     let motion = temporal.evaluate_for_size(frame_time, img.width, img.height);
-    Ok(motion.apply(&img, temporal, coord))
+    let img = motion.apply(&img, temporal, coord);
+    Ok(crate::analog_video::apply_analog_video_frame(
+        &img,
+        &temporal.analog_video,
+        source_frame,
+    ))
 }

@@ -8,12 +8,16 @@ use spektrafilm_studio::{
     WorkingColorSpace, WorkflowMode, apply_stock_physical_defaults, compose_matched_recipe,
     is_raw_extension, prettify_profile_id, read_overlay_manifest, tr, tr_catalog, tr_fmt,
 };
+use spektrafilm_video::{
+    AudioMode, ClipRange, EncodeConfig, TemporalParams, VideoInfo, VideoRenderConfig,
+};
 
 use crate::theme::StudioThemeConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DroppedFileKind {
     Image,
+    Video,
     Lut,
     Recipe,
     PresetBundle,
@@ -43,6 +47,7 @@ pub fn classify_dropped_file(path: &Path) -> DroppedFileKind {
         .as_deref()
     {
         Some("jpg" | "jpeg" | "png" | "tif" | "tiff") => DroppedFileKind::Image,
+        Some("mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi") => DroppedFileKind::Video,
         Some("cube" | "vlt") => DroppedFileKind::Lut,
         Some("json") => DroppedFileKind::Recipe,
         Some("zip") => DroppedFileKind::SpektrafilmArchive,
@@ -56,6 +61,203 @@ pub enum CompareMode {
     Split,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaMode {
+    #[default]
+    Photo,
+    Video,
+}
+
+/// Encoder choices exposed in the Video tab / export dialog.
+pub const VIDEO_CODEC_CHOICES: &[(&str, &str)] = &[
+    ("libx264", "H.264 · libx264"),
+    ("libx265", "H.265/HEVC · libx265"),
+    ("h264_nvenc", "H.264 · NVENC"),
+    ("hevc_nvenc", "HEVC · NVENC"),
+    ("prores_ks", "Apple ProRes · prores_ks"),
+];
+
+/// UI-side video editing state: clip metadata, trim/preview frame, temporal
+/// film parameters and export settings. The actual rendering happens in the
+/// video worker threads in `main.rs`.
+#[derive(Debug, Clone)]
+pub struct VideoUiState {
+    pub path: Option<PathBuf>,
+    pub info: Option<VideoInfo>,
+    pub loading: bool,
+    pub error: Option<String>,
+    /// Preview/scrub frame in source frames.
+    pub frame: u64,
+    /// Inclusive trim start in source frames.
+    pub trim_in: u64,
+    /// Exclusive trim end in source frames (`None` = clip end / open).
+    pub trim_out: Option<u64>,
+    pub auto_preview: bool,
+    pub preview_dirty: bool,
+    /// One-shot manual preview request even when `auto_preview` is off.
+    pub force_preview: bool,
+    pub preview_busy: bool,
+    pub preview_error: Option<String>,
+    pub last_preview_frame: Option<u64>,
+    pub last_preview_ms: Option<u64>,
+    pub last_preview_backend: Option<String>,
+    pub show_export_dialog: bool,
+    pub exporting: bool,
+    pub export_progress: Option<f32>,
+    pub temporal: TemporalParams,
+    pub preview_max_dim: u32,
+    pub output_max_dim: Option<u32>,
+    pub codec: String,
+    pub crf: u32,
+    pub encoder_preset: String,
+    pub audio_copy: bool,
+    pub parallel_encode: bool,
+    pub overwrite: bool,
+}
+
+impl Default for VideoUiState {
+    fn default() -> Self {
+        Self {
+            path: None,
+            info: None,
+            loading: false,
+            error: None,
+            frame: 0,
+            trim_in: 0,
+            trim_out: None,
+            auto_preview: true,
+            preview_dirty: false,
+            force_preview: false,
+            preview_busy: false,
+            preview_error: None,
+            last_preview_frame: None,
+            last_preview_ms: None,
+            last_preview_backend: None,
+            show_export_dialog: false,
+            exporting: false,
+            export_progress: None,
+            temporal: TemporalParams::default(),
+            preview_max_dim: 960,
+            output_max_dim: None,
+            codec: "libx264".to_string(),
+            crf: 18,
+            encoder_preset: "medium".to_string(),
+            audio_copy: true,
+            parallel_encode: true,
+            overwrite: false,
+        }
+    }
+}
+
+impl VideoUiState {
+    pub fn total_frames(&self) -> Option<u64> {
+        self.info
+            .as_ref()
+            .and_then(|i| i.frame_count)
+            .or_else(|| {
+                self.info.as_ref().and_then(|i| {
+                    i.duration_secs
+                        .map(|d| (d * i.fps.as_f64()).round().max(1.0) as u64)
+                })
+            })
+    }
+
+    pub fn last_source_frame(&self) -> Option<u64> {
+        self.total_frames().map(|n| n.saturating_sub(1))
+    }
+
+    pub fn trim_range(&self) -> ClipRange {
+        let start = self.trim_in;
+        let frame_count = self.trim_out.map(|end| end.saturating_sub(start).max(1));
+        ClipRange {
+            start_frame: start,
+            frame_count,
+        }
+    }
+
+    pub fn clamped_trim(&self) -> (u64, Option<u64>) {
+        let total = self.total_frames();
+        let start = total
+            .map(|n| self.trim_in.min(n.saturating_sub(1)))
+            .unwrap_or(self.trim_in);
+        let end = self.trim_out.map(|e| match total {
+            Some(n) => e.clamp(start.saturating_add(1), n),
+            None => e.max(start.saturating_add(1)),
+        });
+        (start, end)
+    }
+
+    pub fn preview_config(&self) -> VideoRenderConfig {
+        let (start, end) = self.clamped_trim();
+        VideoRenderConfig {
+            temporal: self.temporal.clone(),
+            range: ClipRange {
+                start_frame: start,
+                frame_count: end.map(|e| e.saturating_sub(start).max(1)),
+            },
+            max_dim: Some(self.preview_max_dim.clamp(160, 4096)),
+            backend: None,
+            encode: EncodeConfig::default(),
+            audio: AudioMode::None,
+            overwrite: false,
+            stabilize_auto_exposure: true,
+            parallel_encode: false,
+            ffmpeg_dir: None,
+        }
+    }
+
+    pub fn export_config(&self) -> VideoRenderConfig {
+        let (start, end) = self.clamped_trim();
+        VideoRenderConfig {
+            temporal: self.temporal.clone(),
+            range: ClipRange {
+                start_frame: start,
+                frame_count: end.map(|e| e.saturating_sub(start).max(1)),
+            },
+            max_dim: self.output_max_dim.filter(|m| *m > 0),
+            backend: None,
+            encode: EncodeConfig {
+                video_codec: self.codec.clone(),
+                crf: Some(self.crf),
+                preset: Some(self.encoder_preset.clone()),
+                pixel_format: "yuv420p".to_string(),
+                extra_args: Vec::new(),
+            },
+            audio: if self.audio_copy {
+                AudioMode::Copy
+            } else {
+                AudioMode::None
+            },
+            overwrite: self.overwrite,
+            stabilize_auto_exposure: true,
+            parallel_encode: self.parallel_encode,
+            ffmpeg_dir: None,
+        }
+    }
+
+    /// Reset trim/preview for a freshly opened clip; temporal and encoder
+    /// choices are kept across clips.
+    pub fn set_loaded_clip(&mut self, path: PathBuf, info: VideoInfo) {
+        self.path = Some(path);
+        self.trim_in = 0;
+        self.trim_out = info.frame_count;
+        self.frame = 0;
+        self.error = None;
+        self.loading = false;
+        self.preview_error = None;
+        self.last_preview_frame = None;
+        self.last_preview_ms = None;
+        self.last_preview_backend = None;
+        self.preview_dirty = true;
+        self.force_preview = true;
+        self.info = Some(info);
+    }
+
+    pub fn request_preview(&mut self) {
+        self.preview_dirty = true;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
     Film,
@@ -67,6 +269,7 @@ pub enum InspectorTab {
     Frame,
     Scanner,
     Defects,
+    Video,
     Lut,
     Setup,
 }
@@ -82,6 +285,7 @@ impl InspectorTab {
         InspectorTab::Frame,
         InspectorTab::Scanner,
         InspectorTab::Defects,
+        InspectorTab::Video,
         InspectorTab::Lut,
         InspectorTab::Setup,
     ];
@@ -101,6 +305,7 @@ impl InspectorTab {
             Self::Frame => "tab.frame",
             Self::Scanner => "tab.scanner",
             Self::Defects => "tab.defects",
+            Self::Video => "tab.video",
             Self::Lut => "tab.lut",
             Self::Setup => "tab.setup",
         };
@@ -115,6 +320,8 @@ pub struct StudioAppState {
     pub theme_dirty: bool,
     pub recipe: StudioRecipe,
     pub active_tab: InspectorTab,
+    pub media_mode: MediaMode,
+    pub video: VideoUiState,
     pub film_category_filter: String,
     pub show_approximate_films: bool,
     pub film_profiles: Vec<String>,
@@ -196,6 +403,8 @@ impl StudioAppState {
             theme_dirty: false,
             recipe: initial_recipe.clone(),
             active_tab: InspectorTab::Film,
+            media_mode: MediaMode::Photo,
+            video: VideoUiState::default(),
             film_category_filter: "all".to_string(),
             show_approximate_films: true,
             film_profiles,
@@ -417,6 +626,9 @@ impl StudioAppState {
 
     pub fn mark_dirty(&mut self) {
         self.preview_dirty = true;
+        if self.media_mode == MediaMode::Video {
+            self.video.preview_dirty = true;
+        }
         self.pending_undo_commit = true;
     }
 

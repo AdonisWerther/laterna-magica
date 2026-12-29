@@ -281,3 +281,131 @@ fn prepared_pipeline_matches_fresh_render_with_user_lut() {
 
     let _ = std::fs::remove_dir_all(store.root());
 }
+
+fn assert_gpu_close(a: &ImageBuf, b: &ImageBuf, context: &str) {
+    assert_eq!(a.width, b.width, "{context}: width");
+    assert_eq!(a.height, b.height, "{context}: height");
+    assert_eq!(a.data.len(), b.data.len(), "{context}: data length");
+    let max_diff = a
+        .data
+        .iter()
+        .zip(b.data.iter())
+        .map(|(x, y)| (to_f64(*x) - to_f64(*y)).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_diff <= 1e-6,
+        "{context}: GPU cached vs fresh mismatch {max_diff}"
+    );
+}
+
+#[test]
+fn prepared_gpu_resident_cache_tracks_seed_resolution_and_look_changes() {
+    let engine = StudioEngine::new(data_dir()).expect("init engine");
+    if !engine.has_gpu() {
+        eprintln!("skipping GPU resident-cache test: no non-CPU backend available");
+        return;
+    }
+    let store = UserStore::new(temp_store_dir("gpu-resident-cache"));
+    let input = synthetic_input(48, 32);
+    let input_small = synthetic_input(32, 24);
+    let mut prepared = engine.prepare_render();
+    let mut recipe = base_recipe();
+    recipe.export.backend = ExportBackend::GpuF32;
+
+    // Same resolution, advancing grain seed: the prepared resident chain is
+    // reused and the seed is applied per frame.
+    for seed in [11_u32, 29_u32, 43_u32] {
+        recipe.runtime.film_render.grain.seed = seed;
+        let fresh = engine
+            .render_image(&input, &recipe, &store, None, Some(ExportBackend::GpuF32))
+            .expect("fresh GPU render")
+            .linear_rec2020;
+        let cached = prepared
+            .render_image(
+                &input,
+                &recipe,
+                &store,
+                None,
+                Some(ExportBackend::GpuF32),
+                None,
+                None,
+            )
+            .expect("cached GPU render")
+            .expect("not cancelled")
+            .linear_rec2020;
+        assert_gpu_close(&fresh, &cached, &format!("same size seed={seed}"));
+    }
+
+    // Resolution change rebuilds the resolution-keyed resident chain.
+    recipe.runtime.film_render.grain.seed = 7;
+    let fresh_small = engine
+        .render_image(
+            &input_small,
+            &recipe,
+            &store,
+            None,
+            Some(ExportBackend::GpuF32),
+        )
+        .expect("fresh GPU render small")
+        .linear_rec2020;
+    let cached_small = prepared
+        .render_image(
+            &input_small,
+            &recipe,
+            &store,
+            None,
+            Some(ExportBackend::GpuF32),
+            None,
+            None,
+        )
+        .expect("cached GPU render small")
+        .expect("not cancelled")
+        .linear_rec2020;
+    assert_gpu_close(&fresh_small, &cached_small, "smaller resolution");
+
+    let fresh_large = engine
+        .render_image(&input, &recipe, &store, None, Some(ExportBackend::GpuF32))
+        .expect("fresh GPU render large")
+        .linear_rec2020;
+    let cached_large = prepared
+        .render_image(
+            &input,
+            &recipe,
+            &store,
+            None,
+            Some(ExportBackend::GpuF32),
+            None,
+            None,
+        )
+        .expect("cached GPU render large")
+        .expect("not cancelled")
+        .linear_rec2020;
+    assert_gpu_close(&fresh_large, &cached_large, "resolution restored");
+
+    // A look parameter change must rebuild both the calibrated pipeline and
+    // its derived resident chain instead of reusing stale tables.
+    recipe.runtime.scanner.unsharp_mask = [1.5, 0.6];
+    for seed in [5_u32, 19_u32] {
+        recipe.runtime.film_render.grain.seed = seed;
+        let fresh = engine
+            .render_image(&input, &recipe, &store, None, Some(ExportBackend::GpuF32))
+            .expect("fresh GPU render unsharp")
+            .linear_rec2020;
+        let cached = prepared
+            .render_image(
+                &input,
+                &recipe,
+                &store,
+                None,
+                Some(ExportBackend::GpuF32),
+                None,
+                None,
+            )
+            .expect("cached GPU render unsharp")
+            .expect("not cancelled")
+            .linear_rec2020;
+        assert_gpu_close(&fresh, &cached, &format!("unsharp seed={seed}"));
+    }
+
+    let _ = std::fs::remove_dir_all(store.root());
+}

@@ -3,7 +3,7 @@ use spektrafilm_studio::{DepthMapBuf, DepthSource};
 
 use crate::components::ASCII_LOGO_HERO;
 use crate::histogram::PreviewHistogram;
-use crate::state::{CompareMode, StudioAppState};
+use crate::state::{CompareMode, MediaMode, StudioAppState};
 
 /// Render the central darkroom preview canvas with cursor-anchored zoom, latched Split-Wipe handle,
 /// Spacebar Original hold, Vintage Bokeh focus-point picking & overlay, live RGB histogram, and HUD.
@@ -39,7 +39,11 @@ pub fn show_canvas(
     );
 
     let Some(proc_tex) = processed_tex else {
-        draw_empty_welcome(&painter, safe_rect, state);
+        if state.media_mode == MediaMode::Video {
+            draw_video_waiting(&painter, safe_rect, state);
+        } else {
+            draw_empty_welcome(&painter, safe_rect, state);
+        }
         return;
     };
 
@@ -77,7 +81,9 @@ pub fn show_canvas(
 
     // Interactive Vintage Bokeh focus-point picking (Focus-Pick button or Shift+Click)
     let shift_held = ui.input(|i| i.modifiers.shift);
-    let can_pick_focus = state.recipe.vintage_bokeh.active && (state.focus_pick_mode || shift_held);
+    let can_pick_focus = state.media_mode == MediaMode::Photo
+        && state.recipe.vintage_bokeh.active
+        && (state.focus_pick_mode || shift_held);
     if can_pick_focus && response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }
@@ -150,7 +156,8 @@ pub fn show_canvas(
         egui::StrokeKind::Outside,
     );
 
-    let hold_before = ui.input(|i| i.key_down(egui::Key::Space));
+    let hold_before =
+        state.media_mode == MediaMode::Photo && ui.input(|i| i.key_down(egui::Key::Space));
     let full_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
     let accent = theme.c_accent();
 
@@ -169,7 +176,10 @@ pub fn show_canvas(
         } else {
             painter.image(proc_tex.id(), img_rect, full_uv, Color32::WHITE);
         }
-    } else if state.compare_mode == CompareMode::Split && !state.recipe.paper_frame.active {
+    } else if state.media_mode == MediaMode::Photo
+        && state.compare_mode == CompareMode::Split
+        && !state.recipe.paper_frame.active
+    {
         if let Some(orig) = original_tex {
             let ratio = state.split_ratio.clamp(0.02, 0.98);
             let sx = img_rect.left() + img_rect.width() * ratio;
@@ -218,7 +228,11 @@ pub fn show_canvas(
     }
 
     // Optional Vintage Bokeh focus-point crosshair & sharp-zone ring overlay (never baked into export)
-    if !hold_before && state.recipe.vintage_bokeh.active && state.show_focus_overlay {
+    if !hold_before
+        && state.media_mode == MediaMode::Photo
+        && state.recipe.vintage_bokeh.active
+        && state.show_focus_overlay
+    {
         let bk = &state.recipe.vintage_bokeh;
         let fx_pos = Pos2::new(
             img_rect.left() + img_rect.width() * bk.focus_x.clamp(0.0, 1.0),
@@ -282,7 +296,27 @@ pub fn show_canvas(
         .map(|(w, h)| format!("{w}×{h}"))
         .unwrap_or_default();
     let mm_str = format!("{format_mm:.1}");
-    let hud = if state.preview_rendering {
+    let hud = if state.media_mode == MediaMode::Video {
+        if state.video.preview_busy {
+            state.tr("canvas.video_rendering").to_string()
+        } else {
+            let total = state
+                .video
+                .total_frames()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let shown_frame = state.video.last_preview_frame.unwrap_or(state.video.frame);
+            let frame = (shown_frame + 1).to_string();
+            let mut text = state.tr_fmt(
+                "canvas.video_hud",
+                &[("frame", &frame), ("total", &total), ("stock", &stock_name)],
+            );
+            if let Some(ms) = state.video.last_preview_ms {
+                text.push_str(&format!(" · {ms} ms"));
+            }
+            text
+        }
+    } else if state.preview_rendering {
         state.tr_fmt(
             "canvas.rendering_hud",
             &[("stock", &stock_name), ("mm", &mm_str)],
@@ -301,7 +335,37 @@ pub fn show_canvas(
         &painter,
         Pos2::new(safe_rect.left() + 14.0, safe_rect.bottom() - 32.0),
         &hud,
-        if state.preview_rendering { accent } else { theme.c_text() },
+        if state.media_mode == MediaMode::Video {
+            if state.video.preview_busy {
+                accent
+            } else {
+                theme.c_text()
+            }
+        } else if state.preview_rendering {
+            accent
+        } else {
+            theme.c_text()
+        },
+    );
+}
+
+fn draw_video_waiting(painter: &egui::Painter, rect: Rect, state: &StudioAppState) {
+    let theme = &state.theme;
+    let text = if state.video.loading {
+        state.tr("video.loading")
+    } else {
+        state.tr("canvas.video_waiting")
+    };
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(14.0),
+        if state.video.loading {
+            theme.c_accent()
+        } else {
+            theme.c_muted()
+        },
     );
 }
 

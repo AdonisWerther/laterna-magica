@@ -21,6 +21,7 @@ use spektrafilm_studio::{DefectPolarity, FullFrameCoord, ScratchDustParams, Stud
 
 use crate::timeline::FrameTime;
 use crate::shutter::ShutterParams;
+use crate::analog_video::AnalogVideoParams;
 
 const DOMAIN_BREATH_EXPOSURE: u64 = 0x4247_4558_5031;
 const DOMAIN_BREATH_CONTRAST: u64 = 0x4247_434F_4E31;
@@ -871,6 +872,8 @@ pub struct TemporalParams {
     pub grain_hold_frames: u32,
     /// Opt-in film-shutter exposure integration across neighbouring source frames.
     pub film_shutter: ShutterParams,
+    /// Opt-in analog electronic video emulation (NTSC/VHS tape + CRT display).
+    pub analog_video: AnalogVideoParams,
     pub film_breath: FilmBreathParams,
     pub gate_weave: GateWeaveParams,
     pub film_damage: FilmDamageParams,
@@ -883,6 +886,7 @@ impl Default for TemporalParams {
             animate_grain: true,
             grain_hold_frames: 1,
             film_shutter: ShutterParams::default(),
+            analog_video: AnalogVideoParams::default(),
             film_breath: FilmBreathParams::default(),
             gate_weave: GateWeaveParams::default(),
             film_damage: FilmDamageParams::default(),

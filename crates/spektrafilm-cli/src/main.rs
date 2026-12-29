@@ -311,6 +311,9 @@ enum Commands {
         /// FFmpeg video encoder (default libx264; e.g. libx265, prores_ks).
         #[arg(long, default_value = "libx264")]
         video_codec: String,
+        /// Use the platform hardware encoder (maps libx264→h264_nvenc, libx265→hevc_nvenc).
+        #[arg(long)]
+        hardware_encode: bool,
         /// Constant-rate-factor quality for codecs that support CRF.
         #[arg(long, default_value_t = 18)]
         crf: u32,
@@ -329,6 +332,9 @@ enum Commands {
         /// Allow overwriting an existing output file.
         #[arg(long)]
         overwrite: bool,
+        /// Encode synchronously instead of overlapping encode with the next frame render.
+        #[arg(long)]
+        sequential_encode: bool,
         /// Optional directory containing ffmpeg and ffprobe.
         #[arg(long)]
         ffmpeg_dir: Option<PathBuf>,
@@ -726,12 +732,14 @@ fn main() -> Result<()> {
             max_dim,
             backend,
             video_codec,
+            hardware_encode,
             crf,
             encoder_preset,
             pixel_format,
             no_audio,
             per_frame_auto_exposure,
             overwrite,
+            sequential_encode,
             ffmpeg_dir,
             data_dir,
             user_dir,
@@ -751,6 +759,15 @@ fn main() -> Result<()> {
                 StudioEngine::new(&data_dir)?
             };
             let look = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
+            let video_codec = if hardware_encode {
+                match video_codec.as_str() {
+                    "libx264" => "h264_nvenc".to_string(),
+                    "libx265" => "hevc_nvenc".to_string(),
+                    other => other.to_string(),
+                }
+            } else {
+                video_codec
+            };
             let temporal = match motion.as_deref() {
                 Some(path) => {
                     let text = std::fs::read_to_string(path).with_context(|| {
@@ -781,6 +798,7 @@ fn main() -> Result<()> {
                 },
                 overwrite,
                 stabilize_auto_exposure: !per_frame_auto_exposure,
+                parallel_encode: !sequential_encode,
                 ffmpeg_dir,
             };
             let summary = render_video_file(

@@ -50,11 +50,16 @@ FrameMotion::apply
   │  1. Film Breath  (lineare Belichtungs-/Farb-/Kontrastmodulation)
   │  2. Gate Weave   (inverse bilineare Warp-Transformation, Auto-Zoom)
   │  3. Film Damage  (deterministische Scratch/Dust/Hair-Overlays je Event)
+  │  (optional: Film-Shutter-Integration vor dem Look, siehe Phase B)
+  ▼
+AnalogVideoProcessor (optional, Phase D)
+  │  NTSC/VHS-Signalkette (ntsc-rs) → CRT-Optik (Wölbung, Scanlines, Grille, Bloom, Nachleuchten)
   ▼
 linear_rec2020_to_rgb48le (Anzeige-sRGB/BT.709, 16 Bit)
   │
   ▼
-FfmpegFrameEncoder ──► H.264/HEVC/ProRes/… + optionale Audio-Kopie
+FfmpegFrameEncoder ──► H.264/HEVC/ProRes/NVENC + optionale Audio-Kopie
+  (optional: begrenzte Encoder-Queue im Worker-Thread, Phase C)
 ```
 
 ### Crate-Aufbau
@@ -67,10 +72,13 @@ FfmpegFrameEncoder ──► H.264/HEVC/ProRes/… + optionale Audio-Kopie
 | `src/motion.rs` | `TemporalParams`, Film Breath, Gate Weave, Film Damage, Grain-Seed |
 | `src/shutter.rs` | `ShutterParams`, lineare Shutter-/Belichtungsintegration (`angle_deg`) |
 | `src/process.rs` | `render_video_file`-Wrapper, `render_video_frame_linear`, Konfiguration/Summary |
-| `src/session.rs` | `PreparedVideoSession`, `PreparedVideoFrame`, Clip-AE-Vermessung und Session-Cache |
+| `src/session.rs` | `PreparedVideoSession`, `PreparedVideoFrame`, Clip-AE-Vermessung, Session-Cache, asynchroner Frame-Sink (`parallel_encode`) |
+| `src/analog_video.rs` | Phase D: `AnalogVideoParams`/`AnalogVideoProcessor`, VHS/NTSC-Presets (via `ntsc-rs`) und CRT-Optik |
+| `third_party/ntsc-rs/` | Lizenztexte der gepinnten `ntsc-rs`-Abhängigkeit (MIT/ISC/Apache-2.0) |
 | `tests/ffmpeg_pipeline.rs` | End-to-End-Tests mit FFmpeg (skippen automatisch, wenn FFmpeg fehlt) |
 | `tests/grain_seed.rs` | Prüft, dass der neue Korn-Seed das physikalische Korn wirklich ändert |
 | `tests/session.rs` | Session-Wiederverwendung, Wrapper-Parität, Clip-AE-Lock und Preview-Rahmenprüfung |
+| `crates/spektrafilm-gui/src/tabs/video.rs` | Phase C: Video-Tab (Clip, Timeline/Trim, temporale Effekte, Analog-Video, Export) |
 
 Zusätzlich wurde in `GrainParams` (`spektrafilm-core`) ein rückwärtskompatibles
 Feld `seed: u32` ergänzt (Default `0` = bisheriges statisches Korn). Die
@@ -100,6 +108,23 @@ einen neuen Seed setzen, ohne die Korn-Physik zu duplizieren.
 - **Encoder:** FFmpeg-CLI mit `libx264` als Default, optional `libx265`,
   `prores_ks`, beliebige weitere FFmpeg-Encoder über `video_codec` und
   `extra_args`; `yuv420p` als Default für maximale Player-Kompatibilität.
+- **Hardware-Encoder (Phase C):** `h264_nvenc`, `hevc_nvenc`, `av1_nvenc`
+  werden mit NVENC-Presets (`p1…p7`), `-tune hq` und VBR-CQ (`-rc vbr -cq <crf> -b:v 0`)
+  angesprochen; CLI `--hardware-encode` mappt `libx264`/`libx265` auf die
+  NVENC-Varianten. Die tatsächliche Verfügbarkeit hängt von FFmpeg-Build,
+  GPU-Treiber und Hardware ab (in dieser Umgebung mit RTX 3090 verifiziert).
+- **Overlappender Encoder (Phase C):** Standardmäßig schreibt ein eigener
+  Thread (`spektrafilm-video-encode`) die Farbkonvertierung und FFmpeg-stdin
+  mit einer begrenzten Queue (2 Frames), während der nächste Frame bereits
+  dekodiert/gerendert wird. `parallel_encode = false` bzw. CLI
+  `--sequential-encode` stellt den synchronen Pfad wieder her.
+- **GUI (Phase C):** `Video`-Tab mit Datei öffnen/Drop, Metadaten, Scrub-Slider,
+  In/Out-Trim, temporalen Reglern, Analog-Video-Reglern und Export-Dialog;
+  Vorschau läuft über einen dedizierten Session-Worker mit 70-ms-Debounce und
+  nutzt `PreparedVideoSession::render_source_frame` (kein Echtzeit-Playback).
+- **Analoges Video (Phase D):** Opt-in `TemporalParams.analog_video` mit
+  NTSC/VHS-Bandkette auf Basis von `ntsc-rs` (MIT OR ISC OR Apache-2.0,
+  gepinnt) und eigener CRT-Stufe. Siehe Abschnitt „Phase D“.
 - **Auto-Exposure:** Bei aktivem Film-Stage und `camera.auto_exposure = true`
   wird die Belichtung einmal am ersten Frame des Ausschnitts auf derselben
   Arbeitsauflösung und Vorverarbeitung wie im Engine gemessen. Der EV wird für
@@ -139,6 +164,7 @@ let config = VideoRenderConfig {
     audio: AudioMode::Copy,
     overwrite: false,
     stabilize_auto_exposure: true,
+    parallel_encode: true,
     ffmpeg_dir: None,                      // oder Some(PathBuf) zum FFmpeg-bin-Ordner
 };
 
@@ -284,7 +310,9 @@ spektrafilm render-video `
 `--recipe <datei.sfrecipe.json>` kann wie bei `render` statt `--preset` genutzt
 werden. Mit `--max-dim 960` entsteht schnell eine Vorschau; `--no-audio`
 unterdrückt die Audiospur; `--per-frame-auto-exposure` schaltet den
-Auto-Exposure-Lock ab.
+Auto-Exposure-Lock ab. `--hardware-encode` mappt `libx264`/`libx265` auf
+`h264_nvenc`/`hevc_nvenc` (bzw. lässt einen explizit gesetzten NVENC-Codec
+unverändert); `--sequential-encode` deaktiviert die Encoder-Thread-Queue.
 
 ### Motion-JSON
 
@@ -341,6 +369,28 @@ Ein vollständiges Beispiel:
     "dust":    { "enabled": true, "amount": 4.0, "opacity": 100.0, "scale": 50.0, "chromaticity": 100.0 },
     "hairs":   { "enabled": true, "amount": 4.0, "opacity": 100.0, "scale": 50.0, "chromaticity": 100.0 },
     "scratches": { "enabled": true, "amount": 2.0, "opacity": 100.0, "scale": 20.0, "chromaticity": 100.0 }
+  },
+  "analog_video": {
+    "enabled": false,
+    "tape": {
+      "enabled": true,
+      "preset": "vhs_good",
+      "seed": 0,
+      "tape_speed": "sp",
+      "wear": 1.0
+    },
+    "crt": {
+      "enabled": true,
+      "curvature": 0.08,
+      "scanline_strength": 0.15,
+      "scanline_count": 240.0,
+      "aperture_grille": 0.0,
+      "triad_columns": 240.0,
+      "bloom": 0.15,
+      "bloom_radius": 0.012,
+      "vignette": 0.12,
+      "phosphor_persistence": 0.0
+    }
   }
 }
 ```
@@ -440,6 +490,194 @@ GPU-Stufen-Backends) und ist eine physikalisch motivierte Scanner-Näherung ohne
 profil-spezifische Scanner-LUT; nicht belegte Profil-/Sensordaten bleiben
 `[APPROX]`.
 
+## Phase C – Performance, Hardware-Encoder und GUI
+
+### Asynchroner Encoder (FrameSink)
+
+`FfmpegFrameEncoder::write_frame` konvertiert den linearen Rec.2020-Frame in
+16-Bit-`rgb48le` (CPU, Rayon) und schreibt ihn in FFmpegs stdin. Seit Phase C
+übernimmt das standardmäßig ein eigener Thread (`spektrafilm-video-encode`):
+Der Render-Thread übergibt fertige `ImageBuf`-Frames über eine begrenzte
+`sync_channel`-Queue (Kapazität 2) an den Encoder-Thread. Dadurch überlappen
+Farbkonvertierung, Pipe-Schreiben und FFmpeg-Encoding mit dem nächsten
+Decode-/Render-Schritt. `VideoRenderConfig.parallel_encode = false` (CLI
+`--sequential-encode`) schaltet auf den synchronen Pfad um; beide Pfade sind
+im Test `parallel_encode_matches_sequential_output_frame_for_frame` frameweise
+identisch. Encoder-/Pipe-Fehler werden aus dem Thread propagiert; Abbruch
+sendet ein `Abort`-Signal, beendet FFmpeg und entfernt die unvollständige
+Ausgabedatei.
+
+Die Queue entkoppelt bislang nur den Encoder. Decode → Studio-Look →
+temporale Effekte bleiben pro Frame sequenziell im Render-Thread.
+
+### NVENC-Hardware-Encoding
+
+`EncodeConfig.video_codec` akzeptiert `h264_nvenc`, `hevc_nvenc` und
+`av1_nvenc`. Für diese Codecs übersetzt `FfmpegFrameEncoder::open` die
+x264/x265-Presetnamen auf NVENC-Presets (`p1`…`p7`, Default `p4`), setzt
+`-tune hq` und übernimmt `crf` als VBR-CQ (`-rc vbr -cq <crf> -b:v 0`; bei
+CQ 0 ohne Rate-Limit-Argument). Die CLI-Option `--hardware-encode` mappt
+`libx264` → `h264_nvenc` und `libx265` → `hevc_nvenc`; im GUI sind die
+NVENC-Codecs direkt im Codec-Menü wählbar. Voraussetzungen sind ein
+FFmpeg-Build mit NVENC und eine passende NVIDIA-GPU/Treiber; ohne Hardware
+schließt der Encoder mit FFmpeg-Stderr und räumt die Ausgabedatei auf.
+
+### GPU-/CPU-Cache und verbleibende Grenzen
+
+Die Phase-A-Session cacht bereits FFmpeg-Tools, Probe/Timeline, Clip-AE-Lock,
+geparste Profile, User-LUTs und die kalibrierte Spektral-`Pipeline`. In
+Phase C kommen drei weitere Optimierungen hinzu:
+
+- **Allokationsfreier Pipeline-Key:** `run_spektrafilm_core` bildet den
+  Cache-Key nicht mehr per `serde_json::to_string` pro Frame. Stattdessen
+  werden die kalibrierungsrelevanten `RuntimeParams` (Grain-Seed temporär 0)
+  über einen dualen 128-Bit-FNV-Fingerprint (`FingerprintHasher` mit eigenem
+  `serde::Serializer`, typgetaggter Feldkodierung und NaN-Kanonisierung)
+  gehasht; Profil-/Printnamen, Overlay-Pfad, effektives Datenverzeichnis,
+  `effective_scan_film` und `mono_override` werden zusätzlich exakt
+  verglichen (`CorePipelineKey`). Der Key ist stabil gegenüber Feld-Seed-
+  Änderungen und sensitiv für EV-, Look- und String-Änderungen (Tests in
+  `engine::cache_key_tests`).
+- **Gecachte CPU-Tabellen der GPU-Resident-Kette:** `Pipeline::prepare_resident_chain`
+  erzeugt ein `PreparedResidentChain` mit allen auflösungs-/lookabhängigen
+  Tabellen und Parametern (Front-Matrizen/TC-LUT, Film-/Print-Kurven,
+  Sensitivitäten, Halation, DIR-Coupler, Grain-Plan, Glare, Gamut, Unsharp,
+  Diffusion). `PreparedStudioRender` hält die Kette auflösungs-keyed in
+  `ResidentChainCache` und ruft pro Frame nur noch
+  `render_resident_borrowed` mit aktuellem Grain-Seed/Monochrome auf;
+  Auto-Exposure-Messung (falls aktiv) und Belichtungsmatrix-Faltung bleiben
+  korrektheitsnotwendig pro Frame. Ein Auflösungswechsel baut die Kette neu
+  (ein Slot, kein Multi-Resolution-Map); der neue Paritätstest
+  `prepared_gpu_resident_cache_tracks_seed_resolution_and_look_changes` prüft
+  Seed-/Auflösungs-/Look-Wechsel auf GPU (≤1e-6).
+- **Weniger Vollbild-Klone:** `PreparedStudioRender` bereitet das bereits
+  kopierte Arbeitsbild in-place mit `apply_preconditioning_in_place` vor,
+  statt vorher einen zweiten Vollbild-Puffer anzulegen; die öffentliche
+  `apply_preconditioning`-API bleibt unverändert.
+
+Ein vollständig GPU-residenter Frame-Graph (Preconditioning, Film, LUT, Optik,
+Halation, Korn und Motion ohne CPU-Roundtrip), persistente GPU-Puffer/
+BindGroups über Frames hinweg sowie GPU-Surface-Interop direkt in NVENC sind
+**nicht** umgesetzt: `wgpu_backend.rs` allokiert Bildpuffer, Staging-Readback,
+Tabellen-Uploads und BindGroups weiterhin pro Frame; der Encoder erhält
+CPU-`rgb48le`-Frames über die FFmpeg-Pipe. Damit bleibt die Pipeline für
+4K/60-Echtzeit offline; belastbare Echtzeitaussagen sind erst nach einem
+Benchmark mit persistentem GPU-Graph möglich.
+
+Verifikation Phase C: Die Phase-C-Release-Binary erzeugte mit dem
+Benchmark-Rezept (`kodak_portra_400`, 6 Frames, `libx264 veryfast` CRF 18) für
+640×360 GPU (`6E5A16E8…E0B8`), 640×360 CPU-f64 (`27A747CF…22A6`),
+1280×720 GPU (`309ECD18…67CE`) und 1280×720 CPU-f64 (`666F6F1C…789B`)
+byte-identische MP4s wie die Phase-A-Referenzbinary (SHA-256). Die
+Laufzeitmessung in derselben Session schwankte stark (6-Frame-Läufe inkl.
+GPU-Init); deshalb werden hier keine neuen ms/Frame-Zusagen aus dieser
+Stichprobe abgeleitet, sondern nur die Korrektheitsparität festgehalten.
+
+### GUI: Video-Tab, Session-Worker und Export-Dialog
+
+`spektrafilm-gui` besitzt jetzt `MediaMode::{Photo, Video}` und den
+`InspectorTab::Video` (`crates/spektrafilm-gui/src/tabs/video.rs`):
+
+- Clip öffnen per Button, Topbar `Video…` oder Drag-and-drop
+  (`mp4`, `mov`, `mkv`, `webm`, `m4v`, `avi`); Metadaten (Auflösung, fps,
+Frames, Audio, HDR-Warnung) erscheinen im Clip-Card.
+- Timeline: Frame-Scrub-Slider, ±1-Frame-Schritte, `In setzen`/`Out setzen`,
+  separate In-/Out-Slider (0-basierte Frames, Out exklusiv) und Anzeige des
+  Trim-Bereichs. Die Vorschau ist ein debounced Einzelframe-Render
+  (`PreparedVideoSession::render_source_frame`, 70 ms Debounce,
+  Vorschau-Kantenlänge standardmäßig 960 px); kein Echtzeit-Playback.
+- Temporale Effekte: Kornanimation/-haltung, Film-Shutter, Film Breath, Gate
+  Weave, Film Damage inkl. Transport-Defekten sowie das komplette
+  Analog-Video-Panel (Phase D).
+- Export-Card und Modal-Dialog (`video.show_export_dialog`) mit Codec-Auswahl
+  (libx264, libx265, h264_nvenc, hevc_nvenc, prores_ks), CRF/CQ 0–51, Preset,
+  maximaler Ausgabekante, Audio-Copy, parallelem Encoding und
+  Überschreiben-Option. Der Export läuft in einem Ad-hoc-Thread mit
+  Fortschrittsbalken, Abbrechen-Button und Fehleranzeige in der Statusleiste.
+- Ein dedizierter Video-Preview-Worker hält seine `PreparedVideoSession`
+  (inkl. Clip-AE-Lock und `PreparedStudioRender`) über Scrub-Schritte hinweg
+  und baut sie nur neu, wenn sich Clip, Recipe, temporale Parameter, Trim
+  oder Vorschau-Auflösung ändern. Veraltete Anfragen werden über einen
+  Cancel-`AtomicBool` und eine Generation-ID verworfen.
+- `image_dims`, `processed_tex` und Foto-Histogramm bleiben unangetastet;
+  Canvas, HUD und Topbar-Umschaltung zeigen im Video-Modus das Vorschau-Texture
+  mit Frame-/Stock-HUD. Alle neuen UI-Strings liegen in allen fünf
+  Sprachkatalogen (`data/i18n/{de,en,fr,es,it}.json`), und der bestehende
+  Layout-Overflow-Test deckt den aktiven Video-Tab über alle Themes,
+  Fenstergrößen und Sprachen ab.
+
+## Phase D – Analoges elektronisches Video
+
+`TemporalParams.analog_video: AnalogVideoParams` ist standardmäßig deaktiviert
+(`enabled = false`) und wird nach `FrameMotion::apply` ausgeführt. Die Stufe
+erwartet und liefert lineares BT.2020 und konvertiert intern in
+Anzeige-sRGB/BT.709 (Gamma-kodiert) bzw. zurück.
+
+### Band-Signalkette (ntsc-rs)
+
+Die optionale `tape`-Stufe nutzt die Open-Source-Crate **ntsc-rs** aus
+`https://github.com/ntsc-rs/ntsc-rs` (Paket `ntsc-rs` 0.1.2, gepinnt auf
+Commit `3b31af98cfd5bbb93f1030d812ede1dc5a4edaf7`, Lizenz
+`MIT OR ISC OR Apache-2.0`). Sie wird als unveränderte Git-Abhängigkeit in
+`crates/spektrafilm-video/Cargo.toml` eingebunden; die Lizenztexte liegen in
+`third_party/ntsc-rs/`, die Notice in `THIRD_PARTY_NOTICES.md`.
+
+`TapeSignalParams { enabled, preset, seed, tape_speed, wear }` konfiguriert
+`NtscEffect` mit Interleaved-Upper-Field, VHS-Bandmodell (SP/LP/EP),
+Chroma-Bandbreitenverlust, Sharpening, Edge-Wave, Head-Switching,
+Tracking-Noise, Ringing, Composite-/Luma-/Chroma-Noise, Snow und
+Phasenfehlern. Presets:
+
+- `clean`: NTSC-Filterung ohne VHS-Transportmodell, minimale Störungen.
+- `vhs_good` (Default): SP, milde Bandbreitenverluste, Head-Switching, leichtes
+  Rauschen.
+- `vhs_worn`: stärkeres Ringing, Tracking-Noise, Chroma-Verlust, Edge-Wave,
+  Phasenfehler, horizontale Chroma-Verzögerung.
+- `vhs_damaged`: schweres Snow/Tracking, große Head-Switching-Verschiebung,
+  starke Bandbreiten-/Phasenfehler.
+
+`wear` (0…3, Default 1.0) skaliert Rausch-/Ringing-/Tracking-/Snow-Amplituden;
+`seed` wird an `ntsc-rs` weitergereicht, der Frame-Index an
+`apply_effect_to_buffer`. Damit ist das Ergebnis pro Frame deterministisch.
+Die Bühne ist eine Signal-/VHS-Emulation, keine vollständige
+RF-/Bandpartikel-Simulation (Helix-Scanning, Dropouts, Timebase-Jitter im
+Basismodell nur über die von `ntsc-rs` angebotenen Parameter). `ntsc-rs`
+unterstützt NTSC; PAL/SECAM sind nicht implementiert.
+
+### CRT-Anzeige (eigene Optikstufe)
+
+`CrtParams` ist eine saubere Neumodellierung in linearer Anzeige-RGB und
+standardmäßig aktiv, sobald `analog_video.enabled` gesetzt ist:
+
+- `curvature` (0…1, Default 0.08): Barrel-Warpung mit bilinearer inverser
+  Abtastung; außerhalb der Röhre schwarz.
+- `scanline_strength` (0…1, 0.15) und `scanline_count` (1…8192, 240):
+  sinusförmige Elektronenstrahl-Zeilenmodulation.
+- `aperture_grille` (0…1, 0.0) und `triad_columns` (3…16384, 240): optionale
+  RGB-Phosphorstreifen-Modulation.
+- `bloom` (0…2, 0.15) und `bloom_radius` (0…0.25, 0.012): Gaußscher
+  Highlight-Bloom auf Schwellwert 0.35 (linear).
+- `vignette` (0…1, 0.12): radialer Randabfall.
+- `phosphor_persistence` (0…0.95, 0.0): optionales Nachleuchten nur bei
+  zeitlich aufeinanderfolgenden Frames (`frame_index == last + 1`); bei
+  Preview-/Clip-Neustart oder nicht-sequenziellem Scrub wird der Speicher
+  zurückgesetzt. Damit bleibt Export deterministisch und ein Einzelframe-Scrub
+  unabhängig von vorherigen Frames.
+
+Unit-Tests decken Identität bei deaktivierter Stufe, deterministische
+VHS-Änderungen, CRT-Endlichkeit/Curvature/Scanlines/Bloom und
+Nachleuchten/Reset ab. Der Session-Integrationstest
+`analog_video_preview_and_export_are_deterministic` prüft außerdem, dass
+Preview exakt der Einzelbild-Verarbeitung entspricht, die Stufe Pixel sichtbar
+ändert und der Export drei unterschiedliche Frames liefert.
+
+Forschungshinweis: `vhs-phys` (PolyForm Noncommercial 1.0.0) wurde als
+physikalische Referenz geprüft, ist aber für Laterna Magica nicht
+lizenzkompatibel und wird weder eingebunden noch kopiert. Weitere geprüfte
+Rust-Projekte (`destruct-o-vision`, GPL-3.0; `librashader`, MPL-2.0;
+`tape-decode-rs`, GPL-3.0) erwiesen sich als zu invasiv bzw. als
+RF-Decoder/Shader-Runtime und wurden nicht integriert.
+
 ## Farb- und Formatgrenzen (Version 1)
 
 - Nur **SDR** (BT.709/sRGB-Anzeigebereich); PQ/HLG werden abgelehnt.
@@ -453,27 +691,27 @@ profil-spezifische Scanner-LUT; nicht belegte Profil-/Sensordaten bleiben
 - Encoder-Defaults: `libx264`, CRF 18, Preset `medium`, `+faststart` für
   MP4/MOV. Weitere Encoder/Parameter über `video_codec`, `crf`, `preset`,
   `pixel_format` und `extra_args`.
-- Kein Hardware-Encoder-Decoder-Tuning; FFmpeg wählt Standardpfade.
+- Hardware-Encoding wird nur für NVENC (`h264_nvenc`/`hevc_nvenc`/`av1_nvenc`)
+  explizit konfiguriert; Hardware-Decoding/Surface-Interop und QSV/AMF sind
+  nicht verdrahtet. Weitere Codecs nutzen FFmpeg-Standardpfade.
 
 ## Bewusste Grenzen / nächste Ausbauschritte
 
-1. **GUI-Integration:** Es gibt noch keinen `Video`-Tab/Timeline-UI in
-   `spektrafilm-gui`. Die Crate ist so geschnitten, dass ein `MediaMode::Video`,
-   eine Timeline-Leiste (Play/Pause, Scrub, In/Out) und ein Video-Export-
-   Dialog darauf aufsetzen können. Für Clip-Look und AE-Lock-konsistentes
-   Scrubbing dient `PreparedVideoSession::render_source_frame`;
-   `render_video_frame_linear` bleibt der sessionlose Kompatibilitätshelfer. Für
-   flüssige Wiedergabe sollte mittelfristig ein
-   GPU-residenter Vorschau-Pfad mit reduzierter Auflösung entstehen.
+1. **GUI (Phase C):** Der `Video`-Tab mit Scrub, In/Out-Trim, temporalen und
+   Analog-Reglern sowie Export-Dialog ist umgesetzt. Die Vorschau ist ein
+   debounced Einzelframe-Render über `render_source_frame` mit Session-Cache,
+   **kein** Echtzeit-Playback und keine Multi-Clip-NLE; `render_video_frame_linear`
+   bleibt der sessionlose Kompatibilitätshelfer. Ein GPU-residenter
+   Vorschau-/Playback-Graph mit Frame-Drop und Audio-Sync ist offen.
 2. **Android:** Der FFmpeg-CLI-Pfad ist für Desktop gedacht. Android braucht
    eine MediaCodec/MediaMuxer-Implementierung hinter derselben Frame-Schnitt-
    stelle; die Motion-/Timeline-Module sind plattformunabhängig.
-3. **Echtzeit:** Der aktuelle Export ist offline sequenziell (Decode → Render →
-   Encode). Die Prepared Session cached Profile/LUTs/kalibrierte Pipeline;
-   GPU-Puffer, statische Tabellen-Uploads und CPU-Stufentabellen werden pro
-   Frame aber noch neu aufgebaut, und der FFmpeg-Pipe-Weg bleibt seriell. Für
-   4K/60-Echtzeit ist weiterhin ein persistenter GPU-Frame-Graph (Phase C)
-   nötig.
+3. **Echtzeit:** Der Export ist offline; Phase C überlappt den Encoder-Thread
+   mit dem nächsten Frame, ergänzt NVENC und cached die CPU-Tabellen der
+   GPU-Resident-Kette sowie den Pipeline-Key, Decode → Render bleiben aber
+   seriell, GPU-Puffer/BindGroups werden pro Frame neu erzeugt und der
+   GPU→Encoder-Weg läuft über CPU-`rgb48le`. Für 4K/60-Echtzeit bleibt ein
+   persistenter GPU-Frame-Graph mit Surface-Interop nötig.
 4. **Dehancer-Parität:** Die Temporal-Kurven und das Film-Damage-Mapping sind
    funktionale, deterministische Neuimplementierungen. Die Original-Host-
    formeln für `period`/`length`/Jitter/Freeze sind nicht bekannt; die
@@ -490,6 +728,10 @@ profil-spezifische Scanner-LUT; nicht belegte Profil-/Sensordaten bleiben
    Kratzer und Gate-Staub, aber noch keine Perforationsgeometrie/Spleiß-
    Ereignisse; Gate Weave bleibt die parametrische Kurve. Der DI-Scan ist ein
    Scan-only-Näherungsmodell (siehe oben), keine zertifizierte Scanner-Kalibrierung.
+8. **Phase D bewusst begrenzt:** Nur NTSC/VHS (`ntsc-rs`) und ein optisches
+   CRT-Modell; kein PAL/SECAM, keine vollständige RF-/Helix-/Dropout-Physik,
+   keine Interlace-/Subcarrier-Echtzeitsimulation. `analog_video` ist eine
+   Nachbearbeitungsstufe nach dem Film-Look und standardmäßig aus.
 
 ## Tests
 
@@ -505,5 +747,6 @@ cargo test -p spektrafilm-video
 Ohne FFmpeg geben die Integrationstests einen Skip-Hinweis aus und bestehen.
 Die Tests prüfen u. a.: Trimmen + Audio-Copy + Farb-Tags, deterministiche
 Renders, echte Frame-Bewegung durch Motion-Effekte, Grau-Roundtrip, AE-Lock,
-physikalisches Korn mit unterschiedlichen Seeds sowie Abbruch ohne
-Partial-Datei.
+physikalisches Korn mit unterschiedlichen Seeds, Abbruch ohne Partial-Datei,
+Parallel-/Sequential-Encoder-Parität, NVENC-Presetmapping sowie
+Analog-Video-Determinismus/Preview-Export-Parität.

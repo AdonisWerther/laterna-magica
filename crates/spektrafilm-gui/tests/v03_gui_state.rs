@@ -3,7 +3,8 @@ use spektrafilm_studio::{BokehStyle, UserStore, WorkflowMode, bokeh_presets};
 
 #[test]
 fn test_defects_tab_exists_and_stays_enabled_in_mode3() {
-    assert_eq!(InspectorTab::ALL.len(), 11);
+    assert_eq!(InspectorTab::ALL.len(), 12);
+    assert_eq!(InspectorTab::Video.label(), "Video");
     assert_eq!(InspectorTab::Match.label(), "Match");
     assert_eq!(InspectorTab::Double.label(), "Doppel");
     assert_eq!(InspectorTab::Defects.label(), "Defekte");

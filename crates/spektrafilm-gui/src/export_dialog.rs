@@ -4,6 +4,7 @@ use spektrafilm_studio::{ExportBackend, ExportFormat, WorkingColorSpace, tr, tr_
 
 use crate::components::ASCII_LOGO_HERO;
 use crate::state::StudioAppState;
+use crate::tabs::video as video_tab;
 use crate::theme::{ACCENT_AMBER, TEXT_MUTED};
 
 pub enum DialogAction {
@@ -11,6 +12,7 @@ pub enum DialogAction {
     StartFullExport,
     StartBatchExport,
     StartS9LutExport,
+    StartVideoExport,
 }
 
 /// Modal dialogs for 100% Full-Res Export, Batch Folder Export, Lumix S9 .cube Export, and About/Licenses.
@@ -246,6 +248,66 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
             });
         if !open {
             state.show_about_dialog = false;
+        }
+    }
+
+    if state.video.show_export_dialog {
+        let mut open = true;
+        egui::Window::new(tr(lang, "video.export_dialog_title"))
+            .id(egui::Id::new("video_export_dialog_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(tr(lang, "video.export_dialog_desc"));
+                if let (Some(path), Some(info)) = (&state.video.path, &state.video.info) {
+                    let fname = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string();
+                    ui.add_space(3.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {}×{} px · {:.3} fps",
+                            fname,
+                            info.width,
+                            info.height,
+                            info.fps.as_f64()
+                        ))
+                        .small()
+                        .color(TEXT_MUTED),
+                    );
+                    let range = state.video.trim_range();
+                    let frame_count = range.frame_count.unwrap_or(0);
+                    let trim_txt = tr(lang, "video.export_dialog_range")
+                        .replace("{start}", &(range.start_frame + 1).to_string())
+                        .replace("{count}", &frame_count.to_string());
+                    ui.label(RichText::new(trim_txt).small().color(TEXT_MUTED));
+                }
+                ui.add_space(8.0);
+                let _ = video_tab::show_encoder_controls(ui, state);
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let ready = !busy_export
+                        && !state.video.exporting
+                        && state.video.path.is_some()
+                        && state.video.info.is_some();
+                    if ui
+                        .add_enabled(ready, egui::Button::new(tr(lang, "video.export_start")))
+                        .clicked()
+                    {
+                        action = DialogAction::StartVideoExport;
+                    }
+                    if ui.button(tr(lang, "app.close")).clicked() {
+                        state.video.show_export_dialog = false;
+                    }
+                });
+            });
+        if !open {
+            state.video.show_export_dialog = false;
         }
     }
 

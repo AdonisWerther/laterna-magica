@@ -1342,6 +1342,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearless_simd"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f01f72121f35ff82c86494a151be666e9f76c6614e4b30a98db901247630d908"
+
+[[package]]
 name = "filetime"
 version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1755,6 +1761,12 @@ name = "hexf-parse"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
+
+[[package]]
+name = "hifijson"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a9dfcf92104a9752d8dbac1879032a51873d7cebcf7e4cb2bdd0513e069440f"
 
 [[package]]
 name = "http"
@@ -2650,6 +2662,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
+name = "ntsc-rs"
+version = "0.1.2"
+source = "git+https://github.com/ntsc-rs/ntsc-rs?rev=3b31af98cfd5bbb93f1030d812ede1dc5a4edaf7#3b31af98cfd5bbb93f1030d812ede1dc5a4edaf7"
+dependencies = [
+ "fearless_simd",
+ "hifijson",
+ "num_cpus",
+ "num_enum",
+ "rayon-core",
+]
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2730,6 +2754,16 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "num_cpus"
+version = "1.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
+dependencies = [
+ "hermit-abi",
+ "libc",
 ]
 
 [[package]]
@@ -4066,6 +4100,7 @@ dependencies = [
  "spektrafilm-lut",
  "spektrafilm-math",
  "spektrafilm-studio",
+ "spektrafilm-video",
  "tracing",
  "tracing-subscriber",
 ]
@@ -4137,6 +4172,7 @@ name = "spektrafilm-video"
 version = "1.0.1"
 dependencies = [
  "anyhow",
+ "ntsc-rs",
  "rayon",
  "serde",
  "serde_json",

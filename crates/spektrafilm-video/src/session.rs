@@ -3,7 +3,9 @@
 //! across all frames of a render or preview.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -15,9 +17,110 @@ use spektrafilm_studio::{
 use crate::ffmpeg::{
     AudioMode, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, VideoInfo, probe_video,
 };
+use crate::analog_video::AnalogVideoProcessor;
 use crate::process::{VideoProgress, VideoRenderConfig, VideoRenderSummary, lock_summary};
 use crate::shutter::blend_shutter_frames;
 use crate::timeline::{FrameTime, TimelinePlan, scaled_dimensions};
+
+enum EncodeMessage {
+    Frame(ImageBuf),
+    Abort,
+}
+
+/// Synchronous or threaded frame sink. In threaded mode frame conversion and
+/// FFmpeg stdin writes overlap with the next frame's decode/render.
+enum FrameSink {
+    Direct(FfmpegFrameEncoder),
+    Threaded {
+        tx: Option<SyncSender<EncodeMessage>>,
+        handle: Option<JoinHandle<Result<()>>>,
+    },
+}
+
+impl FrameSink {
+    fn new(encoder: FfmpegFrameEncoder, parallel: bool) -> Result<Self> {
+        if !parallel {
+            return Ok(Self::Direct(encoder));
+        }
+        let (tx, rx) = sync_channel::<EncodeMessage>(2);
+        let handle = std::thread::Builder::new()
+            .name("spektrafilm-video-encode".to_string())
+            .spawn(move || -> Result<()> {
+                let mut encoder = encoder;
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        EncodeMessage::Frame(frame) => {
+                            if let Err(e) = encoder.write_frame(&frame) {
+                                encoder.abort();
+                                return Err(e);
+                            }
+                        }
+                        EncodeMessage::Abort => {
+                            encoder.abort();
+                            return Ok(());
+                        }
+                    }
+                }
+                encoder.finish()
+            })
+            .context("failed to start video encoder worker thread")?;
+        Ok(Self::Threaded {
+            tx: Some(tx),
+            handle: Some(handle),
+        })
+    }
+
+    fn write_frame(&mut self, frame: ImageBuf) -> Result<()> {
+        match self {
+            Self::Direct(encoder) => encoder.write_frame(&frame),
+            Self::Threaded { tx, handle } => {
+                let send_ok = tx
+                    .as_ref()
+                    .is_some_and(|tx| tx.send(EncodeMessage::Frame(frame)).is_ok());
+                if !send_ok {
+                    if let Some(handle) = handle.take() {
+                        let joined = handle
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("video encoder thread panicked"))?;
+                        if let Err(e) = joined {
+                            return Err(e);
+                        }
+                    }
+                    bail!("video encoder thread stopped unexpectedly");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(self) -> Result<()> {
+        match self {
+            Self::Direct(encoder) => encoder.finish(),
+            Self::Threaded { tx, handle } => {
+                drop(tx);
+                let handle = handle
+                    .ok_or_else(|| anyhow::anyhow!("video encoder thread missing"))?;
+                handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("video encoder thread panicked"))?
+            }
+        }
+    }
+
+    fn abort(mut self) {
+        match &mut self {
+            Self::Direct(encoder) => encoder.abort(),
+            Self::Threaded { tx, handle } => {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(EncodeMessage::Abort);
+                }
+                if let Some(handle) = handle.take() {
+                    let _ = handle.join();
+                }
+            }
+        }
+    }
+}
 
 /// One rendered video frame after the Studio look and temporal film motion.
 #[derive(Debug, Clone)]
@@ -55,6 +158,7 @@ pub struct PreparedVideoSession {
     prepared_render: PreparedStudioRender,
     locked_auto_exposure_ev: Option<f32>,
     prepare_elapsed_ms: u64,
+    analog_video: Option<AnalogVideoProcessor>,
 }
 
 impl PreparedVideoSession {
@@ -99,6 +203,11 @@ impl PreparedVideoSession {
         let locked_auto_exposure_ev =
             meter_locked_auto_exposure(input, &tools, &info, &plan, recipe, config)?;
         let prepared_render = engine.prepare_render();
+        let analog_video = config
+            .temporal
+            .analog_video
+            .is_active()
+            .then(|| AnalogVideoProcessor::new(&config.temporal.analog_video));
         let prepare_elapsed_ms = started.elapsed().as_millis() as u64;
 
         Ok(Self {
@@ -119,6 +228,7 @@ impl PreparedVideoSession {
             prepared_render,
             locked_auto_exposure_ev,
             prepare_elapsed_ms,
+            analog_video,
         })
     }
 
@@ -197,6 +307,11 @@ impl PreparedVideoSession {
             .temporal
             .evaluate_for_size(frame_time, self.out_w, self.out_h);
         let image = motion.apply(&rendered_img, &self.config.temporal, coord);
+        let image = if let Some(processor) = &mut self.analog_video {
+            processor.process(&image, frame_time.source_index)
+        } else {
+            image
+        };
         Ok(Some(PreparedVideoFrame {
             source_frame: frame_time.source_index,
             image,
@@ -253,6 +368,9 @@ impl PreparedVideoSession {
             source_index: source_frame,
             fps: self.info.fps.as_f64(),
         };
+        if let Some(processor) = &mut self.analog_video {
+            processor.reset();
+        }
         self.render_frame(&native_frame, frame_time, cancel)
     }
 
@@ -309,7 +427,7 @@ impl PreparedVideoSession {
             }
         };
 
-        let mut encoder = match FfmpegFrameEncoder::open(
+        let encoder = match FfmpegFrameEncoder::open(
             &self.tools,
             &self.input,
             output,
@@ -328,9 +446,19 @@ impl PreparedVideoSession {
                 return Err(e);
             }
         };
+        let mut writer = match FrameSink::new(encoder, self.config.parallel_encode) {
+            Ok(w) => w,
+            Err(e) => {
+                source.abort();
+                return Err(e);
+            }
+        };
 
         let mut output_index = 0u64;
         let mut backend_used: Option<String> = None;
+        if let Some(processor) = &mut self.analog_video {
+            processor.reset();
+        }
         let shutter = self.config.temporal.film_shutter.clone();
         let shutter_angle = shutter.clamped_angle();
         let shutter_active = shutter.is_active();
@@ -383,8 +511,9 @@ impl PreparedVideoSession {
                 let Some(rendered) = self.render_frame(&native_frame, frame_time, cancel)? else {
                     bail!("video render cancelled");
                 };
-                encoder.write_frame(&rendered.image)?;
-                backend_used = Some(rendered.backend_used);
+                let used_backend = rendered.backend_used;
+                writer.write_frame(rendered.image)?;
+                backend_used = Some(used_backend);
 
                 on_progress(VideoProgress {
                     output_frame: output_index,
@@ -412,12 +541,12 @@ impl PreparedVideoSession {
 
         if let Err(e) = frame_loop {
             source.abort();
-            encoder.abort();
+            writer.abort();
             return Err(e);
         }
 
         let source_result = source.finish();
-        let encoder_result = encoder.finish();
+        let encoder_result = writer.finish();
         if let Err(e) = source_result {
             let _ = std::fs::remove_file(output);
             return Err(e);
