@@ -35,7 +35,16 @@ wird. Android ist nicht Teil dieser Stufe.
   `hevc_nvenc`, `prores_ks`; CRF/CQ, Preset, max. Ausgabekante, Audio-Copy,
   paralleles Encoding, Überschreiben), Fortschritt und Abbruch in der
   Statusleiste. Der eigentliche Export läuft über `render_video_file` bzw.
-  `PreparedVideoSession::render_to_file`.
+  `PreparedVideoSession::render_to_file`. Der Speichern-Dialog startet bevorzugt
+  in `%USERPROFILE%\Videos\VideoMagica` (Fallback: `Documents\VideoMagica`,
+  `<EXE-Ordner>\exports`, `%TEMP%\VideoMagica-exports`), damit von Windows
+  geschützte Ordner wie der Desktop nicht zur Standard-Fehlermeldung führen.
+  Ist der gewählte Zielordner nicht beschreibbar, bietet die App denselben
+  Dateinamen im beschreibbaren Standardordner an.
+- **Keine FFmpeg-Konsolenfenster:** Alle FFmpeg-/FFprobe-Aufrufe (Probe, Decode,
+  Encode, Selbsttest) laufen unter Windows mit `CREATE_NO_WINDOW`; die
+  VHS-Phys-Vorschau dekodiert ihr 6-Frame-Fenster (plus Shutter-Nachbarn) in
+  einem einzigen FFmpeg-Prozess statt pro Frame.
 - **Sprache:** 5 Kataloge (DE/EN/FR/ES/IT) aus `data/i18n`, Standard per
   OS-Erkennung (Deutsch auf deutschem Windows); Umschalter in der Topbar.
 - **About-Dialog (`?`)** zeigt Version, Laufzeitpfade und Drittkomponenten.
@@ -169,17 +178,18 @@ VideoMagica.exe --help | --version
   - `spektrafilm-video`: 36 Unit-Tests + 4 FFmpeg + 1 Grain + **7** Session-
     Tests (neu: `render_sequence_matches_single_frame_preview_and_stops_early`).
   - Studio-i18n-Tests decken die 4 neuen `video.*`-Keys in allen 5 Sprachen ab.
-- Finale EXE: **116.633.267 Bytes** (111,2 MiB),
-  SHA-256 `045bbb201643e1daba11d9cccd642dfff86ccc5ddad15ef17d58ad825d0d503f`.
-- Isolierter Lauf (EXE allein in frischem, beschreibbarem Temp-Ordner, ohne
-  Repo, `SPEKTRAFILM_FFMPEG_DIR`/`VIDEO_MAGICA_DATA_DIR`/`VIDEO_MAGICA_CACHE_DIR`
-  ungesetzt):
-  - erster Lauf (Extraktion + Selbsttest): 6,62 s, exit 0, `bundled=true`,
-    `payload=bd9a5565e7a69dd8d`, Runtime unter
-    `<Testordner>\VideoMagica-runtime\bd9a5565e7a69dd8d`, `user/` neben der EXE,
-    `%LOCALAPPDATA%\VideoMagica` unangetastet;
+- Finale EXE: **116.642.324 Bytes** (111,2 MiB),
+  SHA-256 `6ad105db8f477c89736e2be26b727b9f19155bc88a9e34903103a3f854b592bd`
+  (Commit `e74fe76`; vorherige Builds `045bbb…` mit Cache-Fallback `e679a2a`).
+- Isolierter Lauf der finalen EXE (EXE allein in frischem, beschreibbarem
+  Temp-Ordner, ohne Repo, `SPEKTRAFILM_FFMPEG_DIR`/`VIDEO_MAGICA_DATA_DIR`/
+  `VIDEO_MAGICA_CACHE_DIR` ungesetzt):
+  - Lauf mit `e74fe76`: 5,63 s, exit 0, `bundled=true`, `payload=bd9a5565e7a69dd8d`,
+    Runtime unter `<Testordner>\VideoMagica-runtime\bd9a5565e7a69dd8d`, `user/`
+    neben der EXE, `%LOCALAPPDATA%\VideoMagica` unangetastet;
   - Selbsttest: 6/6 Frames, 320×180, H.264, Audio kopiert, 59.520 Bytes,
-    Export 1.034 ms, Preview 1.118 ms, Backend `wgpu (GPU)`.
+    Export 1.065 ms, Preview 752 ms (vorher 1.118 ms durch Single-Process-
+    Fenster-Decode), Backend `wgpu (GPU)`.
   - Fallback-Test: EXE-Ordner per ACL schreibgeschützt + `LOCALAPPDATA` auf
     eine Datei umgebogen → Runtime unter `%TEMP%\VideoMagica\runtime\bd9a5565e7a69dd8d`,
     exit 0 in 6,65 s, `ok=true`, 6 Frames.
@@ -205,6 +215,10 @@ VideoMagica.exe --help | --version
 - Wiedergabe ist **stumm** (Audio bleibt Stream-Copy beim Export) und ein
   Proxy-Render, keine RTSP-/Audio-Sync-Echtzeitwiedergabe. Bei langsamem Look
   (besonders VHS-Phys) läuft die Wiedergabe entsprechend langsam.
+- Windows-Ordnerrechte (z. B. Controlled Folder Access für Desktop) kann die
+  App nicht umgehen; sie defaultet deshalb auf beschreibbare Ordner und bietet
+  bei verweigertem Ziel einen Fallback an. Der Export-Dialog-Klickpfad ist nicht
+  automatisiert getestet; Headless-Export/Selbsttest decken die Pipeline ab.
 - Wie in der Video-Pipeline: SDR/CFR, kein HDR, keine Multi-Clip-NLE,
   persistente GPU-Puffer/Encoder-Surface-Interop weiter offen; VHS-Phys-Audio
   nicht simuliert; Trim-Start ohne Pre-Roll.
