@@ -38,48 +38,37 @@ It turns camera RAWs (`.RW2`, `.DNG`, `.ARW`, `.CR2`/`.CR3`, `.NEF`, `.ORF`), sm
 
 ---
 
-## Video Pipeline (Library + CLI, Work in Progress)
+## Analog Video Pipeline (Windows, v1.0.3)
 
-This branch adds `crates/spektrafilm-video`, a clip-based video pipeline on top of the existing `StudioEngine`: FFmpeg-CLI decode/encode (16-bit RGB, SDR BT.709), frame-exact trimming, optional audio stream copy, clip-locked auto exposure, per-frame spectral grain seeding, and temporal film effects (Film Breath, Gate Weave, animated Film Damage). `PreparedVideoSession` caches FFmpeg tools, probe/timeline metadata, clip AE lock and a `PreparedStudioRender` session cache (parsed profiles, LUTs and the calibrated film pipeline) so each frame reuses the look without rebuilding it. Phase B adds linear-light film shutter integration (`film_shutter`), transport-aware persistent scratches vs. transient gate dust (`film_damage.transport`) and an opt-in virtual DI direct scan for negative stocks (`direct_negative_scan`) alongside the bundled cinema print-film workflow. Phase C adds an overlapping encoder queue (`parallel_encode`), `h264_nvenc`/`hevc_nvenc` hardware encoding support (`--hardware-encode`) and an egui `Video` inspector tab with clip import/drop, frame scrubbing, In/Out trim, temporal and analog-video controls, debounced preview via a persistent session worker and a video export dialog. Phase D adds opt-in analog electronic video with two backends: the fast `ntsc-rs` NTSC/VHS signal stage + clean-room CRT display model, and the physical `vhs-phys` engine (`vhsphys-core`: FM tape recording/playback, head/tape physics, deck electronics, timebase, CRT decoding; presets, TV standards NTSC/PAL/PAL-60, optional camera pickup tubes). It is available through the library API, the GUI and the `spektrafilm video-probe` / `spektrafilm render-video` CLI commands; `scripts/benchmark_video.ps1` runs a repeatable resolution/fps/backend benchmark matrix. The Android MediaCodec path is not wired up yet.
+**Laterna Magica** now combines photo and analog video processing in a single Windows desktop app (`LaternaMagica.exe`):
 
-FFmpeg/FFprobe must be installed separately (PATH, `SPEKTRAFILM_FFMPEG_DIR`, or `--ffmpeg-dir`). Full architecture, motion JSON schema, CLI examples, color limits, and next integration steps: [docs/VIDEO_PIPELINE.md](docs/VIDEO_PIPELINE.md).
+- **Video Pipeline (`crates/spektrafilm-video`):** Clip-based SDR/CFR processing on top of the existing `StudioEngine` (no duplicated film/LUT physics): FFmpeg-CLI 16-bit RGB decode/encode, frame-exact In/Out trimming, optional audio stream copy, clip-locked auto exposure, per-frame spectral grain seeding, linear-light film shutter integration (`film_shutter`), Film Breath, Gate Weave, and transport-aware Film Damage (`film_damage.transport`).
+- **Virtual DI Direct Negative Scan & Print Path:** Cinema negatives (Vision3, Eterna, EXR, Double-X) target bundled cinema print stocks (2383/2393/2302), or opt into neutral virtual DI direct scan (`direct_negative_scan`) directly inside the `Darkroom` tab.
+- **Analog Electronic Video (`ntsc-rs` & `vhs-phys`):** Opt-in tape/CRT post-stage with two backends: `ntsc_rs` (fast NTSC/VHS signal processing + clean-room CRT display model) and `vhs_phys` (`vhsphys-core`, preselected in the UI: physical FM/head/tape/deck/CRT model for NTSC/PAL/PAL-60, 17 condition presets, optional camera pickup tubes, TOML overrides).
+- **Integrated Transport Bar & Proxy Playback:** Both the floating smoked-glass and classic docked layouts display a timeline/trim transport bar in Video mode with scrub, frame stepping (`←`/`→`), `Play`/`Pause` (`Space`, silent proxy playback via `PreparedVideoSession::render_sequence`), Loop, `Set In`/`Set Out` (`I`/`O`), `Ctrl+O`/`Ctrl+E`, Video Undo/Redo refresh, writable export-folder default/fallback, and a quick `Photo mode` switch.
+- **Bundled FFmpeg on Windows:** `scripts/package_windows.ps1` bundles a BtbN FFmpeg n9.1 GPL shared build under `ffmpeg/` next to `LaternaMagica.exe` (discovered automatically without PATH changes or extra installers). CLI commands: `spektrafilm-cli video-probe` and `spektrafilm-cli render-video`. Android MediaCodec video support is not wired up yet.
 
----
-
-## Video Magica (Standalone Portable Video App)
-
-This branch also adds `crates/video-magica`, which builds **Video Magica** (`VideoMagica.exe`): a focused, video-only Windows app built on the same video pipeline, `StudioEngine`, film/print data and egui components as Laterna Magica. It is intended as a testable standalone app before the video workflow is merged into the main Laterna Magica shell; Android is not part of this stage.
-
-- Single-file portable executable: embeds a compressed runtime payload with a BtbN FFmpeg n9.1 GPL shared build (FFmpeg/FFprobe + DLLs + license) and the `data/` tree; first launch extracts it to `%LOCALAPPDATA%\VideoMagica\runtime\<payload-id>`. No installer or external FFmpeg installation is required.
-- Video-focused shell: timeline/trim transport, Play/Pause proxy playback, frame stepping, loop, trim In/Out; reuses the Video (clip, temporal film effects, analog VHS-Phys/ntsc-rs, encoder), Film, Grain and Darkroom inspector panels; export dialog with progress/cancel; 5-language UI.
-- Sequential proxy playback: `PreparedVideoSession::render_sequence` renders a clip range through the same shutter/temporal/analog pipeline as export with one decoder process per playback run (silent, source-fps paced when rendering keeps up).
-- Headless verification and automation: `VideoMagica.exe --self-test` renders a synthetic clip through film look + temporal effects + VHS-Phys and verifies audio/video output; `--export` renders clips headlessly.
-
-Build the portable release:
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package_video_magica.ps1
-```
-Output: `dist/video-magica/VideoMagica.exe` (and a convenience copy at the workspace root). Full details, runtime layout, CLI reference, verification results and fusion notes: [docs/VIDEO_MAGICA.md](docs/VIDEO_MAGICA.md).
+Full architecture, motion JSON schema, CLI examples, and color limits: [docs/VIDEO_PIPELINE.md](docs/VIDEO_PIPELINE.md).
 
 ---
 
-## Downloads & Installation (v1.0.1)
+## Downloads & Installation (v1.0.3)
 
 Grab the latest release from the [Releases page](https://github.com/AdonisWerther/laterna-magica/releases/latest):
 
 ### Windows (x64 Portable)
-1. Download `LaternaMagica-v1.0.1-win64-portable.zip`.
+1. Download `LaternaMagica-v1.0.3-win64-portable.zip`.
 2. Extract the archive anywhere (no installer required; user presets, LUTs & UI settings stay portable inside `user/`).
-3. Launch `LaternaMagica.exe` (keep `spektrafilm-f64.exe`, `spektrafilm-cli.exe`, `data/`, and the bundled `.dll` files in the same folder).
+3. Launch `LaternaMagica.exe` (keep `spektrafilm-f64.exe`, `spektrafilm-cli.exe`, `data/`, `ffmpeg/`, and the bundled `.dll` files in the same folder).
 
 ### Android (`arm64-v8a`, Android 10+)
-1. Download `LaternaMagica-v1.0.1-android-arm64.apk` onto your phone (tested on Samsung Galaxy S24).
+1. Download `LaternaMagica-v1.0.3-android-arm64.apk` onto your phone (tested on Samsung Galaxy S24).
 2. Install the APK (enable *"Install unknown apps"* for your browser/file manager if prompted).
 3. Exported full-resolution photos are saved directly to `Pictures/LaternaMagica/` with embedded ICC profiles.
 
 ### Verify Checksums
 ```powershell
-Get-FileHash LaternaMagica-v1.0.1-win64-portable.zip, LaternaMagica-v1.0.1-android-arm64.apk -Algorithm SHA256
+Get-FileHash LaternaMagica-v1.0.3-win64-portable.zip, LaternaMagica-v1.0.3-android-arm64.apk -Algorithm SHA256
 ```
 Compare against `SHA256SUMS.txt` attached to the release.
 
@@ -95,15 +84,15 @@ Compare against `SHA256SUMS.txt` attached to the release.
 ### Windows Portable Build & Tests
 ```powershell
 cargo test --workspace
-powershell.exe -ExecutionPolicy Bypass -File .\scripts\package_windows.ps1 -Version 1.0.1
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\package_windows.ps1 -Version 1.0.3
 ```
-Outputs `dist\LaternaMagica-win64\LaternaMagica.exe` and `dist\LaternaMagica-v1.0.1-win64-portable.zip`.
+Outputs `dist\LaternaMagica-win64\LaternaMagica.exe` (with bundled `ffmpeg/`) and `dist\LaternaMagica-v1.0.3-win64-portable.zip`.
 
 ### Android `arm64-v8a` APK Build
 ```powershell
-powershell.exe -ExecutionPolicy Bypass -File .\scripts\build_android.ps1 -Version 1.0.1
+powershell.exe -ExecutionPolicy Bypass -File .\scripts\build_android.ps1 -Version 1.0.3
 ```
-Outputs `dist\LaternaMagica-v1.0.1-android-arm64.apk` (uses `assembleRelease` automatically when release signing properties or `LATERNA_KEYSTORE_PATH` are configured; pass `-DebugBuild` for local debug builds).
+Outputs `dist\LaternaMagica-v1.0.3-android-arm64.apk` (uses `assembleRelease` automatically when release signing properties or `LATERNA_KEYSTORE_PATH` are configured; pass `-DebugBuild` for local debug builds).
 
 ---
 

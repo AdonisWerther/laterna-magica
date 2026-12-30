@@ -167,6 +167,19 @@ impl FfmpegTools {
                         return Ok(tools);
                     }
                 }
+                // Dev convenience: look up to 4 ancestor directories for `packaging/ffmpeg`.
+                let mut ancestor = dir.to_path_buf();
+                for _ in 0..4 {
+                    let candidate = ancestor.join("packaging").join("ffmpeg");
+                    if let Some(tools) =
+                        Self::from_dir_if_present(&candidate, ffmpeg_name, ffprobe_name)
+                    {
+                        return Ok(tools);
+                    }
+                    if !ancestor.pop() {
+                        break;
+                    }
+                }
             }
         }
 

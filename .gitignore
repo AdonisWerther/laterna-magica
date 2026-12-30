@@ -29,8 +29,6 @@ android/app/src/main/jniLibs/
 android/app/src/main/assets/spektrafilm_data/
 
 
-# Video Magica staged FFmpeg / payload build artifacts
-packaging/video-magica/downloads/
-packaging/video-magica/ffmpeg/
-packaging/video-magica/payload.zip
-packaging/video-magica/*.log
+# Staged FFmpeg bundle artifacts for portable Windows packaging
+packaging/ffmpeg/
+packaging/downloads/

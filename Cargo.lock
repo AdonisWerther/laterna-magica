@@ -4015,7 +4015,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-cli"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -4039,7 +4039,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-core"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "blas-src",
  "cblas",
@@ -4057,7 +4057,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-ffi"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "image 0.25.10",
@@ -4072,7 +4072,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-gpu"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "accelerate-src",
  "blas-src",
@@ -4091,7 +4091,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-gui"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "core-graphics 0.24.0",
@@ -4116,7 +4116,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-lut"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "rayon",
@@ -4126,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-math"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "byteorder",
  "half",
@@ -4141,7 +4141,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-model"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "rand",
  "rand_distr",
@@ -4155,7 +4155,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-studio"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "image 0.25.10",
@@ -4178,7 +4178,7 @@ dependencies = [
 
 [[package]]
 name = "spektrafilm-video"
-version = "1.0.1"
+version = "1.0.3"
 dependencies = [
  "anyhow",
  "ntsc-rs",
@@ -4768,25 +4768,6 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 0.9.12+spec-1.1.0",
-]
-
-[[package]]
-name = "video-magica"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "eframe",
- "egui",
- "rfd",
- "serde",
- "serde_json",
- "spektrafilm-gui",
- "spektrafilm-math",
- "spektrafilm-studio",
- "spektrafilm-video",
- "tracing",
- "tracing-subscriber",
- "zip",
 ]
 
 [[package]]

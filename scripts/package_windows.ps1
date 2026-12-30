@@ -1,9 +1,12 @@
 param(
-    [string]$Version = "1.0.1",
-    [string]$OutDir = "dist\LaternaMagica-win64"
+    [string]$Version = "1.0.3",
+    [string]$OutDir = "dist\LaternaMagica-win64",
+    [string]$FfmpegDir = "",
+    [switch]$SkipFfmpegBundle
 )
 
 $ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -25,6 +28,63 @@ if ($LASTEXITCODE -ne 0) { throw "Release build of spektrafilm CLI failed ($LAST
 cargo build --release --features precision-f64 -p spektrafilm-cli --bin spektrafilm-f64
 if ($LASTEXITCODE -ne 0) { throw "Release build of spektrafilm-f64 failed ($LASTEXITCODE)" }
 
+# Stage BtbN FFmpeg shared build under packaging\ffmpeg\ if bundling and not explicitly overridden
+$stagedFfmpeg = Join-Path $root "packaging\ffmpeg"
+$ffmpegSource = ""
+if (-not $SkipFfmpegBundle) {
+    if (-not [string]::IsNullOrWhiteSpace($FfmpegDir)) {
+        if (-not (Test-Path (Join-Path $FfmpegDir "ffmpeg.exe")) -or -not (Test-Path (Join-Path $FfmpegDir "ffprobe.exe"))) {
+            throw "Provided -FfmpegDir '$FfmpegDir' does not contain ffmpeg.exe and ffprobe.exe"
+        }
+        $ffmpegSource = $FfmpegDir
+    } elseif ((Test-Path (Join-Path $stagedFfmpeg "ffmpeg.exe")) -and (Test-Path (Join-Path $stagedFfmpeg "ffprobe.exe"))) {
+        $ffmpegSource = $stagedFfmpeg
+    } else {
+        Write-Host "=== Staging BtbN FFmpeg n9.1 shared build ==="
+        $downloadsDir = Join-Path $root "packaging\downloads"
+        New-Item -ItemType Directory -Force -Path $downloadsDir, $stagedFfmpeg | Out-Null
+        $ffmpegUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip"
+        $ffmpegArchive = Join-Path $downloadsDir "ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip"
+        $expectedSha256 = "fe1c563f46a7b70ea428a94a35164771c4610ea6a58bec8777120e27ab8e3e50"
+
+        if (-not (Test-Path $ffmpegArchive)) {
+            Write-Host "Downloading $ffmpegUrl"
+            curl.exe -fL --retry 3 --retry-delay 2 -sS -o $ffmpegArchive $ffmpegUrl
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning "curl.exe failed ($LASTEXITCODE), falling back to Invoke-WebRequest..."
+                Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffmpegArchive -UseBasicParsing
+            }
+        }
+        $hash = (Get-FileHash -Algorithm SHA256 $ffmpegArchive).Hash.ToLowerInvariant()
+        if ($hash -ne $expectedSha256) {
+            Write-Warning "FFmpeg archive SHA-256 differs from pinned n9.1 build (got $hash, expected $expectedSha256). BtbN may have rotated 'latest'; verifying binary execution."
+        }
+
+        $extract = Join-Path $downloadsDir "_extract"
+        if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
+        New-Item -ItemType Directory -Force -Path $extract | Out-Null
+        tar.exe -xf $ffmpegArchive -C $extract
+        if ($LASTEXITCODE -ne 0) {
+            Expand-Archive -Path $ffmpegArchive -DestinationPath $extract -Force
+        }
+        $binDir = Get-ChildItem -Path $extract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+        if (-not $binDir) { throw "ffmpeg.exe not found in extracted archive" }
+
+        $filesToCopy = @("ffmpeg.exe", "ffprobe.exe") + (Get-ChildItem -Path $binDir -Filter "*.dll" | ForEach-Object { $_.Name })
+        foreach ($file in $filesToCopy) {
+            Copy-Item (Join-Path $binDir $file) (Join-Path $stagedFfmpeg $file) -Force
+        }
+        $lic = Get-ChildItem -Path $extract -Recurse -Filter "LICENSE*" | Select-Object -First 1 -ExpandProperty FullName
+        if ($lic) { Copy-Item $lic (Join-Path $stagedFfmpeg "LICENSE.txt") -Force }
+        Remove-Item -Recurse -Force $extract
+        Remove-Item -Force $ffmpegArchive -ErrorAction SilentlyContinue
+
+        & (Join-Path $stagedFfmpeg "ffmpeg.exe") -version | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Staged ffmpeg.exe failed -version check ($LASTEXITCODE)" }
+        $ffmpegSource = $stagedFfmpeg
+    }
+}
+
 Write-Host "=== Assembling portable bundle: $OutDir ==="
 if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
 New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\user\presets", "$OutDir\user\luts" | Out-Null
@@ -37,7 +97,34 @@ Copy-Item "LICENSE" "$OutDir\LICENSE.txt" -Force
 Copy-Item "data\license\SPEKTRAFILM_LICENSE.txt" "$OutDir\SPEKTRAFILM_LICENSE.txt" -Force
 Copy-Item "data\license\FOTUFILM_LICENSE.txt" "$OutDir\FOTUFILM_LICENSE.txt" -Force
 Copy-Item "data\license\NEGS_PROFILES_CHANGELOG.txt" "$OutDir\NEGS_PROFILES_CHANGELOG.txt" -Force
+if (Test-Path "THIRD_PARTY_NOTICES.md") {
+    Copy-Item "THIRD_PARTY_NOTICES.md" "$OutDir\THIRD_PARTY_NOTICES.md" -Force
+}
+if (Test-Path "third_party\ntsc-rs") {
+    New-Item -ItemType Directory -Force -Path "$OutDir\third_party" | Out-Null
+    Copy-Item "third_party\ntsc-rs" "$OutDir\third_party\ntsc-rs" -Recurse -Force
+}
 Copy-Item "docs\MCP_AGENT_SETUP.md" "$OutDir\README_MCP_AGENT.md" -Force
+
+if (-not $SkipFfmpegBundle -and -not [string]::IsNullOrWhiteSpace($ffmpegSource)) {
+    Write-Host "Bundling FFmpeg from $ffmpegSource -> $OutDir\ffmpeg"
+    $ffDst = Join-Path $OutDir "ffmpeg"
+    New-Item -ItemType Directory -Force -Path $ffDst | Out-Null
+    Copy-Item (Join-Path $ffmpegSource "ffmpeg.exe") (Join-Path $ffDst "ffmpeg.exe") -Force
+    Copy-Item (Join-Path $ffmpegSource "ffprobe.exe") (Join-Path $ffDst "ffprobe.exe") -Force
+    Get-ChildItem -Path $ffmpegSource -Filter "*.dll" | ForEach-Object {
+        Copy-Item $_.FullName (Join-Path $ffDst $_.Name) -Force
+    }
+    $srcLic = Get-ChildItem -Path $ffmpegSource -Filter "LICENSE*" | Select-Object -First 1 -ExpandProperty FullName
+    if ($srcLic) {
+        Copy-Item $srcLic (Join-Path $ffDst "LICENSE.txt") -Force
+    } else {
+        $parentLic = Join-Path (Split-Path -Parent $ffmpegSource) "LICENSE"
+        if (Test-Path $parentLic) {
+            Copy-Item $parentLic (Join-Path $ffDst "LICENSE.txt") -Force
+        }
+    }
+}
 
 # Copy MinGW runtime DLLs if dynamically linked (keeps bundle 100% portable on any Windows PC)
 if ($mingwBin) {

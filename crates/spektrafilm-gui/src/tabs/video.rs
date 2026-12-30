@@ -108,6 +108,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                 if pill_button(ui, &theme, tr(lang, "video.open_btn"), false).clicked() {
                     action = PanelAction::OpenVideoDialog;
                 }
+                if state.current_image_path.is_some() && state.media_mode == MediaMode::Video {
+                    if pill_button(ui, &theme, tr(lang, "video.switch_to_photo"), false).clicked() {
+                        action = PanelAction::SwitchToPhotoMode;
+                    }
+                }
             });
             if state.video.loading {
                 ui.add_space(4.0);

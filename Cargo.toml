@@ -11,14 +11,12 @@ members = [
     "crates/spektrafilm-cli",
     "crates/spektrafilm-gui",
     "crates/spektrafilm-ffi",
-    "crates/video-magica",
 ]
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.3"
 edition = "2024"
 license = "GPL-3.0"
-rust-version = "1.85"
 
 [workspace.dependencies]
 spektrafilm-core = { path = "crates/spektrafilm-core" }

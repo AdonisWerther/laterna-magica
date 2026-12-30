@@ -109,3 +109,33 @@ fn test_state_defaults_color_space_switch_and_preset_roundtrip() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_undo_redo_refreshes_video_preview() {
+    use spektrafilm_gui::state::MediaMode;
+
+    let base = std::env::temp_dir().join(format!("sf_gui_video_undo_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let store = UserStore::new(&base);
+    let mut state = StudioAppState::new(store, vec!["kodak_portra_400".into()], vec![]);
+
+    state.media_mode = MediaMode::Video;
+    state.recipe.film_active = true;
+    state.recipe.film_profile = "kodak_portra_400".into();
+    state.mark_dirty();
+    state.commit_undo_if_pending(false);
+    state.video.preview_dirty = false;
+    state.video.force_preview = false;
+
+    assert!(state.undo());
+    assert!(state.video.preview_dirty);
+    assert!(state.video.force_preview);
+
+    state.video.preview_dirty = false;
+    state.video.force_preview = false;
+    assert!(state.redo());
+    assert!(state.video.preview_dirty);
+    assert!(state.video.force_preview);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

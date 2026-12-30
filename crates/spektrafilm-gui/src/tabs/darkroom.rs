@@ -47,15 +47,34 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                     )
                     .changed();
             } else {
-                changed |= ui
+                if ui
                     .checkbox(&mut state.recipe.scan_film, tr(lang, "darkroom.scan_direct"))
-                    .changed();
+                    .changed()
+                {
+                    if state.recipe.scan_film {
+                        state.recipe.direct_negative_scan = false;
+                    }
+                    changed = true;
+                }
+                if ui
+                    .checkbox(
+                        &mut state.recipe.direct_negative_scan,
+                        tr(lang, "darkroom.direct_negative_scan"),
+                    )
+                    .on_hover_text(tr(lang, "darkroom.direct_negative_scan_tip"))
+                    .changed()
+                {
+                    if state.recipe.direct_negative_scan {
+                        state.recipe.scan_film = false;
+                    }
+                    changed = true;
+                }
             }
 
             let printing_active = if is_positive {
                 state.recipe.force_print_positive
             } else {
-                !state.recipe.scan_film
+                !state.recipe.scan_film && !state.recipe.direct_negative_scan
             };
 
             if printing_active {
@@ -185,7 +204,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
     let printing_active = if is_positive {
         state.recipe.force_print_positive
     } else {
-        !state.recipe.scan_film
+        !state.recipe.scan_film && !state.recipe.direct_negative_scan
     };
 
     if printing_active {

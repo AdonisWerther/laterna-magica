@@ -6,3 +6,4 @@ pub mod panels;
 pub mod state;
 pub mod tabs;
 pub mod theme;
+pub mod video_transport;

@@ -25,6 +25,7 @@ pub enum PanelAction {
     ClearSecondExposure,
     OpenVideoDialog,
     OpenVideoExportDialog,
+    SwitchToPhotoMode,
 }
 
 /// Entry point for the modular right studio inspector panel.

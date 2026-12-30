@@ -305,3 +305,74 @@ fn test_right_inspector_never_overflows_window_across_all_tabs_and_sizes() {
         }
     }
 }
+
+#[test]
+fn test_video_transport_bar_never_overflows_across_sizes_and_languages() {
+    let ctx = egui::Context::default();
+    let mut state = make_all_active_test_state();
+
+    for &lang in AppLanguage::EXPLICIT {
+        state.theme.language = lang;
+        theme::apply_studio_theme(&ctx, &state.theme);
+
+        for (win_w, win_h, panel_w) in [
+            (1280.0_f32, 760.0_f32, 376.0_f32),
+            (780.0, 560.0, 310.0),
+            (680.0, 480.0, 290.0),
+        ] {
+            let transport_w = (win_w - panel_w - 24.0).max(200.0);
+            for playing in [false, true] {
+                let mut loop_enabled = false;
+                let mut used_max_x = 0.0_f32;
+                let mut bar_right = 0.0_f32;
+
+                for _ in 0..3 {
+                    let raw_input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(win_w, win_h))),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(raw_input, |ctx| {
+                        let theme_cfg = state.theme.clone();
+                        let resp = egui::Area::new(egui::Id::new("glass_video_transport_test"))
+                            .fixed_pos(Pos2::new(8.0, win_h - 140.0))
+                            .order(egui::Order::Middle)
+                            .show(ctx, |ui| {
+                                Frame::new()
+                                    .fill(theme_cfg.c_panel_surface())
+                                    .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        let inner_w = (transport_w - 26.0).max(160.0);
+                                        ui.set_max_width(inner_w);
+                                        ui.set_width(inner_w);
+                                        let _ = spektrafilm_gui::video_transport::show_transport_bar(
+                                            ui,
+                                            &state,
+                                            playing,
+                                            &mut loop_enabled,
+                                        );
+                                        ui.min_rect().right()
+                                    })
+                                    .inner
+                            });
+                        bar_right = resp.response.rect.right();
+                        used_max_x = resp.inner;
+                    });
+                }
+
+                let limit = 8.0 + transport_w + 2.0;
+                assert!(
+                    bar_right <= limit,
+                    "lang={} playing={playing} at {win_w}x{win_h}: transport bar right ({bar_right:.1}) exceeded {limit:.1}",
+                    lang.code()
+                );
+                assert!(
+                    used_max_x <= limit,
+                    "lang={} playing={playing} at {win_w}x{win_h}: transport content right ({used_max_x:.1}) exceeded {limit:.1}",
+                    lang.code()
+                );
+            }
+        }
+    }
+}

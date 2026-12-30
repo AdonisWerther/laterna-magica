@@ -686,6 +686,10 @@ impl StudioAppState {
         self.pending_undo_commit = false;
         self.focus_pick_mode = false;
         self.preview_dirty = true;
+        if self.media_mode == MediaMode::Video {
+            self.video.preview_dirty = true;
+            self.video.force_preview = true;
+        }
         self.status_message = self.tr("status.undo").to_string();
         true
     }
@@ -703,6 +707,10 @@ impl StudioAppState {
         self.pending_undo_commit = false;
         self.focus_pick_mode = false;
         self.preview_dirty = true;
+        if self.media_mode == MediaMode::Video {
+            self.video.preview_dirty = true;
+            self.video.force_preview = true;
+        }
         self.status_message = self.tr("status.redo").to_string();
         true
     }
@@ -716,6 +724,9 @@ impl StudioAppState {
         self.selected_preset_id = None;
         self.focus_pick_mode = false;
         self.mark_dirty();
+        if self.media_mode == MediaMode::Video {
+            self.video.force_preview = true;
+        }
         self.commit_undo_if_pending(false);
         self.status_message = self.tr("status.reset_orig").to_string();
     }
