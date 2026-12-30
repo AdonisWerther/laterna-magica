@@ -46,6 +46,23 @@ FFmpeg/FFprobe must be installed separately (PATH, `SPEKTRAFILM_FFMPEG_DIR`, or 
 
 ---
 
+## Video Magica (Standalone Portable Video App)
+
+This branch also adds `crates/video-magica`, which builds **Video Magica** (`VideoMagica.exe`): a focused, video-only Windows app built on the same video pipeline, `StudioEngine`, film/print data and egui components as Laterna Magica. It is intended as a testable standalone app before the video workflow is merged into the main Laterna Magica shell; Android is not part of this stage.
+
+- Single-file portable executable: embeds a compressed runtime payload with a BtbN FFmpeg n9.1 GPL shared build (FFmpeg/FFprobe + DLLs + license) and the `data/` tree; first launch extracts it to `%LOCALAPPDATA%\VideoMagica\runtime\<payload-id>`. No installer or external FFmpeg installation is required.
+- Video-focused shell: timeline/trim transport, Play/Pause proxy playback, frame stepping, loop, trim In/Out; reuses the Video (clip, temporal film effects, analog VHS-Phys/ntsc-rs, encoder), Film, Grain and Darkroom inspector panels; export dialog with progress/cancel; 5-language UI.
+- Sequential proxy playback: `PreparedVideoSession::render_sequence` renders a clip range through the same shutter/temporal/analog pipeline as export with one decoder process per playback run (silent, source-fps paced when rendering keeps up).
+- Headless verification and automation: `VideoMagica.exe --self-test` renders a synthetic clip through film look + temporal effects + VHS-Phys and verifies audio/video output; `--export` renders clips headlessly.
+
+Build the portable release:
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/package_video_magica.ps1
+```
+Output: `dist/video-magica/VideoMagica.exe` (and a convenience copy at the workspace root). Full details, runtime layout, CLI reference, verification results and fusion notes: [docs/VIDEO_MAGICA.md](docs/VIDEO_MAGICA.md).
+
+---
+
 ## Downloads & Installation (v1.0.1)
 
 Grab the latest release from the [Releases page](https://github.com/AdonisWerther/laterna-magica/releases/latest):

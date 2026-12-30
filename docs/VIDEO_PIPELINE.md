@@ -2,6 +2,12 @@
 
 Stand: 29.12.2026 · Branch `feat/video-pipeline`
 
+> **Video Magica (eigenständige portable Video-App):** `crates/video-magica`
+> baut `VideoMagica.exe` mit eingebettetem FFmpeg-/Daten-Payload, eigener
+> Transport-/Playback-Leiste und gebündelter Laufzeit. Der dafür ergänzte
+> sequenzielle Preview-Pfad `PreparedVideoSession::render_sequence` ist Teil
+> dieser Crate. Details: [VIDEO_MAGICA.md](VIDEO_MAGICA.md).
+
 Diese neue Workspace-Crate ergänzt Laterna Magica um eine **clip-basierte
 Video-Verarbeitung**: Video dekodieren → pro Frame die bestehende
 Spektrafilm-/LUT-/Optik-Pipeline rendern → temporale Filmeffekte anwenden →

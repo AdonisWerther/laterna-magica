@@ -28,3 +28,18 @@ binaries. Their own license terms apply to those components.
 - **Usage:** `spektrafilm-video` links `vhsphys-core` as the opt-in physical
   analog-video backend (`src/vhs_phys.rs`); it is consumed unmodified as a
   pinned git dependency.
+
+## FFmpeg (bundled runtime of Video Magica)
+
+- **Project:** https://ffmpeg.org and
+  https://github.com/BtbN/FFmpeg-Builds
+- **Build:** `ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip`, reporting
+  `ffmpeg version n9.1-69-g8cae55430e-20261230`; archive SHA-256
+  `fe1c563f46a7b70ea428a94a35164771c4610ea6a58bec8777120e27ab8e3e50`.
+- **License:** GPLv3; the upstream `LICENSE.txt` is shipped under
+  `ffmpeg/LICENSE.txt` inside the runtime payload extracted by
+  `VideoMagica.exe`.
+- **Usage:** `crates/video-magica` embeds the unmodified `ffmpeg.exe`,
+  `ffprobe.exe` and shared DLLs in its portable runtime payload and invokes
+  them as external command-line tools for probing, decoding, encoding and
+  audio stream copy.

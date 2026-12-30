@@ -706,6 +706,202 @@ impl PreparedVideoSession {
             elapsed_ms,
         ))
     }
+
+    /// Render frames sequentially from `start_frame` (inclusive) to
+    /// `end_frame_exclusive` (exclusive; `None` = clip end) through the same
+    /// look, shutter, temporal-motion and analog-video pipeline used by
+    /// `render_to_file`, without encoding to disk.
+    ///
+    /// `on_frame` receives every finished frame (including lookahead output
+    /// from streaming analog models); returning `false` stops playback early.
+    /// Returns the number of emitted frames. Intended for interactive preview
+    /// playback: one decoder process and one prepared session serve a whole
+    /// playback run, unlike [`Self::render_source_frame`] which seeks per
+    /// requested frame.
+    pub fn render_sequence<F>(
+        &mut self,
+        start_frame: u64,
+        end_frame_exclusive: Option<u64>,
+        cancel: Option<&AtomicBool>,
+        mut on_frame: F,
+    ) -> Result<u64>
+    where
+        F: FnMut(PreparedVideoFrame) -> bool,
+    {
+        if let Some(total) = self.info.frame_count {
+            if start_frame >= total {
+                bail!("start_frame {start_frame} is outside the source clip ({total} frames)");
+            }
+        }
+        let end = end_frame_exclusive
+            .unwrap_or_else(|| self.info.frame_count.unwrap_or(u64::MAX));
+        if end <= start_frame {
+            return Ok(0);
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(0);
+        }
+        let decode_limit = end_frame_exclusive.map(|e| e.saturating_sub(start_frame));
+        let fps = self.info.fps.as_f64();
+        let mut source = FfmpegFrameSource::open(
+            &self.input,
+            &self.tools,
+            &self.info,
+            start_frame,
+            decode_limit,
+        )?;
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            source.abort();
+            return Ok(0);
+        }
+        let first_frame = match source.next_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                source.finish()?;
+                return Ok(0);
+            }
+            Err(e) => {
+                source.abort();
+                return Err(e);
+            }
+        };
+
+        if let Some(processor) = &mut self.analog_video {
+            processor.reset();
+        }
+        let shutter = self.config.temporal.film_shutter.clone();
+        let shutter_angle = shutter.clamped_angle();
+        let shutter_active = shutter.is_active();
+        let mut pending_frame = None;
+        let mut shutter_prev: Option<ImageBuf> = None;
+        let mut shutter_curr: Option<ImageBuf> = None;
+        let mut shutter_next: Option<ImageBuf> = None;
+        if shutter_active {
+            shutter_curr = Some(first_frame);
+        } else {
+            pending_frame = Some(first_frame);
+        }
+
+        let mut input_index = 0u64;
+        let mut emitted = 0u64;
+        let mut stopped = false;
+        let frame_loop: Result<()> = (|| {
+            loop {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    stopped = true;
+                    break;
+                }
+                let (native_frame, shutter_no_more) = if shutter_active {
+                    if shutter_next.is_none() {
+                        shutter_next = source.next_frame()?;
+                    }
+                    let curr = shutter_curr.as_ref().expect("shutter window current frame");
+                    let blended = blend_shutter_frames(
+                        shutter_prev.as_ref(),
+                        curr,
+                        shutter_next.as_ref(),
+                        shutter_angle,
+                    );
+                    let no_more = shutter_next.is_none();
+                    shutter_prev = shutter_curr.take();
+                    shutter_curr = shutter_next.take();
+                    (blended, no_more)
+                } else {
+                    let frame = match pending_frame.take() {
+                        Some(frame) => frame,
+                        None => match source.next_frame()? {
+                            Some(frame) => frame,
+                            None => break,
+                        },
+                    };
+                    (frame, false)
+                };
+                let source_index = start_frame + input_index;
+                let frame_time = FrameTime {
+                    output_index: input_index,
+                    source_index,
+                    fps,
+                };
+                let Some(looked) = self.render_look_frame(&native_frame, frame_time, cancel)?
+                else {
+                    stopped = true;
+                    break;
+                };
+                if let Some(processor) = &mut self.analog_video {
+                    let outputs = processor
+                        .push_sequential(&looked.image, frame_time.source_index)
+                        .map_err(|e| anyhow!("analog video: {e}"))?;
+                    for (emitted_index, image) in outputs {
+                        let keep_going = on_frame(PreparedVideoFrame {
+                            source_frame: emitted_index,
+                            image,
+                            backend_used: looked.backend_used.clone(),
+                        });
+                        emitted += 1;
+                        if !keep_going {
+                            stopped = true;
+                            break;
+                        }
+                    }
+                } else {
+                    let keep_going = on_frame(PreparedVideoFrame {
+                        source_frame: frame_time.source_index,
+                        image: looked.image,
+                        backend_used: looked.backend_used,
+                    });
+                    emitted += 1;
+                    if !keep_going {
+                        stopped = true;
+                    }
+                }
+                if stopped {
+                    break;
+                }
+                input_index += 1;
+                if shutter_no_more && shutter_active {
+                    break;
+                }
+            }
+            if !stopped {
+                if let Some(processor) = &mut self.analog_video {
+                    let tail = processor
+                        .finish_sequential()
+                        .map_err(|e| anyhow!("analog video: {e}"))?;
+                    for (emitted_index, image) in tail {
+                        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                            stopped = true;
+                            break;
+                        }
+                        let keep_going = on_frame(PreparedVideoFrame {
+                            source_frame: emitted_index,
+                            image,
+                            backend_used: String::new(),
+                        });
+                        emitted += 1;
+                        if !keep_going {
+                            stopped = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        if let Some(processor) = &mut self.analog_video {
+            processor.reset();
+        }
+        if let Err(err) = frame_loop {
+            source.abort();
+            return Err(err);
+        }
+        if stopped {
+            source.abort();
+            return Ok(emitted);
+        }
+        source.finish()?;
+        Ok(emitted)
+    }
 }
 
 fn decode_frame_at(

@@ -4771,6 +4771,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "video-magica"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "eframe",
+ "egui",
+ "rfd",
+ "serde",
+ "serde_json",
+ "spektrafilm-gui",
+ "spektrafilm-math",
+ "spektrafilm-studio",
+ "spektrafilm-video",
+ "tracing",
+ "tracing-subscriber",
+ "zip",
+]
+
+[[package]]
 name = "walkdir"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

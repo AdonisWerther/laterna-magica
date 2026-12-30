@@ -11,6 +11,7 @@ members = [
     "crates/spektrafilm-cli",
     "crates/spektrafilm-gui",
     "crates/spektrafilm-ffi",
+    "crates/video-magica",
 ]
 
 [workspace.package]

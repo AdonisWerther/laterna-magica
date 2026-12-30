@@ -662,3 +662,75 @@ fn vhs_phys_streaming_export_and_preview_are_deterministic() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn render_sequence_matches_single_frame_preview_and_stops_early() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("sequence");
+    let input = dir.join("input.mp4");
+    make_clip(&tools, &input, 6);
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let recipe = neutral_recipe();
+    let config = VideoRenderConfig {
+        temporal: TemporalParams::default(),
+        range: ClipRange::new(0, Some(6)),
+        max_dim: None,
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        ..VideoRenderConfig::default()
+    };
+    let mut session =
+        PreparedVideoSession::prepare(&input, &recipe, &config, &engine, &store).expect("prepare");
+
+    // Sequential playback of frames 1..=4 (end exclusive) must emit exactly
+    // those source frames in order and match the single-frame preview path.
+    let mut frames: Vec<(u64, ImageBuf)> = Vec::new();
+    let emitted = session
+        .render_sequence(1, Some(5), None, |frame| {
+            frames.push((frame.source_frame, frame.image));
+            true
+        })
+        .expect("sequence render");
+    assert_eq!(emitted, 4);
+    assert_eq!(
+        frames.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+    for (index, image) in &frames {
+        assert_eq!((image.width, image.height), (320, 240));
+        let preview = session
+            .render_source_frame(*index, None)
+            .expect("preview")
+            .expect("not cancelled");
+        let diff = max_abs_diff(image, &preview.image);
+        assert!(
+            diff <= 1e-9,
+            "sequence frame {index} drifted from single-frame preview: {diff}"
+        );
+    }
+
+    // Returning false from the callback stops early and aborts the decoder.
+    let mut seen = 0u64;
+    let emitted_early = session
+        .render_sequence(0, Some(6), None, |_| {
+            seen += 1;
+            false
+        })
+        .expect("early stop sequence");
+    assert_eq!(emitted_early, 1);
+    assert_eq!(seen, 1);
+
+    // A pre-raised cancellation flag emits nothing.
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let emitted_cancelled = session
+        .render_sequence(0, Some(6), Some(&cancel), |_| true)
+        .expect("cancelled sequence");
+    assert_eq!(emitted_cancelled, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
