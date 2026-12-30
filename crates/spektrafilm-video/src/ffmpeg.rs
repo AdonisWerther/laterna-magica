@@ -18,6 +18,25 @@ use spektrafilm_math::image::ImageBuf;
 
 use crate::color::{linear_rec2020_to_rgb48le, rgb48le_frame_len, rgb48le_to_linear_rec2020};
 
+/// Windows: prevent console tools (`ffmpeg.exe` / `ffprobe.exe`) from opening
+/// visible console windows when spawned by a GUI-subsystem application such as
+/// the Laterna Magica desktop GUI or Video Magica.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Build a command for an external console tool without a visible console
+/// window (Windows `CREATE_NO_WINDOW`). On other platforms this is a normal
+/// `Command::new`.
+fn hidden_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Exact rational frame rate (for example `30000/1001`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rational {
@@ -288,7 +307,7 @@ pub fn probe_video(input: &Path, tools: &FfmpegTools) -> Result<VideoInfo> {
     if !input.is_file() {
         bail!("video input not found: {}", input.display());
     }
-    let output = Command::new(&tools.ffprobe)
+    let output = hidden_command(&tools.ffprobe)
         .arg("-v")
         .arg("error")
         .arg("-print_format")
@@ -452,7 +471,7 @@ impl FfmpegFrameSource {
             }
         }
 
-        let mut cmd = Command::new(&tools.ffmpeg);
+        let mut cmd = hidden_command(&tools.ffmpeg);
         cmd.arg("-hide_banner")
             .arg("-loglevel")
             .arg("error")
@@ -706,7 +725,7 @@ impl FfmpegFrameEncoder {
         }
 
         let copy_audio = matches!(audio, AudioMode::Copy) && start_secs >= 0.0;
-        let mut cmd = Command::new(&tools.ffmpeg);
+        let mut cmd = hidden_command(&tools.ffmpeg);
         cmd.arg("-hide_banner").arg("-loglevel").arg("error");
         cmd.arg(if overwrite { "-y" } else { "-n" });
         cmd.arg("-f")

@@ -863,11 +863,16 @@ impl VideoMagicaApp {
             "mp4"
         };
         let default_name = format!("{stem}_analog.{ext}");
+        let default_dir = default_export_dir();
         let Some(out) = rfd::FileDialog::new()
+            .set_directory(&default_dir)
             .set_file_name(&default_name)
             .add_filter(tr(lang, "dialog.filter_video_output"), &[ext])
             .save_file()
         else {
+            return;
+        };
+        let Some(out) = resolve_writable_export_target(out) else {
             return;
         };
         if out.exists() {
@@ -1736,4 +1741,101 @@ fn imagebuf_to_egui_color_image(linear_rec2020: &ImageBuf) -> ColorImage {
         [linear_rec2020.width as usize, linear_rec2020.height as usize],
         &pixels,
     )
+}
+
+/// Check whether a directory can be created and accepts a scratch file.
+fn probe_writable_dir(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".vm-write-test-{}", std::process::id()));
+    if std::fs::write(&probe, b"ok").is_err() {
+        return false;
+    }
+    let _ = std::fs::remove_file(&probe);
+    true
+}
+
+/// Default export folder, preferring standard user locations and falling back
+/// to the executable folder and TEMP when Windows policy protects them.
+fn default_export_dir() -> PathBuf {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(home) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
+        let home = PathBuf::from(home);
+        candidates.push(home.join("Videos").join("VideoMagica"));
+        candidates.push(home.join("Documents").join("VideoMagica"));
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        candidates.push(exe_dir.join("exports"));
+    }
+    let fallback = std::env::temp_dir().join("VideoMagica-exports");
+    candidates.push(fallback.clone());
+    for dir in &candidates {
+        if probe_writable_dir(dir) {
+            return dir.clone();
+        }
+    }
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+fn file_is_writable_for_overwrite(path: &Path) -> bool {
+    if !path.exists() {
+        return true;
+    }
+    std::fs::OpenOptions::new().write(true).open(path).is_ok()
+}
+
+/// Verify the save target chosen in the file dialog is writable. If Windows
+/// protected-folder policy denies it (e.g. Desktop), offer the same filename in
+/// the writable default export folder instead.
+fn resolve_writable_export_target(out: PathBuf) -> Option<PathBuf> {
+    let parent_ok = out
+        .parent()
+        .map(|parent| parent.as_os_str().is_empty() || probe_writable_dir(parent))
+        .unwrap_or(false);
+    if parent_ok && file_is_writable_for_overwrite(&out) {
+        return Some(out);
+    }
+    let fallback_dir = default_export_dir();
+    let file_name = out
+        .file_name()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("video.mp4"));
+    let fallback = fallback_dir.join(&file_name);
+    let fallback_ok = fallback
+        .parent()
+        .map(probe_writable_dir)
+        .unwrap_or(false)
+        && file_is_writable_for_overwrite(&fallback);
+    if !fallback_ok {
+        let _ = rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("Video Magica")
+            .set_description(format!(
+                "Der gewählte Speicherort ist nicht beschreibbar:\n{}\n\nAuch kein Ersatzordner war beschreibbar. Bitte wähle einen anderen Ordner.",
+                out.display()
+            ))
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+        return None;
+    }
+    let result = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Video Magica")
+        .set_description(format!(
+            "Der gewählte Speicherort ist nicht beschreibbar:\n{}\n\nStattdessen das Video hierhin exportieren?\n{}",
+            out.display(),
+            fallback.display()
+        ))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show();
+    if result == rfd::MessageDialogResult::Ok {
+        Some(fallback)
+    } else {
+        None
+    }
 }

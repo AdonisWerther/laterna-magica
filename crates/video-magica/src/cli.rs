@@ -27,6 +27,21 @@ use spektrafilm_video::{
 
 use crate::payload::{APP_VERSION, Runtime};
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Keep helper FFmpeg invocations (self-test clip synthesis, version probe)
+/// from flashing console windows when the GUI-subsystem executable runs them.
+fn hidden_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportOptions {
     pub input: PathBuf,
@@ -347,7 +362,7 @@ fn run_self_test_inner(
     let tools = FfmpegTools::from_dir(ffmpeg_dir)?;
 
     // 1. Bundled FFmpeg version.
-    let version = Command::new(&tools.ffmpeg)
+    let version = hidden_command(&tools.ffmpeg)
         .arg("-version")
         .output()
         .with_context(|| format!("failed to run {}", tools.ffmpeg.display()))?;
@@ -362,7 +377,7 @@ fn run_self_test_inner(
 
     // 2. Synthesize a small 6-frame clip with audio using the bundled FFmpeg.
     let input = work.join("selftest-input.mp4");
-    let generated = Command::new(&tools.ffmpeg)
+    let generated = hidden_command(&tools.ffmpeg)
         .args([
             "-hide_banner",
             "-loglevel",
@@ -754,4 +769,3 @@ mod tests {
         assert!(parse_args(args(&["--export", "--input", "in.mp4", "--output", "o.mp4", "--crf", "x"])).is_err());
     }
 }
-

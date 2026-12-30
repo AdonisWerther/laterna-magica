@@ -410,24 +410,77 @@ impl PreparedVideoSession {
         // requested frame. A fresh session started three frames before the
         // target reproduces the same tape/timebase state as a full render;
         // frames past the clip end are handled by flushing the lookahead tail.
+        //
+        // Decode the whole window with ONE ffmpeg process instead of one
+        // process per frame: this keeps preview scrubbing responsive and
+        // avoids spawning a console window for every frame of the window.
         if let Some(processor) = &mut self.analog_video {
             processor.reset();
         }
-        let start = source_frame.saturating_sub(3);
-        let end_target = source_frame.saturating_add(2);
+        let fps = self.info.fps.as_f64();
+        let window_start = source_frame.saturating_sub(3);
+        let window_end = source_frame.saturating_add(2);
+        let shutter = self.config.temporal.film_shutter.clone();
+        let shutter_active = shutter.is_active();
+        let shutter_angle = shutter.clamped_angle();
+        let decode_start = if shutter_active {
+            window_start.saturating_sub(1)
+        } else {
+            window_start
+        };
+        let decode_end = if shutter_active {
+            window_end.saturating_add(1)
+        } else {
+            window_end
+        };
+        let decode_count = decode_end.saturating_sub(decode_start).saturating_add(1);
+        let mut source = FfmpegFrameSource::open(
+            &self.input,
+            &self.tools,
+            &self.info,
+            decode_start,
+            Some(decode_count),
+        )?;
+        let mut decoded: Vec<ImageBuf> = Vec::new();
+        let read_result: Result<()> = (|| {
+            while let Some(frame) = source.next_frame()? {
+                decoded.push(frame);
+            }
+            Ok(())
+        })();
+        if let Err(err) = read_result {
+            source.abort();
+            return Err(err);
+        }
+        source.finish()?;
+        let frame_at = |index: u64| -> Option<&ImageBuf> {
+            if index < decode_start {
+                return None;
+            }
+            let offset = usize::try_from(index - decode_start).ok()?;
+            decoded.get(offset)
+        };
+
         let mut last_backend = String::new();
         let mut pushed_any = false;
-        for idx in start..=end_target {
+        for index in window_start..=window_end {
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return Ok(None);
             }
-            let Some(native) = self.decode_native_frame(idx)? else {
+            let Some(current) = frame_at(index) else {
                 break;
             };
+            let native = if shutter_active {
+                let previous = index.checked_sub(1).and_then(frame_at);
+                let next = frame_at(index.saturating_add(1));
+                blend_shutter_frames(previous, current, next, shutter_angle)
+            } else {
+                current.clone()
+            };
             let frame_time = FrameTime {
-                output_index: idx.saturating_sub(start),
-                source_index: idx,
-                fps: self.info.fps.as_f64(),
+                output_index: index.saturating_sub(window_start),
+                source_index: index,
+                fps,
             };
             let Some(look) = self.render_look_frame(&native, frame_time, cancel)? else {
                 return Ok(None);
@@ -437,7 +490,7 @@ impl PreparedVideoSession {
                 .analog_video
                 .as_mut()
                 .expect("streaming analog processor")
-                .push_sequential(&look.image, idx)
+                .push_sequential(&look.image, index)
                 .map_err(|e| anyhow!("vhs-phys: {e}"))?;
             pushed_any = true;
             for (source_index, image) in emitted {
