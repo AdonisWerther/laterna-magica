@@ -737,6 +737,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 organic_roughness: 0.58,
                 seed: 4207,
                 auto_randomize_seed: true,
+                ..LightLeakParams::default()
             },
         },
         LightLeakPreset {
@@ -755,6 +756,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 organic_roughness: 0.45,
                 seed: 7319,
                 auto_randomize_seed: true,
+                ..LightLeakParams::default()
             },
         },
         LightLeakPreset {
@@ -773,6 +775,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 organic_roughness: 0.50,
                 seed: 2089,
                 auto_randomize_seed: true,
+                ..LightLeakParams::default()
             },
         },
         LightLeakPreset {
@@ -791,6 +794,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 organic_roughness: 0.65,
                 seed: 5511,
                 auto_randomize_seed: true,
+                ..LightLeakParams::default()
             },
         },
         LightLeakPreset {
@@ -809,6 +813,53 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 organic_roughness: 0.80,
                 seed: 8821,
                 auto_randomize_seed: true,
+                ..LightLeakParams::default()
+            },
+        },
+        LightLeakPreset {
+            id: "cinema_door_drift".into(),
+            label: "Dichtungs-Drift (Video)".into(),
+            description: "Dynamisch atmender und gleitender Streulichteinfall einer lockeren Super-8-/16mm-Kameradichtung.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "cinema_door_drift".into(),
+                edge: LightLeakEdge::Right,
+                intensity: 0.78,
+                position: 0.48,
+                width: 0.30,
+                warmth: -0.25,
+                flare_spread: 0.36,
+                organic_roughness: 0.65,
+                seed: 6143,
+                auto_randomize_seed: true,
+                motion_mode: crate::recipe::LightLeakMotionMode::DoorSealDrift,
+                motion_speed: 1.0,
+                motion_amount: 0.80,
+                motion_phase_sec: 0.0,
+                drift_offset: [0.0, 0.0],
+            },
+        },
+        LightLeakPreset {
+            id: "cinema_film_burn".into(),
+            label: "Film-Burn (Video)".into(),
+            description: "Intermittierende, feurige Lichtblitze wie am Anfang oder Ende einer 16mm-/Super-8-Rolle.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "cinema_film_burn".into(),
+                edge: LightLeakEdge::VerticalHingeBand,
+                intensity: 0.95,
+                position: 0.22,
+                width: 0.26,
+                warmth: -0.35,
+                flare_spread: 0.45,
+                organic_roughness: 0.62,
+                seed: 9421,
+                auto_randomize_seed: true,
+                motion_mode: crate::recipe::LightLeakMotionMode::FilmBurnFlash,
+                motion_speed: 1.15,
+                motion_amount: 0.90,
+                motion_phase_sec: 0.0,
+                drift_offset: [0.0, 0.0],
             },
         },
     ]

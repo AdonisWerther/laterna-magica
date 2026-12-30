@@ -46,7 +46,7 @@ fn test_v03_catalog_presets_and_starter_looks() {
     assert_eq!(bokehs[0].id, "off");
     assert!(!bokehs[0].params.active);
     assert_eq!(cas.len(), 5);
-    assert_eq!(leaks.len(), 6);
+    assert_eq!(leaks.len(), 8);
     assert_eq!(scratches.len(), 5);
     assert_eq!(looks.len(), 16);
 

@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use spektrafilm_core::params::RuntimeParams;
 use spektrafilm_lut::LutColorSpace;
 
+use crate::analog_video::AnalogVideoParams;
+
 pub const RECIPE_SCHEMA_VERSION: u32 = 1;
 
 static SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -313,6 +315,26 @@ pub enum LightLeakEdge {
     SprocketEdge,
 }
 
+/// Physical temporal animation mode for pre-film camera light leaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LightLeakMotionMode {
+    #[default]
+    Static,
+    DoorSealDrift,
+    ReelPulse,
+    FilmBurnFlash,
+    LightPiping,
+}
+
+fn default_leak_motion_speed() -> f32 {
+    1.0
+}
+
+fn default_leak_motion_amount() -> f32 {
+    0.75
+}
+
 /// Pre-film additive spectral camera light leak parameters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -337,6 +359,21 @@ pub struct LightLeakParams {
     /// Automatically roll a fresh random seed per loaded image / preset application / batch file.
     #[serde(default = "default_true")]
     pub auto_randomize_seed: bool,
+    /// Dynamic cinema animation mode for video (and phase-scrubbable still photos).
+    #[serde(default)]
+    pub motion_mode: LightLeakMotionMode,
+    /// Temporal animation speed multiplier (`0.1..=4.0`).
+    #[serde(default = "default_leak_motion_speed")]
+    pub motion_speed: f32,
+    /// Temporal modulation depth (`0.0..=1.0`).
+    #[serde(default = "default_leak_motion_amount")]
+    pub motion_amount: f32,
+    /// Manual phase offset in seconds (`0.0..=60.0`; scrubs still photos or shifts video timing).
+    #[serde(default)]
+    pub motion_phase_sec: f32,
+    /// Continuous FBM cloud advection offset populated per frame by `evaluate_light_leak_at_time`.
+    #[serde(default)]
+    pub drift_offset: [f32; 2],
 }
 
 impl Default for LightLeakParams {
@@ -353,6 +390,11 @@ impl Default for LightLeakParams {
             organic_roughness: 0.55,
             seed: 4207,
             auto_randomize_seed: true,
+            motion_mode: LightLeakMotionMode::Static,
+            motion_speed: 1.0,
+            motion_amount: 0.75,
+            motion_phase_sec: 0.0,
+            drift_offset: [0.0, 0.0],
         }
     }
 }
@@ -592,6 +634,25 @@ impl Default for ReferenceGradeParams {
 impl ReferenceGradeParams {
     pub fn is_effective(&self) -> bool {
         self.active && self.strength.is_finite() && self.strength > 1e-4
+    }
+
+    /// True when an active reference grade collapses output chroma to monochrome.
+    pub fn is_monochrome(&self) -> bool {
+        if !self.is_effective() {
+            return false;
+        }
+        let m = self.chroma_matrix;
+        let max_m = m[0][0]
+            .abs()
+            .max(m[0][1].abs())
+            .max(m[1][0].abs())
+            .max(m[1][1].abs());
+        let max_sat = self
+            .sat_shadow
+            .abs()
+            .max(self.sat_mid.abs())
+            .max(self.sat_highlight.abs());
+        max_m < 1e-3 || max_sat < 1e-3
     }
 
     pub fn sanitized(&self) -> Self {
@@ -1000,6 +1061,8 @@ pub struct StudioRecipe {
     pub vintage_bokeh: VintageBokehParams,
     pub chromatic_aberration: ChromaticAberrationParams,
     pub analog_defects: AnalogDefectsParams,
+    #[serde(default)]
+    pub analog_video: AnalogVideoParams,
     pub paper_frame: PaperFrameParams,
     pub grain_style: GrainStyleParams,
     pub scanner_fx: ScannerFxParams,
@@ -1027,6 +1090,7 @@ impl Default for StudioRecipe {
             vintage_bokeh: VintageBokehParams::default(),
             chromatic_aberration: ChromaticAberrationParams::default(),
             analog_defects: AnalogDefectsParams::default(),
+            analog_video: AnalogVideoParams::default(),
             paper_frame: PaperFrameParams::default(),
             grain_style: GrainStyleParams::default(),
             scanner_fx: ScannerFxParams::default(),
@@ -1050,6 +1114,7 @@ impl StudioRecipe {
         r.chromatic_aberration.active = false;
         r.analog_defects.light_leaks.active = false;
         r.analog_defects.scratches.active = false;
+        r.analog_video.enabled = false;
         r.paper_frame.active = false;
         r.preconditioning = PreConditioningParams::default();
         r.scanner_fx = ScannerFxParams::default();
@@ -1072,6 +1137,7 @@ impl StudioRecipe {
             && !self.chromatic_aberration.active
             && !self.analog_defects.light_leaks.active
             && !self.analog_defects.scratches.active
+            && !self.analog_video.is_active()
             && !self.paper_frame.active
             && self.scanner_fx.light_noise_amount <= 0.0005
             && self.scanner_fx.shadow_noise_amount <= 0.0005

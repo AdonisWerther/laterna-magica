@@ -633,6 +633,31 @@ impl PreparedStudioRender {
         locked_ae_ev: Option<f32>,
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<RenderResult>> {
+        self.render_image_with_double_exposure(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            None,
+            locked_ae_ev,
+            cancel,
+        )
+    }
+
+    /// Render one frame using the session cache and an optional second exposure context.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_image_with_double_exposure(
+        &mut self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        second_exposure: Option<&DoubleExposureContext<'_>>,
+        locked_ae_ev: Option<f32>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<RenderResult>> {
         self.engine.render_image_internal_cached(
             input_linear_rec2020,
             recipe,
@@ -641,7 +666,7 @@ impl PreparedStudioRender {
             force_backend,
             None,
             None,
-            None,
+            second_exposure,
             locked_ae_ev,
             cancel,
             Some(&mut self.cache),
@@ -1320,17 +1345,11 @@ impl StudioEngine {
         let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
 
         // Resolve film positive/B&W traits for physically accurate post-film scratch polarity & color
-        let (film_is_positive, film_is_bw) = if !film_stage_active {
-            (false, false)
-        } else if let Ok(f) = self.load_profile_with_overlay_cached(
-            cache.as_deref_mut(),
-            &effective_recipe.film_profile,
+        let (film_is_positive, film_is_bw) = self.resolve_film_traits_cached(
+            &effective_recipe,
             overlay_opt,
-        ) {
-            (f.is_positive(), f.is_bw())
-        } else {
-            (false, false)
-        };
+            cache.as_deref_mut(),
+        );
 
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(None);
@@ -1470,6 +1489,16 @@ impl StudioEngine {
             eff_coord,
         );
 
+        // 7b. Whole-frame analog electronic video (VHS-Phys / ntsc-rs + CRT).
+        //     Applied ONLY on full-frame renders; tiled export applies it once post-stitch.
+        if coord.is_none() && effective_recipe.analog_video.is_active() {
+            result_img = crate::analog_video::apply_analog_video_frame(
+                &result_img,
+                &effective_recipe.analog_video,
+                0,
+            );
+        }
+
         // 8. Final physical photo-paper frame/border (ONLY on full-frame renders; tiled export
         //    applies the frame once after stitching all full-resolution tiles!).
         if coord.is_none() && effective_recipe.paper_frame.active {
@@ -1490,6 +1519,39 @@ impl StudioEngine {
             elapsed_ms: start.elapsed().as_millis() as u64,
             backend_used: backend_name,
         }))
+    }
+
+    /// Resolve `(film_is_positive, film_is_bw)` for the active recipe (accounting for both
+    /// B&W film stocks and monochrome OKLab reference grades).
+    pub fn resolve_film_traits(
+        &self,
+        recipe: &StudioRecipe,
+        overlay_dir: Option<&Path>,
+    ) -> (bool, bool) {
+        self.resolve_film_traits_cached(recipe, overlay_dir, None)
+    }
+
+    fn resolve_film_traits_cached(
+        &self,
+        recipe: &StudioRecipe,
+        overlay_dir: Option<&Path>,
+        cache: Option<&mut StudioRenderCache>,
+    ) -> (bool, bool) {
+        let film_stage_active =
+            recipe.film_active && recipe.mode != WorkflowMode::LutPlusAnalogOptics;
+        let (is_positive, mut is_bw) = if !film_stage_active {
+            (false, false)
+        } else if let Ok(f) =
+            self.load_profile_with_overlay_cached(cache, &recipe.film_profile, overlay_dir)
+        {
+            (f.is_positive(), f.is_bw())
+        } else {
+            (false, false)
+        };
+        if recipe.reference_grade.is_monochrome() {
+            is_bw = true;
+        }
+        (is_positive, is_bw)
     }
 
     /// Resolve the physical unexposed paper-white reflectance (linear BT.2020) from the active

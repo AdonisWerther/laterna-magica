@@ -2,13 +2,16 @@
 //! film motion → FFmpeg encode with optional audio copy.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use spektrafilm_math::image::ImageBuf;
-use spektrafilm_studio::{ExportBackend, FullFrameCoord, StudioEngine, StudioRecipe, UserStore};
+use spektrafilm_studio::{
+    AnalogVideoParams, ExportBackend, FullFrameCoord, StudioEngine, StudioRecipe, UserStore,
+};
 
 use crate::ffmpeg::{
     AudioMode, EncodeConfig, FfmpegFrameSource, FfmpegTools, Rational, VideoInfo, probe_video,
@@ -21,6 +24,20 @@ use crate::timeline::{ClipRange, FrameTime, TimelinePlan};
 pub fn probe_video_file(input: &Path, ffmpeg_dir: Option<&Path>) -> Result<VideoInfo> {
     let tools = FfmpegTools::discover(ffmpeg_dir)?;
     probe_video(input, &tools)
+}
+
+/// Resolve which analog-video parameters are active for a video render:
+/// explicit `temporal.analog_video` (legacy `--motion` JSON) overrides
+/// `recipe.analog_video` when enabled, otherwise `recipe.analog_video` wins.
+pub(crate) fn resolve_analog_video<'a>(
+    recipe: &'a StudioRecipe,
+    temporal: &'a TemporalParams,
+) -> &'a AnalogVideoParams {
+    if temporal.analog_video.is_active() {
+        &temporal.analog_video
+    } else {
+        &recipe.analog_video
+    }
 }
 
 /// Configuration for a video render job.
@@ -49,6 +66,8 @@ pub struct VideoRenderConfig {
     pub parallel_encode: bool,
     /// Explicit directory containing `ffmpeg` and `ffprobe`.
     pub ffmpeg_dir: Option<PathBuf>,
+    /// Optional second exposure image for double exposure modes A/B/C on video.
+    pub second_exposure: Option<Arc<ImageBuf>>,
 }
 
 impl Default for VideoRenderConfig {
@@ -64,6 +83,7 @@ impl Default for VideoRenderConfig {
             stabilize_auto_exposure: true,
             parallel_encode: true,
             ffmpeg_dir: None,
+            second_exposure: None,
         }
     }
 }
@@ -223,7 +243,13 @@ pub fn render_video_frame_linear(
         source_index: source_frame,
         fps,
     };
-    let frame_recipe = temporal.prepare_recipe(recipe, frame_time);
+    let overlay_dir = store.spektrafilm_overlay_dir();
+    let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
+    let (film_is_positive, film_is_bw) = engine.resolve_film_traits(recipe, overlay_opt);
+
+    let mut frame_recipe = temporal.prepare_recipe(recipe, frame_time);
+    frame_recipe.analog_video.enabled = false;
+    frame_recipe.paper_frame.active = false;
     let rendered = engine.render_image(
         &native_frame,
         &frame_recipe,
@@ -234,10 +260,17 @@ pub fn render_video_frame_linear(
     let img = rendered.linear_rec2020;
     let coord = FullFrameCoord::full(img.width, img.height);
     let motion = temporal.evaluate_for_size(frame_time, img.width, img.height);
-    let img = motion.apply(&img, temporal, coord);
-    Ok(crate::analog_video::apply_analog_video_frame(
-        &img,
-        &temporal.analog_video,
-        source_frame,
-    ))
+    let img = motion.apply_with_film_info(&img, temporal, film_is_positive, film_is_bw, coord);
+    let analog = resolve_analog_video(recipe, temporal);
+    let img = crate::analog_video::apply_analog_video_frame(&img, analog, source_frame);
+    if recipe.paper_frame.active {
+        let paper_base = engine.resolve_paper_base_rec2020(recipe, overlay_opt);
+        Ok(spektrafilm_studio::paper_frame::apply_paper_frame(
+            &img,
+            &recipe.paper_frame,
+            paper_base,
+        ))
+    } else {
+        Ok(img)
+    }
 }

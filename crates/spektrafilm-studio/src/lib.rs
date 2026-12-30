@@ -2,6 +2,7 @@
 //! profile catalog/updater, scanner FX, tiled full-res export, and 3-mode rendering.
 
 pub mod analog_defects;
+pub mod analog_video;
 pub mod catalog;
 pub mod chromatic_aberration;
 pub mod double_exposure;
@@ -18,6 +19,7 @@ pub mod scanner_fx;
 pub mod store;
 pub mod tiled;
 pub mod updater;
+pub mod vhs_phys;
 pub mod vintage_bokeh;
 
 pub use catalog::{
@@ -36,14 +38,20 @@ pub use io::{
     LoadedImage, SourceMetadata, encode_linear_rec2020_to_space, is_raw_extension, load_image,
     save_image,
 };
+pub use analog_video::{
+    AnalogVideoModel, AnalogVideoParams, AnalogVideoProcessor, CrtParams, TapePreset,
+    TapeSignalParams, TapeSpeed, apply_analog_video_frame,
+};
+pub use vhs_phys::{TubeKind, VhsPhysParams, VhsPhysPreset, VhsPhysStandard};
 pub use recipe::{
     AnalogDefectsParams, BokehStyle, ChromaticAberrationParams, DefectPolarity, DepthSource,
     DoubleExposureFitMode, DoubleExposureMode, DoubleExposureParams, ExportBackend, ExportFormat,
     ExportParams, FrameAspectRatio, FrameColorMode, FrameFitMode, GrainStyleParams,
-    LightLeakEdge, LightLeakParams, LutPlacement, LutStageParams, OpticalColorFilter,
-    PaperFrameParams, PaperSurfaceFinish, PreConditioningParams, RECIPE_SCHEMA_VERSION,
-    ReferenceGradeParams, ScannerFxParams, ScratchDustParams, SplitzerMode, StudioRecipe,
-    VintageBokehParams, WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,
+    LightLeakEdge, LightLeakMotionMode, LightLeakParams, LutPlacement, LutStageParams,
+    OpticalColorFilter, PaperFrameParams, PaperSurfaceFinish, PreConditioningParams,
+    RECIPE_SCHEMA_VERSION, ReferenceGradeParams, ScannerFxParams, ScratchDustParams, SplitzerMode,
+    StudioRecipe, VintageBokehParams, WorkingColorSpace, WorkflowMode, derive_batch_seed,
+    fresh_random_seed,
 };
 pub use reference_match::{
     ColorSignature, GrainSignature, HalationSignature, ProfileColorBank, ProfileFingerprint,

@@ -80,6 +80,7 @@ pub fn bake_lumix_lut(
     color_only.chromatic_aberration.active = false;
     color_only.analog_defects.light_leaks.active = false;
     color_only.analog_defects.scratches.active = false;
+    color_only.analog_video.enabled = false;
     color_only.paper_frame.active = false;
     color_only.double_exposure.active = false;
 

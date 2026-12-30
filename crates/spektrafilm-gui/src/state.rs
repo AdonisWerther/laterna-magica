@@ -3,14 +3,14 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{
-    AppLanguage, LutEntry, OverlayManifest, PresetSummary, ProfileSummary, ReferenceMatchReport,
-    ReferenceTransferControls, RemoteReleaseInfo, ResolvedLanguage, StudioRecipe, UserStore,
-    WorkingColorSpace, WorkflowMode, apply_stock_physical_defaults, compose_matched_recipe,
-    is_raw_extension, prettify_profile_id, read_overlay_manifest, tr, tr_catalog, tr_fmt,
+    AnalogVideoModel, AppLanguage, LutEntry, OverlayManifest, PresetSummary, ProfileSummary,
+    ReferenceMatchReport, ReferenceTransferControls, RemoteReleaseInfo, ResolvedLanguage,
+    StudioRecipe, UserStore, WorkingColorSpace, WorkflowMode, apply_stock_physical_defaults,
+    compose_matched_recipe, is_raw_extension, prettify_profile_id, read_overlay_manifest, tr,
+    tr_catalog, tr_fmt,
 };
 use spektrafilm_video::{
-    AnalogVideoModel, AudioMode, ClipRange, EncodeConfig, TemporalParams, VideoInfo,
-    VideoRenderConfig,
+    AudioMode, ClipRange, EncodeConfig, TemporalParams, VideoInfo, VideoRenderConfig,
 };
 
 use crate::theme::StudioThemeConfig;
@@ -118,11 +118,6 @@ pub struct VideoUiState {
 
 impl Default for VideoUiState {
     fn default() -> Self {
-        let mut temporal = TemporalParams::default();
-        // The GUI defaults the opt-in analog-video stage to the physical
-        // vhs-phys model; the serialized default remains ntsc-rs for
-        // backwards-compatible motion-JSON files.
-        temporal.analog_video.model = AnalogVideoModel::VhsPhys;
         Self {
             path: None,
             info: None,
@@ -142,7 +137,7 @@ impl Default for VideoUiState {
             show_export_dialog: false,
             exporting: false,
             export_progress: None,
-            temporal,
+            temporal: TemporalParams::default(),
             preview_max_dim: 960,
             output_max_dim: None,
             codec: "libx264".to_string(),
@@ -209,6 +204,7 @@ impl VideoUiState {
             stabilize_auto_exposure: true,
             parallel_encode: false,
             ffmpeg_dir: None,
+            second_exposure: None,
         }
     }
 
@@ -238,6 +234,7 @@ impl VideoUiState {
             stabilize_auto_exposure: true,
             parallel_encode: self.parallel_encode,
             ffmpeg_dir: None,
+            second_exposure: None,
         }
     }
 
@@ -401,6 +398,8 @@ impl StudioAppState {
         let theme = StudioThemeConfig::load_or_default(&store.ui_theme_path());
         let overlay_manifest = read_overlay_manifest(&store.spektrafilm_overlay_dir());
         let mut initial_recipe = StudioRecipe::neutral_original();
+        // Default the GUI analog-video backend to physical VHS-Phys (still disabled by default).
+        initial_recipe.analog_video.model = AnalogVideoModel::VhsPhys;
         initial_recipe.randomize_defect_seeds();
         let initial_lang = theme.language.resolve();
         Self {
@@ -609,6 +608,7 @@ impl StudioAppState {
         let keep_export = self.recipe.export.clone();
         let keep_input_override = self.recipe.input_color_space_override;
         let mut neutral = StudioRecipe::neutral_original();
+        neutral.analog_video.model = AnalogVideoModel::VhsPhys;
         neutral.export = keep_export;
         neutral.input_color_space_override = keep_input_override;
         neutral.randomize_defect_seeds();
@@ -720,6 +720,7 @@ impl StudioAppState {
         self.commit_undo_if_pending(false);
         let keep_export = self.recipe.export.clone();
         self.recipe = StudioRecipe::neutral_original();
+        self.recipe.analog_video.model = AnalogVideoModel::VhsPhys;
         self.recipe.export = keep_export;
         self.selected_preset_id = None;
         self.focus_pick_mode = false;

@@ -284,7 +284,6 @@ impl VhsPhysSession {
 /// Stateful `vhs-phys` stream: fixed active raster, sequential input timeline,
 /// three-frame output latency.
 pub(crate) struct VhsPhysStream {
-    params: VhsPhysParams,
     built: VhsPhysBuilt,
     session: Option<VhsPhysSession>,
     next_input: Option<u64>,
@@ -296,7 +295,6 @@ impl VhsPhysStream {
     pub(crate) fn new(params: &VhsPhysParams) -> Result<Self, String> {
         let built = build_params(params)?;
         Ok(Self {
-            params: params.clone(),
             built,
             session: None,
             next_input: None,
@@ -395,21 +393,45 @@ impl VhsPhysStream {
 
     /// Run a short stateless session around `frame_index` using copies of the
     /// single frame when no temporal neighbours are available (single-frame
-    /// helper / legacy one-shot API).
+    /// helper / still-photo render). Converts/downsamples the input frame once
+    /// and upsamples only the target output frame.
     pub(crate) fn process_single(&self, img: &ImageBuf, frame_index: u64) -> Result<ImageBuf, String> {
-        let mut temp = VhsPhysStream::new(&self.params)?;
+        if img.width == 0 || img.height == 0 {
+            return Err("vhs-phys cannot process an empty image".to_string());
+        }
+        let (aw, ah) = self.built.active_dims();
+        let frame = image_to_frame(img, aw, ah)?;
         let start = frame_index.saturating_sub(3);
         let end = frame_index.saturating_add(2);
-        for idx in start..=end {
-            for (source_index, image) in temp.push(img, idx)? {
-                if source_index == frame_index {
-                    return Ok(image);
+        let mut session = VhsPhysSession::from_built(&self.built, start);
+        let mut next_output = start;
+
+        for _idx in start..=end {
+            session.push(&frame);
+            while session.ready() > 0 {
+                let produced = session.try_process(1)?;
+                if produced.is_empty() {
+                    break;
+                }
+                for out_frame in produced {
+                    if next_output == frame_index {
+                        return frame_to_image(&out_frame, img.width, img.height);
+                    }
+                    next_output = next_output.wrapping_add(1);
                 }
             }
         }
-        for (source_index, image) in temp.finish()? {
-            if source_index == frame_index {
-                return Ok(image);
+        session.finish();
+        while session.ready() > 0 {
+            let produced = session.try_process(1)?;
+            if produced.is_empty() {
+                break;
+            }
+            for out_frame in produced {
+                if next_output == frame_index {
+                    return frame_to_image(&out_frame, img.width, img.height);
+                }
+                next_output = next_output.wrapping_add(1);
             }
         }
         Err(format!(

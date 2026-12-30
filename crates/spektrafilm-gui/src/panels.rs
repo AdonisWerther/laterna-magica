@@ -26,6 +26,7 @@ pub enum PanelAction {
     OpenVideoDialog,
     OpenVideoExportDialog,
     SwitchToPhotoMode,
+    SwitchToVideoMode,
 }
 
 /// Entry point for the modular right studio inspector panel.

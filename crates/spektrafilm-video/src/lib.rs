@@ -11,7 +11,7 @@
 //! photo defects) stay in [`spektrafilm_studio::StudioRecipe`]; only temporal
 //! motion lives in [`TemporalParams`].
 
-pub mod analog_video;
+pub use spektrafilm_studio::analog_video;
 pub mod color;
 pub mod ffmpeg;
 pub mod motion;
@@ -19,7 +19,7 @@ pub mod process;
 pub mod session;
 pub mod shutter;
 pub mod timeline;
-pub mod vhs_phys;
+pub use spektrafilm_studio::vhs_phys;
 
 pub use color::{
     RGB48LE_BYTES_PER_PIXEL, linear_rec2020_pixel_to_rgb48le, linear_rec2020_to_rgb48le,

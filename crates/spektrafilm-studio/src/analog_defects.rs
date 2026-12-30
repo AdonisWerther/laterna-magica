@@ -11,7 +11,9 @@ use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f64, to_f64};
 
 use crate::engine::FullFrameCoord;
-use crate::recipe::{DefectPolarity, LightLeakEdge, LightLeakParams, ScratchDustParams};
+use crate::recipe::{
+    DefectPolarity, LightLeakEdge, LightLeakMotionMode, LightLeakParams, ScratchDustParams,
+};
 
 // ============================================================================
 // Deterministic RNG & 2D FBM helpers
@@ -97,6 +99,168 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+#[inline]
+fn hash_1d(i: i64, seed: u64) -> f64 {
+    let h = splitmix64((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ seed);
+    ((h >> 40) as f64) * (1.0 / ((1u32 << 24) as f64))
+}
+
+#[inline]
+fn smooth_noise_1d(x: f64, seed: u64) -> f64 {
+    let i0 = x.floor() as i64;
+    let f = x - i0 as f64;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash_1d(i0, seed);
+    let b = hash_1d(i0 + 1, seed);
+    a + (b - a) * u
+}
+
+#[inline]
+fn fbm_1d(x: f64, seed: u64) -> f64 {
+    0.55 * smooth_noise_1d(x, seed)
+        + 0.30 * smooth_noise_1d(x * 2.07, seed ^ 0x91E1_0DA5)
+        + 0.15 * smooth_noise_1d(x * 4.13, seed ^ 0x3C6E_F372)
+}
+
+#[inline]
+fn sanitize_f32(v: f32, default: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        default
+    }
+}
+
+/// Evaluate a dynamic cinema light leak at `time_secs`, returning a static snapshot with
+/// continuous FBM cloud advection (`drift_offset`) and physical envelope modulation.
+/// When `motion_mode == LightLeakMotionMode::Static` or inactive, returns `base.clone()`.
+pub fn evaluate_light_leak_at_time(base: &LightLeakParams, time_secs: f64) -> LightLeakParams {
+    if !base.active || base.motion_mode == LightLeakMotionMode::Static {
+        return base.clone();
+    }
+    let speed = sanitize_f32(base.motion_speed, 1.0, 0.1, 4.0) as f64;
+    let amount = sanitize_f32(base.motion_amount, 0.75, 0.0, 1.0) as f64;
+    let phase = sanitize_f32(base.motion_phase_sec, 0.0, 0.0, 60.0) as f64;
+    let t_in = if time_secs.is_finite() {
+        time_secs.max(0.0)
+    } else {
+        0.0
+    };
+    let t = (t_in + phase) * speed;
+    let seed = base.seed;
+    let base_pos = sanitize_f32(base.position, 0.5, 0.0, 1.0) as f64;
+
+    let (int_mul, wid_mul, pos, warm_delta, spread_delta, drift_u, drift_v) = match base.motion_mode
+    {
+        LightLeakMotionMode::Static => unreachable!(),
+        LightLeakMotionMode::DoorSealDrift => {
+            let n_int = fbm_1d(t * 0.65, seed ^ 0x101);
+            let n_wid = fbm_1d(t * 0.45 + 11.3, seed ^ 0x202);
+            let n_pos = fbm_1d(t * 0.35 + 23.7, seed ^ 0x303);
+            let n_warm = fbm_1d(t * 0.50 + 37.1, seed ^ 0x404);
+            (
+                (1.0 + amount * (n_int - 0.5) * 1.45).clamp(0.15, 1.85),
+                (1.0 + amount * (n_wid - 0.5) * 0.55).clamp(0.45, 1.85),
+                (base_pos + amount * (n_pos - 0.5) * 0.36).clamp(0.0, 1.0),
+                amount * (n_warm - 0.5) * 0.45,
+                0.0,
+                t * 0.55 * (0.4 + 0.6 * amount),
+                t * 0.38 * (0.4 + 0.6 * amount),
+            )
+        }
+        LightLeakMotionMode::ReelPulse => {
+            let warp = 0.25 * fbm_1d(t * 0.4, seed ^ 0x505);
+            let wave = (0.5 - 0.5 * (std::f64::consts::TAU * (t * 1.35 + warp)).cos()).powf(1.6);
+            let slow_env = 0.65 + 0.55 * fbm_1d(t * 0.35 + 7.1, seed ^ 0x606);
+            (
+                ((1.0 - amount) + amount * (0.18 + 1.45 * wave * slow_env)).clamp(0.05, 2.2),
+                (1.0 + amount * (wave - 0.35) * 0.55).clamp(0.45, 1.9),
+                base_pos,
+                amount * (wave - 0.3) * 0.45,
+                amount * wave * 0.25,
+                t * 0.85 * amount,
+                (t * 0.45).sin() * 0.7 * amount,
+            )
+        }
+        LightLeakMotionMode::FilmBurnFlash => {
+            let slot_dur = 1.65_f64;
+            let cur_slot = (t / slot_dur).floor() as i64;
+            let trigger_prob = 0.55 + 0.35 * amount;
+            let mut flash = 0.0_f64;
+            let mut weight_sum = 0.0_f64;
+            let mut pos_sum = 0.0_f64;
+
+            for s in [cur_slot - 1, cur_slot] {
+                let s_seed = splitmix64(seed ^ (s as u64).wrapping_mul(0xD1B5_4A32_D192_ED03));
+                if hash_1d(s, s_seed ^ 0x710) < trigger_prob {
+                    let onset = (s as f64 + 0.05 + 0.60 * hash_1d(s, s_seed ^ 0x720)) * slot_dur;
+                    let dt = t - onset;
+                    if dt >= 0.0 {
+                        let attack = 0.04 + 0.07 * hash_1d(s, s_seed ^ 0x730);
+                        let decay = 0.18 + 0.30 * hash_1d(s, s_seed ^ 0x740);
+                        let peak_gain = 0.95 + 0.90 * hash_1d(s, s_seed ^ 0x750);
+                        let burst_pos = 0.15 + 0.70 * hash_1d(s, s_seed ^ 0x760);
+                        let env = if dt < attack {
+                            let x = (dt / attack).clamp(0.0, 1.0);
+                            x * x * (3.0 - 2.0 * x)
+                        } else {
+                            (-(dt - attack) / decay).exp()
+                        };
+                        let val = env * peak_gain;
+                        if val > flash {
+                            flash = val;
+                        }
+                        if val > 1e-4 {
+                            weight_sum += val;
+                            pos_sum += val * burst_pos;
+                        }
+                    }
+                }
+            }
+            let burst_pos = if weight_sum > 1e-5 {
+                pos_sum / weight_sum
+            } else {
+                base_pos
+            };
+            let base_floor = (1.0 - amount) * 0.85 + 0.06;
+            let pos_blend = (amount * flash.min(1.0) * 0.65).clamp(0.0, 1.0);
+            (
+                (base_floor + amount * flash * 1.45).clamp(0.04, 2.5),
+                (1.0 + amount * (flash * 0.75 - 0.15)).clamp(0.45, 2.0),
+                (base_pos * (1.0 - pos_blend) + burst_pos * pos_blend).clamp(0.0, 1.0),
+                amount * flash * 0.65,
+                amount * flash * 0.45,
+                t * 1.45 * (0.3 + 0.7 * amount),
+                t * 0.95 * (0.3 + 0.7 * amount),
+            )
+        }
+        LightLeakMotionMode::LightPiping => {
+            let n_surge = fbm_1d(t * 1.15, seed ^ 0x909);
+            let n_fine = fbm_1d(t * 2.8 + 11.0, seed ^ 0xA0A);
+            (
+                (1.0 + amount * ((0.7 * n_surge + 0.3 * n_fine - 0.45) * 1.35)).clamp(0.10, 2.2),
+                (1.0 + amount * (n_surge - 0.45) * 0.50).clamp(0.45, 1.9),
+                (base_pos + t * 0.28 * amount).rem_euclid(1.0),
+                amount * (n_fine - 0.5) * 0.35,
+                0.0,
+                t * 0.45 * amount,
+                t * 2.10 * (0.35 + 0.65 * amount),
+            )
+        }
+    };
+
+    let mut out = base.clone();
+    out.motion_mode = LightLeakMotionMode::Static;
+    out.intensity = (sanitize_f32(base.intensity, 0.55, 0.0, 2.0) * int_mul as f32).clamp(0.0, 2.0);
+    out.width = (sanitize_f32(base.width, 0.28, 0.05, 0.85) * wid_mul as f32).clamp(0.05, 0.85);
+    out.position = (pos as f32).clamp(0.0, 1.0);
+    out.warmth = (sanitize_f32(base.warmth, -0.15, -1.0, 1.0) + warm_delta as f32).clamp(-1.0, 1.0);
+    out.flare_spread =
+        (sanitize_f32(base.flare_spread, 0.25, 0.0, 1.0) + spread_delta as f32).clamp(0.0, 1.0);
+    out.drift_offset = [drift_u as f32, drift_v as f32];
+    out
+}
+
 // ============================================================================
 // 1. Pre-Film Spectral Camera Light Leaks
 // ============================================================================
@@ -110,10 +274,25 @@ pub fn apply_light_leaks(
     if !params.active || img.width == 0 || img.height == 0 {
         return img.clone();
     }
+    if params.motion_mode != LightLeakMotionMode::Static {
+        let evaluated = evaluate_light_leak_at_time(params, 0.0);
+        return apply_light_leaks(img, &evaluated, coord);
+    }
     let intensity = params.intensity.clamp(0.0, 2.0) as f64;
     if intensity <= 1e-5 {
         return img.clone();
     }
+
+    let drift_u = if params.drift_offset[0].is_finite() {
+        params.drift_offset[0]
+    } else {
+        0.0
+    };
+    let drift_v = if params.drift_offset[1].is_finite() {
+        params.drift_offset[1]
+    } else {
+        0.0
+    };
 
     let w = img.width;
     let h = img.height;
@@ -162,9 +341,13 @@ pub fn apply_light_leaks(
             let gx = (x as u32 + coord.origin_x) as f32 + 0.5;
             let u = gx * inv_full_w;
 
-            // Multi-octave organic FBM warp
-            let n1 = fbm_4oct(u * 3.2 + noise_ox, v * 3.2 + noise_oy, seed);
-            let n2 = fbm_4oct(u * 6.5 - noise_oy * 0.5, v * 6.5 + noise_ox * 0.5, seed ^ 0x7711);
+            // Multi-octave organic FBM warp (with continuous advection for animated video leaks)
+            let n1 = fbm_4oct(u * 3.2 + noise_ox + drift_u, v * 3.2 + noise_oy + drift_v, seed);
+            let n2 = fbm_4oct(
+                u * 6.5 - noise_oy * 0.5 - drift_v * 0.65,
+                v * 6.5 + noise_ox * 0.5 + drift_u * 0.65,
+                seed ^ 0x7711,
+            );
             let warp = (n1 - 0.5) * 0.24 * rough;
             let cloud = 1.0 - rough * 0.62 + rough * 0.92 * (0.65 * n1 + 0.35 * n2);
 
@@ -798,5 +981,81 @@ mod tests {
             missing, 0,
             "spatial grid missed {missing} primitive-pixel hits on ultra-tall panorama (aspect=0.20)"
         );
+    }
+
+    #[test]
+    fn dynamic_light_leaks_static_mode_is_identity() {
+        let base = LightLeakParams {
+            active: true,
+            preset_id: "test".to_string(),
+            edge: LightLeakEdge::Right,
+            intensity: 0.72,
+            position: 0.48,
+            width: 0.30,
+            motion_mode: LightLeakMotionMode::Static,
+            ..LightLeakParams::default()
+        };
+        let evaluated = evaluate_light_leak_at_time(&base, 2.5);
+        assert_eq!(evaluated.intensity, base.intensity);
+        assert_eq!(evaluated.width, base.width);
+        assert_eq!(evaluated.position, base.position);
+        assert_eq!(evaluated.drift_offset, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn dynamic_light_leaks_all_modes_vary_over_time_and_stay_finite() {
+        let mut base_img = ImageBuf::new(64, 48);
+        for px in base_img.data.chunks_exact_mut(3) {
+            px[0] = from_f64(0.18);
+            px[1] = from_f64(0.18);
+            px[2] = from_f64(0.18);
+        }
+        let coord = FullFrameCoord::full(64, 48);
+        for mode in [
+            LightLeakMotionMode::DoorSealDrift,
+            LightLeakMotionMode::ReelPulse,
+            LightLeakMotionMode::FilmBurnFlash,
+            LightLeakMotionMode::LightPiping,
+        ] {
+            let params = LightLeakParams {
+                active: true,
+                preset_id: "dyn".to_string(),
+                edge: LightLeakEdge::Right,
+                intensity: 0.85,
+                position: 0.5,
+                width: 0.36,
+                motion_mode: mode,
+                motion_speed: 1.2,
+                motion_amount: 0.9,
+                seed: 1337,
+                ..LightLeakParams::default()
+            };
+            let p0 = evaluate_light_leak_at_time(&params, 0.0);
+            let p0_repeat = evaluate_light_leak_at_time(&params, 0.0);
+            assert_eq!(p0.drift_offset, p0_repeat.drift_offset);
+            assert_eq!(p0.intensity, p0_repeat.intensity);
+
+            let out0 = apply_light_leaks(&base_img, &p0, coord);
+            let mut max_delta = 0.0_f64;
+            for step in 1..=8 {
+                let t = step as f64 * 0.35;
+                let pt = evaluate_light_leak_at_time(&params, t);
+                let out_t = apply_light_leaks(&base_img, &pt, coord);
+                let mut sum_diff = 0.0_f64;
+                for (a, b) in out0.data.iter().zip(out_t.data.iter()) {
+                    let av = to_f64(*a);
+                    let bv = to_f64(*b);
+                    assert!(bv.is_finite(), "non-finite output for mode {mode:?} at t={t}");
+                    sum_diff += (av - bv).abs();
+                }
+                if sum_diff > max_delta {
+                    max_delta = sum_diff;
+                }
+            }
+            assert!(
+                max_delta > 1.0,
+                "mode {mode:?} should visibly animate across frames (max_delta={max_delta})"
+            );
+        }
     }
 }

@@ -32,9 +32,9 @@ fn test_video_state_trim_range_and_configs() {
     use spektrafilm_video::{AudioMode, Rational, VideoInfo};
 
     let mut video = VideoUiState::default();
-    assert_eq!(
-        video.temporal.analog_video.model,
-        spektrafilm_video::AnalogVideoModel::VhsPhys
+    assert!(
+        !video.temporal.analog_video.enabled,
+        "VideoUiState leaves temporal.analog_video disabled so StudioRecipe.analog_video is single source of truth"
     );
     assert_eq!(video.trim_range().start_frame, 0);
     assert_eq!(video.trim_range().frame_count, None);

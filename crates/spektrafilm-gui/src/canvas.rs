@@ -81,8 +81,7 @@ pub fn show_canvas(
 
     // Interactive Vintage Bokeh focus-point picking (Focus-Pick button or Shift+Click)
     let shift_held = ui.input(|i| i.modifiers.shift);
-    let can_pick_focus = state.media_mode == MediaMode::Photo
-        && state.recipe.vintage_bokeh.active
+    let can_pick_focus = state.recipe.vintage_bokeh.active
         && (state.focus_pick_mode || shift_held);
     if can_pick_focus && response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);

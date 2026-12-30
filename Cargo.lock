@@ -4161,6 +4161,7 @@ dependencies = [
  "image 0.25.10",
  "img-parts",
  "kamadak-exif",
+ "ntsc-rs",
  "rawler",
  "rayon",
  "rustfft",
@@ -4172,7 +4173,9 @@ dependencies = [
  "spektrafilm-math",
  "spektrafilm-model",
  "tiff 0.10.3",
+ "toml 0.9.12+spec-1.1.0",
  "tracing",
+ "vhsphys-core",
  "zip",
 ]
 
@@ -4181,16 +4184,13 @@ name = "spektrafilm-video"
 version = "1.0.3"
 dependencies = [
  "anyhow",
- "ntsc-rs",
  "rayon",
  "serde",
  "serde_json",
  "spektrafilm-core",
  "spektrafilm-math",
  "spektrafilm-studio",
- "toml 0.9.12+spec-1.1.0",
  "tracing",
- "vhsphys-core",
 ]
 
 [[package]]

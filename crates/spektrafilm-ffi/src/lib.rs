@@ -984,7 +984,7 @@ mod tests {
         assert_eq!(cat["bokeh_presets"].as_array().unwrap().len(), 6);
         assert_eq!(cat["bokeh_presets"][0]["id"], "off");
         assert_eq!(cat["ca_presets"].as_array().unwrap().len(), 5);
-        assert_eq!(cat["light_leak_presets"].as_array().unwrap().len(), 6);
+        assert_eq!(cat["light_leak_presets"].as_array().unwrap().len(), 8);
         assert_eq!(cat["scratch_presets"].as_array().unwrap().len(), 5);
 
         load_image_into_session(&src_png, 48, WorkingColorSpace::AdobeRgb).expect("load photo");

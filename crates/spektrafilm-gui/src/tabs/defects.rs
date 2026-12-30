@@ -1,7 +1,7 @@
 use egui::{RichText, Ui};
 use spektrafilm_studio::{
-    DefectPolarity, LightLeakEdge, fresh_random_seed, light_leak_presets, scratch_presets, tr,
-    tr_catalog,
+    DefectPolarity, LightLeakEdge, LightLeakMotionMode, fresh_random_seed, light_leak_presets,
+    scratch_presets, tr, tr_catalog,
 };
 
 use crate::components::{pill_button, section_card, studio_slider_f32};
@@ -16,6 +16,14 @@ const LEAK_EDGES: &[(LightLeakEdge, &str)] = &[
     (LightLeakEdge::CornerBottomRight, "defects.edge_br"),
     (LightLeakEdge::VerticalHingeBand, "defects.edge_hinge"),
     (LightLeakEdge::SprocketEdge, "defects.edge_sprocket"),
+];
+
+const LEAK_MOTION_MODES: &[(LightLeakMotionMode, &str)] = &[
+    (LightLeakMotionMode::Static, "defects.leak_motion_static"),
+    (LightLeakMotionMode::DoorSealDrift, "defects.leak_motion_drift"),
+    (LightLeakMotionMode::ReelPulse, "defects.leak_motion_pulse"),
+    (LightLeakMotionMode::FilmBurnFlash, "defects.leak_motion_burn"),
+    (LightLeakMotionMode::LightPiping, "defects.leak_motion_piping"),
 ];
 
 const POLARITIES: &[(DefectPolarity, &str)] = &[
@@ -120,6 +128,68 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 if studio_slider_f32(ui, &theme, tr(lang, "defects.leaks_roughness"), &mut ll.organic_roughness, 0.0..=1.0, 0.55, 2, "", tr(lang, "defects.leaks_roughness_tip")) {
                     ll.preset_id = "custom".to_string();
                     changed = true;
+                }
+
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(tr(lang, "defects.leaks_motion_label"))
+                        .small()
+                        .color(theme.c_muted()),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                    for &(mode, key) in LEAK_MOTION_MODES {
+                        if pill_button(ui, &theme, tr(lang, key), ll.motion_mode == mode).clicked() {
+                            ll.motion_mode = mode;
+                            ll.preset_id = "custom".to_string();
+                            changed = true;
+                        }
+                    }
+                });
+                if ll.motion_mode != LightLeakMotionMode::Static {
+                    ui.add_space(4.0);
+                    if studio_slider_f32(
+                        ui,
+                        &theme,
+                        tr(lang, "defects.leaks_motion_speed"),
+                        &mut ll.motion_speed,
+                        0.1..=4.0,
+                        1.0,
+                        2,
+                        "×",
+                        tr(lang, "defects.leaks_motion_speed_tip"),
+                    ) {
+                        ll.preset_id = "custom".to_string();
+                        changed = true;
+                    }
+                    if studio_slider_f32(
+                        ui,
+                        &theme,
+                        tr(lang, "defects.leaks_motion_amount"),
+                        &mut ll.motion_amount,
+                        0.0..=1.0,
+                        0.75,
+                        2,
+                        "",
+                        tr(lang, "defects.leaks_motion_amount_tip"),
+                    ) {
+                        ll.preset_id = "custom".to_string();
+                        changed = true;
+                    }
+                    if studio_slider_f32(
+                        ui,
+                        &theme,
+                        tr(lang, "defects.leaks_motion_phase"),
+                        &mut ll.motion_phase_sec,
+                        0.0..=10.0,
+                        0.0,
+                        2,
+                        " s",
+                        tr(lang, "defects.leaks_motion_phase_tip"),
+                    ) {
+                        ll.preset_id = "custom".to_string();
+                        changed = true;
+                    }
                 }
             }
         },

@@ -181,20 +181,45 @@ fn resolve_frame_base_color(
     }
 }
 
-/// Apply a simulated physical photo paper border/frame around `img` in linear `ITU-R BT.2020`.
-/// Never downscales photo pixels; obeys `Cover` (1:1 center-crop) and `Contain` (100% uncropped
-/// photo with peak-RAM expansion safety guard).
-pub fn apply_paper_frame(
-    img: &ImageBuf,
+/// Computed pixel geometry for a framed photograph (shared by dimension queries and rendering).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaperFrameLayout {
+    pub crop_x: u32,
+    pub crop_y: u32,
+    pub win_w: u32,
+    pub win_h: u32,
+    pub left_m: u32,
+    pub right_m: u32,
+    pub top_m: u32,
+    pub bottom_m: u32,
+    pub out_w: u32,
+    pub out_h: u32,
+}
+
+/// Compute the exact crop window, paper margins, and final output dimensions for `params`.
+/// When `even_output_dims` is true (e.g. `yuv420p` video encoding), adds 1 px to the right/bottom
+/// paper margin as needed so both output dimensions are even without touching photo pixels.
+pub fn compute_paper_frame_layout(
+    src_w: u32,
+    src_h: u32,
     params: &PaperFrameParams,
-    paper_base_rec2020: Option<[f64; 3]>,
-) -> ImageBuf {
-    if !params.active || img.width == 0 || img.height == 0 {
-        return img.clone();
+    even_output_dims: bool,
+) -> PaperFrameLayout {
+    if !params.active || src_w == 0 || src_h == 0 {
+        return PaperFrameLayout {
+            crop_x: 0,
+            crop_y: 0,
+            win_w: src_w,
+            win_h: src_h,
+            left_m: 0,
+            right_m: 0,
+            top_m: 0,
+            bottom_m: 0,
+            out_w: src_w,
+            out_h: src_h,
+        };
     }
 
-    let src_w = img.width;
-    let src_h = img.height;
     let thickness = if params.border_thickness.is_finite() {
         params.border_thickness.clamp(0.0, 0.35) as f64
     } else {
@@ -204,16 +229,6 @@ pub fn apply_paper_frame(
         params.bottom_chin_extra.clamp(0.0, 0.35) as f64
     } else {
         0.0
-    };
-    let texture_amt = if params.paper_texture.is_finite() {
-        params.paper_texture.clamp(0.0, 1.0) as f64
-    } else {
-        0.35
-    };
-    let bevel_amt = if params.inner_bevel.is_finite() {
-        params.inner_bevel.clamp(0.0, 1.0) as f64
-    } else {
-        0.35
     };
 
     let (win_aspect_opt, outer_aspect_opt) = target_window_and_outer_aspect(params.aspect_ratio);
@@ -256,25 +271,27 @@ pub fn apply_paper_frame(
             };
 
             let src_pixels = (src_w as f64) * (src_h as f64);
-            let max_pixels = (src_pixels * MAX_CONTAIN_EXPANSION_RATIO).min(MAX_CONTAIN_TOTAL_PIXELS);
+            let max_pixels =
+                (src_pixels * MAX_CONTAIN_EXPANSION_RATIO).min(MAX_CONTAIN_TOTAL_PIXELS);
             let desired_pixels = desired_w * desired_h;
 
-            let (final_w, final_h) = if desired_pixels > max_pixels && desired_pixels > base_w * base_h {
-                // Clamp only the extra aspect-padding margin above base_w/base_h, keeping 100% of photo intact
-                let extra_w = (desired_w - base_w).max(0.0);
-                let extra_h = (desired_h - base_h).max(0.0);
-                if extra_w > 0.0 {
-                    let allowed_w = (max_pixels / base_h.max(1.0)).max(base_w).min(desired_w);
-                    (allowed_w.floor(), base_h)
-                } else if extra_h > 0.0 {
-                    let allowed_h = (max_pixels / base_w.max(1.0)).max(base_h).min(desired_h);
-                    (base_w, allowed_h.floor())
+            let (final_w, final_h) =
+                if desired_pixels > max_pixels && desired_pixels > base_w * base_h {
+                    // Clamp only the extra aspect-padding margin above base_w/base_h, keeping 100% of photo intact
+                    let extra_w = (desired_w - base_w).max(0.0);
+                    let extra_h = (desired_h - base_h).max(0.0);
+                    if extra_w > 0.0 {
+                        let allowed_w = (max_pixels / base_h.max(1.0)).max(base_w).min(desired_w);
+                        (allowed_w.floor(), base_h)
+                    } else if extra_h > 0.0 {
+                        let allowed_h = (max_pixels / base_w.max(1.0)).max(base_h).min(desired_h);
+                        (base_w, allowed_h.floor())
+                    } else {
+                        (base_w, base_h)
+                    }
                 } else {
-                    (base_w, base_h)
-                }
-            } else {
-                (desired_w, desired_h)
-            };
+                    (desired_w, desired_h)
+                };
 
             let add_w = (final_w as u32).saturating_sub(win_w + left_m + right_m);
             let add_h = (final_h as u32).saturating_sub(win_h + top_m + bottom_m);
@@ -300,8 +317,89 @@ pub fn apply_paper_frame(
         MAX_CONTAIN_TOTAL_PIXELS,
     );
 
-    let out_w = win_w.saturating_add(left_m).saturating_add(right_m).max(1);
-    let out_h = win_h.saturating_add(top_m).saturating_add(bottom_m).max(1);
+    let mut out_w = win_w.saturating_add(left_m).saturating_add(right_m).max(1);
+    let mut out_h = win_h.saturating_add(top_m).saturating_add(bottom_m).max(1);
+    if even_output_dims {
+        if out_w % 2 == 1 {
+            right_m = right_m.saturating_add(1);
+            out_w = out_w.saturating_add(1);
+        }
+        if out_h % 2 == 1 {
+            bottom_m = bottom_m.saturating_add(1);
+            out_h = out_h.saturating_add(1);
+        }
+    }
+
+    PaperFrameLayout {
+        crop_x,
+        crop_y,
+        win_w,
+        win_h,
+        left_m,
+        right_m,
+        top_m,
+        bottom_m,
+        out_w,
+        out_h,
+    }
+}
+
+/// Return the outer framed `(width, height)` for an inner image of `(src_w, src_h)`.
+pub fn framed_dimensions(
+    src_w: u32,
+    src_h: u32,
+    params: &PaperFrameParams,
+    even_output_dims: bool,
+) -> (u32, u32) {
+    let layout = compute_paper_frame_layout(src_w, src_h, params, even_output_dims);
+    (layout.out_w, layout.out_h)
+}
+
+/// Apply a simulated physical photo paper border/frame around `img` in linear `ITU-R BT.2020`.
+/// Never downscales photo pixels; obeys `Cover` (1:1 center-crop) and `Contain` (100% uncropped
+/// photo with peak-RAM expansion safety guard).
+pub fn apply_paper_frame(
+    img: &ImageBuf,
+    params: &PaperFrameParams,
+    paper_base_rec2020: Option<[f64; 3]>,
+) -> ImageBuf {
+    apply_paper_frame_with_options(img, params, paper_base_rec2020, false)
+}
+
+/// Same as [`apply_paper_frame`], optionally padding outer paper margins by 1 px so output
+/// dimensions are even for `yuv420p` video encoding.
+pub fn apply_paper_frame_with_options(
+    img: &ImageBuf,
+    params: &PaperFrameParams,
+    paper_base_rec2020: Option<[f64; 3]>,
+    even_output_dims: bool,
+) -> ImageBuf {
+    if !params.active || img.width == 0 || img.height == 0 {
+        return img.clone();
+    }
+
+    let texture_amt = if params.paper_texture.is_finite() {
+        params.paper_texture.clamp(0.0, 1.0) as f64
+    } else {
+        0.35
+    };
+    let bevel_amt = if params.inner_bevel.is_finite() {
+        params.inner_bevel.clamp(0.0, 1.0) as f64
+    } else {
+        0.35
+    };
+
+    let PaperFrameLayout {
+        crop_x,
+        crop_y,
+        win_w,
+        win_h,
+        left_m,
+        top_m,
+        out_w,
+        out_h,
+        ..
+    } = compute_paper_frame_layout(img.width, img.height, params, even_output_dims);
     let base_rgb = resolve_frame_base_color(params, paper_base_rec2020);
     let outer_long = out_w.max(out_h).max(1) as f64;
     let seed = params.seed;
@@ -514,4 +612,35 @@ pub fn clamp_margins_to_pixel_budget(
     *right = ((*right as f64) * s).floor() as u32;
     *top = ((*top as f64) * s).floor() as u32;
     *bottom = ((*bottom as f64) * s).floor() as u32;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn framed_dimensions_matches_apply_paper_frame_and_enforces_even_dims() {
+        for (w, h) in [(120u32, 80u32), (121, 81), (95, 130)] {
+            let img = ImageBuf::new(w, h);
+            for aspect in [
+                FrameAspectRatio::Original,
+                FrameAspectRatio::Polaroid600,
+                FrameAspectRatio::InstaxMini,
+                FrameAspectRatio::InstaxWide,
+            ] {
+                let params = PaperFrameParams {
+                    active: true,
+                    aspect_ratio: aspect,
+                    border_thickness: 0.055,
+                    bottom_chin_extra: 0.14,
+                    ..PaperFrameParams::default()
+                };
+                let (ew, eh) = framed_dimensions(w, h, &params, true);
+                assert_eq!(ew % 2, 0, "expected even width for {w}x{h} {aspect:?}");
+                assert_eq!(eh % 2, 0, "expected even height for {w}x{h} {aspect:?}");
+                let rendered = apply_paper_frame_with_options(&img, &params, None, true);
+                assert_eq!((rendered.width, rendered.height), (ew, eh));
+            }
+        }
+    }
 }

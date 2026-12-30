@@ -80,7 +80,18 @@ fn make_all_active_test_state() -> StudioAppState {
     state.depth_map_name = Some("portrait_depth_map_01.png".to_string());
     state.recipe.chromatic_aberration.active = true;
     state.recipe.analog_defects.light_leaks.active = true;
+    state.recipe.analog_defects.light_leaks.motion_mode =
+        spektrafilm_studio::LightLeakMotionMode::FilmBurnFlash;
     state.recipe.analog_defects.scratches.active = true;
+    state.recipe.analog_video.enabled = true;
+    state.recipe.analog_video.model = spektrafilm_studio::AnalogVideoModel::VhsPhys;
+    state.recipe.analog_video.vhs_phys.preset = spektrafilm_studio::VhsPhysPreset::DirtyHeads;
+    state.recipe.analog_video.vhs_phys.standard = spektrafilm_studio::VhsPhysStandard::Pal;
+    state.recipe.analog_video.vhs_phys.camera_tube = spektrafilm_studio::TubeKind::Plumbicon;
+    state.recipe.analog_video.vhs_phys.extra_toml = "[tape]\npasses = 2".to_string();
+    state.recipe.analog_video.tape.enabled = true;
+    state.recipe.analog_video.crt.enabled = true;
+    state.recipe.analog_video.crt.aperture_grille = 0.4;
     state.recipe.lut.lut_id = Some("lumix_s9_sample".to_string());
     state.recipe.lut.lut_name = Some("Lumix_S9_RealTime_Teal_Amber.cube".to_string());
     state.recipe.reference_grade.active = true;
@@ -180,21 +191,10 @@ fn make_all_active_test_state() -> StudioAppState {
     state.video.temporal.film_shutter.enabled = true;
     state.video.temporal.film_breath.enabled = true;
     state.video.temporal.gate_weave.enabled = true;
+    state.media_mode = spektrafilm_gui::state::MediaMode::Video;
     state.video.temporal.film_damage.enabled = true;
+    state.video.temporal.film_damage.polarity = spektrafilm_studio::DefectPolarity::Mixed;
     state.video.temporal.film_damage.transport.enabled = true;
-    state.video.temporal.analog_video.enabled = true;
-    state.video.temporal.analog_video.model = spektrafilm_video::AnalogVideoModel::VhsPhys;
-    state.video.temporal.analog_video.vhs_phys.preset =
-        spektrafilm_video::VhsPhysPreset::DirtyHeads;
-    state.video.temporal.analog_video.vhs_phys.standard =
-        spektrafilm_video::VhsPhysStandard::Pal;
-    state.video.temporal.analog_video.vhs_phys.camera_tube =
-        spektrafilm_video::TubeKind::Plumbicon;
-    state.video.temporal.analog_video.vhs_phys.extra_toml =
-        "[tape]\npasses = 2".to_string();
-    state.video.temporal.analog_video.tape.enabled = true;
-    state.video.temporal.analog_video.crt.enabled = true;
-    state.video.temporal.analog_video.crt.aperture_grille = 0.4;
     state
 }
 
@@ -303,6 +303,58 @@ fn test_right_inspector_never_overflows_window_across_all_tabs_and_sizes() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn test_video_tab_with_photo_mode_and_analog_video_never_overflows() {
+    let ctx = egui::Context::default();
+    let mut state = make_all_active_test_state();
+    state.media_mode = spektrafilm_gui::state::MediaMode::Photo;
+    state.active_tab = InspectorTab::Video;
+    state.theme.glass_ui = true;
+    state.recipe.analog_video.model = spektrafilm_studio::AnalogVideoModel::NtscRs;
+    state.recipe.analog_video.enabled = true;
+    state.recipe.analog_video.crt.enabled = true;
+    state.recipe.analog_video.crt.aperture_grille = 0.5;
+    for &lang in AppLanguage::EXPLICIT {
+        state.theme.language = lang;
+        theme::apply_studio_theme(&ctx, &state.theme);
+        let win_w = 680.0_f32;
+        let win_h = 480.0_f32;
+        let mut used_max_x = 0.0_f32;
+        for _ in 0..3 {
+            let raw_input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(win_w, win_h))),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw_input, |ctx| {
+                let theme_cfg = state.theme.clone();
+                let resp = egui::Area::new(egui::Id::new("glass_inspector_photo_vhs"))
+                    .fixed_pos(Pos2::new(win_w - 298.0, 56.0))
+                    .order(egui::Order::Middle)
+                    .show(ctx, |ui| {
+                        Frame::new()
+                            .fill(theme_cfg.c_panel_surface())
+                            .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(10, 10))
+                            .show(ui, |ui| {
+                                ui.set_max_width(268.0);
+                                ui.set_width(268.0);
+                                let _ = show_right_panel(ui, &mut state);
+                                ui.min_rect().right()
+                            })
+                            .inner
+                    });
+                used_max_x = resp.inner;
+            });
+        }
+        assert!(
+            used_max_x <= win_w + 2.0,
+            "lang={} Photo+VHS Video tab overflowed: {used_max_x:.1} > {win_w:.1}",
+            lang.code()
+        );
     }
 }
 

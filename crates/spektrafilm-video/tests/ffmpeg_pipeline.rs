@@ -166,6 +166,7 @@ fn active_motion() -> TemporalParams {
             period_jitter: true,
             amount_jitter: true,
             freeze: false,
+            polarity: Default::default(),
             transport: Default::default(),
             dust: DamageLayerParams {
                 enabled: true,
@@ -559,6 +560,7 @@ fn phase_b_clip_renders_with_shutter_direct_scan_and_transport_damage() {
             period_jitter: true,
             amount_jitter: true,
             freeze: false,
+            polarity: Default::default(),
             transport: TransportDefectParams {
                 enabled: true,
                 scratch_lifetime_frames: 4,

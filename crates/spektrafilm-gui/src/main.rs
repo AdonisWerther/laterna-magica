@@ -21,7 +21,7 @@ use spektrafilm_gui::export_dialog::{self, DialogAction};
 use spektrafilm_gui::histogram::PreviewHistogram;
 use spektrafilm_gui::panels::{self, PanelAction};
 use spektrafilm_gui::state::{
-    CompareMode, DroppedFileKind, InspectorTab, MediaMode, StudioAppState, classify_dropped_file,
+    CompareMode, DroppedFileKind, MediaMode, StudioAppState, classify_dropped_file,
 };
 use spektrafilm_gui::theme::{self, StudioThemeConfig};
 use spektrafilm_gui::video_transport::{self, VideoTransportAction};
@@ -187,6 +187,7 @@ struct SpektrafilmStudioApp {
     busy_export: bool,
     cancel_export: Arc<AtomicBool>,
     video_tex: Option<TextureHandle>,
+    video_histogram: Option<PreviewHistogram>,
     video_preview_slot: Arc<(Mutex<Option<VideoPreviewRequest>>, Condvar)>,
     video_preview_gen: u64,
     video_preview_cancel: Arc<AtomicBool>,
@@ -352,6 +353,10 @@ impl SpektrafilmStudioApp {
                                     req.config.range.frame_count,
                                     req.config.max_dim,
                                     format!("{:?}", req.config.backend),
+                                    req.config
+                                        .second_exposure
+                                        .as_ref()
+                                        .map(|b| (b.width, b.height, Arc::as_ptr(b) as usize)),
                                 ))
                                 .unwrap_or_default();
                                 if cached_key.as_deref() != Some(key.as_str())
@@ -461,6 +466,10 @@ impl SpektrafilmStudioApp {
                                     req.config.max_dim,
                                     format!("{:?}", req.config.backend),
                                     &req.config.ffmpeg_dir,
+                                    req.config
+                                        .second_exposure
+                                        .as_ref()
+                                        .map(|b| (b.width, b.height, Arc::as_ptr(b) as usize)),
                                 ))
                                 .unwrap_or_default();
                                 if cached_key.as_deref() != Some(key.as_str())
@@ -607,6 +616,7 @@ impl SpektrafilmStudioApp {
             busy_export: false,
             cancel_export: Arc::new(AtomicBool::new(false)),
             video_tex: None,
+            video_histogram: None,
             video_preview_slot,
             video_preview_gen: 0,
             video_preview_cancel: Arc::new(AtomicBool::new(false)),
@@ -718,15 +728,26 @@ impl SpektrafilmStudioApp {
         }
     }
 
-    fn pick_photo_file(&mut self, ctx: &egui::Context) {
+    fn pick_media_file(&mut self, ctx: &egui::Context) {
         let lang = self.state.lang();
         if let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                tr(lang, "dialog.filter_all_media"),
+                &[
+                    "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3",
+                    "nef", "orf", "mp4", "mov", "mkv", "webm", "m4v", "avi",
+                ],
+            )
             .add_filter(
                 tr(lang, "dialog.filter_photos_raw"),
                 &[
                     "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw",
                     "cr2", "cr3", "nef", "orf",
                 ],
+            )
+            .add_filter(
+                tr(lang, "dialog.filter_video"),
+                &["mp4", "mov", "mkv", "webm", "m4v", "avi"],
             )
             .pick_file()
         {
@@ -770,6 +791,9 @@ impl SpektrafilmStudioApp {
             start_frame: trim_in,
             frame_count: Some(trim_out.saturating_sub(trim_in).max(1)),
         };
+        if self.state.recipe.double_exposure.active {
+            config.second_exposure = self.second_exposure_preview.clone();
+        }
         self.playback.generation = self.playback.generation.wrapping_add(1);
         let generation = self.playback.generation;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -901,7 +925,6 @@ impl SpektrafilmStudioApp {
     fn open_video(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.stop_playback(false);
         self.state.media_mode = MediaMode::Video;
-        self.state.active_tab = InspectorTab::Video;
         self.state.video.loading = true;
         self.state.video.error = None;
         self.state.video.info = None;
@@ -919,6 +942,7 @@ impl SpektrafilmStudioApp {
         self.video_preview_gen = self.video_preview_gen.wrapping_add(1);
         self.video_preview_cancel.store(true, Ordering::Relaxed);
         self.video_tex = None;
+        self.video_histogram = None;
         self.video_last_dirty_at = None;
         let fname = path
             .file_name()
@@ -960,12 +984,16 @@ impl SpektrafilmStudioApp {
         self.video_preview_cancel = cancel.clone();
         self.video_preview_gen = self.video_preview_gen.wrapping_add(1);
         let generation = self.video_preview_gen;
+        let mut config = self.state.video.preview_config();
+        if self.state.recipe.double_exposure.active {
+            config.second_exposure = self.second_exposure_preview.clone();
+        }
         let req = VideoPreviewRequest {
             generation,
             path,
             frame: self.state.video.frame,
             recipe: self.state.recipe.clone(),
-            config: self.state.video.preview_config(),
+            config,
             engine: self.engine.clone(),
             store: self.state.store.clone(),
             cancel,
@@ -996,7 +1024,13 @@ impl SpektrafilmStudioApp {
         }
         self.stop_playback(true);
         let recipe = self.state.recipe.clone();
-        let config = self.state.video.export_config();
+        let mut config = self.state.video.export_config();
+        if recipe.double_exposure.active {
+            config.second_exposure = self
+                .second_exposure_loaded
+                .as_ref()
+                .map(|l| Arc::new(l.linear_rec2020.clone()));
+        }
         let engine = self.engine.clone();
         let store = self.state.store.clone();
         let tx = self.tx.clone();
@@ -1497,9 +1531,6 @@ impl SpektrafilmStudioApp {
                 } => {
                     self.stop_playback(false);
                     self.state.media_mode = MediaMode::Photo;
-                    if self.state.active_tab == InspectorTab::Video {
-                        self.state.active_tab = InspectorTab::Film;
-                    }
                     self.state.current_image_path = Some(path.clone());
                     self.state.image_dims = Some((
                         loaded.metadata.original_width,
@@ -1666,6 +1697,7 @@ impl SpektrafilmStudioApp {
                     backend,
                 } => {
                     if generation == self.video_preview_gen && !self.playback.playing {
+                        self.video_histogram = Some(PreviewHistogram::from_color_image(&image));
                         self.set_video_preview_texture(ctx, image);
                         self.state.video.preview_busy = false;
                         self.state.video.preview_error = None;
@@ -1689,6 +1721,7 @@ impl SpektrafilmStudioApp {
                     backend,
                 } => {
                     if generation == self.playback.generation && self.playback.playing {
+                        self.video_histogram = Some(PreviewHistogram::from_color_image(&image));
                         self.set_video_preview_texture(ctx, image);
                         self.state.video.frame = frame;
                         self.state.video.preview_busy = false;
@@ -1782,19 +1815,11 @@ impl SpektrafilmStudioApp {
             );
             ui.add_space(4.0);
 
-            if pill_button(ui, theme_cfg, tr(lang, "app.open"), false).clicked() {
-                self.pick_photo_file(ctx);
-            }
-            if pill_button(
-                ui,
-                theme_cfg,
-                tr(lang, "app.open_video"),
-                self.state.media_mode == MediaMode::Video,
-            )
-            .on_hover_text(tr(lang, "app.open_video_tip"))
-            .clicked()
+            if pill_button(ui, theme_cfg, tr(lang, "app.open"), false)
+                .on_hover_text(tr(lang, "app.open_media_tip"))
+                .clicked()
             {
-                self.handle_panel_action(PanelAction::OpenVideoDialog, ctx);
+                self.pick_media_file(ctx);
             }
             if pill_button(ui, theme_cfg, tr(lang, "app.batch"), false).clicked() {
                 self.state.show_batch_dialog = true;
@@ -2266,8 +2291,12 @@ impl SpektrafilmStudioApp {
             PanelAction::SwitchToPhotoMode => {
                 self.stop_playback(false);
                 self.state.media_mode = MediaMode::Photo;
-                if self.state.active_tab == InspectorTab::Video {
-                    self.state.active_tab = InspectorTab::Film;
+            }
+            PanelAction::SwitchToVideoMode => {
+                if self.state.video.path.is_some() {
+                    self.state.media_mode = MediaMode::Video;
+                    self.state.video.preview_dirty = true;
+                    self.state.video.force_preview = true;
                 }
             }
         }
@@ -2317,11 +2346,7 @@ impl eframe::App for SpektrafilmStudioApp {
                     )
                 });
             if open_file {
-                if video_mode {
-                    self.handle_panel_action(PanelAction::OpenVideoDialog, ctx);
-                } else {
-                    self.pick_photo_file(ctx);
-                }
+                self.pick_media_file(ctx);
             }
             if export_file {
                 if video_mode {
@@ -2408,7 +2433,7 @@ impl eframe::App for SpektrafilmStudioApp {
                             self.original_tex.as_ref()
                         },
                         if video_mode {
-                            None
+                            self.video_histogram.as_ref()
                         } else {
                             self.histogram.as_ref()
                         },
@@ -2625,7 +2650,7 @@ impl eframe::App for SpektrafilmStudioApp {
                             self.original_tex.as_ref()
                         },
                         if video_mode {
-                            None
+                            self.video_histogram.as_ref()
                         } else {
                             self.histogram.as_ref()
                         },

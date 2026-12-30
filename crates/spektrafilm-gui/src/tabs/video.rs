@@ -1,13 +1,27 @@
 use egui::{ComboBox, RichText, Ui};
-use spektrafilm_studio::tr;
-use spektrafilm_video::{
-    AnalogVideoModel, TapePreset, TapeSpeed, TubeKind, VhsPhysPreset, VhsPhysStandard,
+use spektrafilm_studio::{
+    AnalogVideoModel, DefectPolarity, LightLeakMotionMode, TapePreset, TapeSpeed, TubeKind,
+    VhsPhysPreset, VhsPhysStandard, fresh_random_seed, tr,
 };
 
 use crate::components::{pill_button, pill_button_enabled, section_card, studio_slider_f32};
 use crate::panels::PanelAction;
 use crate::state::{MediaMode, StudioAppState, VIDEO_CODEC_CHOICES};
 use crate::theme::StudioThemeConfig;
+
+const DAMAGE_POLARITIES: &[(DefectPolarity, &str)] = &[
+    (DefectPolarity::Auto, "defects.pol_auto"),
+    (DefectPolarity::Bright, "defects.pol_bright"),
+    (DefectPolarity::Dark, "defects.pol_dark"),
+    (DefectPolarity::Mixed, "defects.pol_mixed"),
+];
+
+const DYNAMIC_LEAK_MODES: &[(LightLeakMotionMode, &str)] = &[
+    (LightLeakMotionMode::DoorSealDrift, "defects.leak_motion_drift"),
+    (LightLeakMotionMode::ReelPulse, "defects.leak_motion_pulse"),
+    (LightLeakMotionMode::FilmBurnFlash, "defects.leak_motion_burn"),
+    (LightLeakMotionMode::LightPiping, "defects.leak_motion_piping"),
+];
 
 const VHS_PHYS_TUBES: &[TubeKind] = &[
     TubeKind::Off,
@@ -95,8 +109,371 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
     let mut action = PanelAction::None;
     let theme = state.theme.clone();
     let lang = state.lang();
-    let mut changed = false;
+    let mut recipe_changed = false;
+    let mut video_changed = false;
+    let active_film_is_bw = (state.recipe.film_active
+        && state
+            .active_film_summary()
+            .is_some_and(|f| f.is_bw))
+        || state.recipe.reference_grade.is_monochrome();
 
+    // 1. Unified Analog Video (VHS-Phys / ntsc-rs + CRT) — ALWAYS available for BOTH Photos & Videos!
+    section_card(
+        ui,
+        &theme,
+        tr(lang, "video.card_analog_title"),
+        Some(tr(lang, "video.card_analog_sub")),
+        |ui| {
+            let analog = &mut state.recipe.analog_video;
+            recipe_changed |= ui
+                .checkbox(&mut analog.enabled, tr(lang, "video.analog_enable"))
+                .changed();
+            if analog.enabled {
+                let w = (ui.available_width() - 4.0).max(100.0);
+                ui.label(
+                    RichText::new(tr(lang, "video.analog_model"))
+                        .small()
+                        .color(theme.c_muted()),
+                );
+                let selected_model = match analog.model {
+                    AnalogVideoModel::VhsPhys => tr(lang, "video.analog_model_vhs_phys"),
+                    AnalogVideoModel::NtscRs => tr(lang, "video.analog_model_ntsc_rs"),
+                };
+                ComboBox::from_id_salt("video_analog_model")
+                    .selected_text(selected_model)
+                    .truncate()
+                    .width(w)
+                    .show_ui(ui, |ui| {
+                        for (val, key) in [
+                            (AnalogVideoModel::VhsPhys, "video.analog_model_vhs_phys"),
+                            (AnalogVideoModel::NtscRs, "video.analog_model_ntsc_rs"),
+                        ] {
+                            if ui
+                                .selectable_value(&mut analog.model, val, tr(lang, key))
+                                .changed()
+                            {
+                                recipe_changed = true;
+                            }
+                        }
+                    });
+                match analog.model {
+                    AnalogVideoModel::VhsPhys => {
+                        let vp = &mut analog.vhs_phys;
+                        ui.label(
+                            RichText::new(tr(lang, "video.vhs_phys_preset"))
+                                .small()
+                                .color(theme.c_muted()),
+                        );
+                        ComboBox::from_id_salt("video_vhs_preset")
+                            .selected_text(vp.preset.label())
+                            .truncate()
+                            .width(w)
+                            .show_ui(ui, |ui| {
+                                for preset in VhsPhysPreset::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut vp.preset,
+                                            *preset,
+                                            preset.label(),
+                                        )
+                                        .changed()
+                                    {
+                                        recipe_changed = true;
+                                    }
+                                }
+                            });
+                        ui.label(
+                            RichText::new(tr(lang, "video.vhs_phys_standard"))
+                                .small()
+                                .color(theme.c_muted()),
+                        );
+                        ComboBox::from_id_salt("video_vhs_standard")
+                            .selected_text(vp.standard.label())
+                            .truncate()
+                            .width(w)
+                            .show_ui(ui, |ui| {
+                                for standard in VhsPhysStandard::ALL {
+                                    if ui
+                                        .selectable_value(
+                                            &mut vp.standard,
+                                            *standard,
+                                            standard.label(),
+                                        )
+                                        .changed()
+                                    {
+                                        recipe_changed = true;
+                                    }
+                                }
+                            });
+                        ui.label(
+                            RichText::new(tr(lang, "video.vhs_phys_camera_tube"))
+                                .small()
+                                .color(theme.c_muted()),
+                        );
+                        ComboBox::from_id_salt("video_vhs_camera_tube")
+                            .selected_text(vhs_tube_label(vp.camera_tube))
+                            .truncate()
+                            .width(w)
+                            .show_ui(ui, |ui| {
+                                for tube in VHS_PHYS_TUBES {
+                                    if ui
+                                        .selectable_value(
+                                            &mut vp.camera_tube,
+                                            *tube,
+                                            vhs_tube_label(*tube),
+                                        )
+                                        .changed()
+                                    {
+                                        recipe_changed = true;
+                                    }
+                                }
+                            });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            ui.label(
+                                RichText::new(tr(lang, "video.vhs_phys_seed"))
+                                    .small()
+                                    .color(theme.c_muted()),
+                            );
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut vp.seed)
+                                        .speed(1.0)
+                                        .range(0..=u64::MAX),
+                                )
+                                .changed()
+                            {
+                                recipe_changed = true;
+                            }
+                            if pill_button(ui, &theme, tr(lang, "defects.reroll"), false).clicked()
+                            {
+                                vp.seed = fresh_random_seed() & 0xFFFF_FFFF;
+                                recipe_changed = true;
+                            }
+                        });
+                        ui.label(
+                            RichText::new(tr(lang, "video.vhs_phys_extra_toml"))
+                                .small()
+                                .color(theme.c_muted()),
+                        );
+                        let tom_w = (ui.available_width() - 4.0).max(100.0);
+                        if ui
+                            .add(
+                                egui::TextEdit::multiline(&mut vp.extra_toml)
+                                    .desired_rows(2)
+                                    .desired_width(tom_w)
+                                    .code_editor()
+                                    .hint_text("[tape]\npasses = 2"),
+                            )
+                            .changed()
+                        {
+                            recipe_changed = true;
+                        }
+                        ui.label(
+                            RichText::new(tr(lang, "video.vhs_phys_hint"))
+                                .small()
+                                .color(theme.c_muted()),
+                        );
+                    }
+                    AnalogVideoModel::NtscRs => {
+                        recipe_changed |= ui
+                            .checkbox(&mut analog.tape.enabled, tr(lang, "video.tape_enable"))
+                            .changed();
+                        if analog.tape.enabled {
+                            ui.label(
+                                RichText::new(tr(lang, "video.tape_preset"))
+                                    .small()
+                                    .color(theme.c_muted()),
+                            );
+                            let selected_preset = match analog.tape.preset {
+                                TapePreset::Clean => tr(lang, "video.tape_preset_clean"),
+                                TapePreset::VhsGood => tr(lang, "video.tape_preset_good"),
+                                TapePreset::VhsWorn => tr(lang, "video.tape_preset_worn"),
+                                TapePreset::VhsDamaged => tr(lang, "video.tape_preset_damaged"),
+                            };
+                            ComboBox::from_id_salt("video_tape_preset")
+                                .selected_text(selected_preset)
+                                .truncate()
+                                .width(w)
+                                .show_ui(ui, |ui| {
+                                    for (val, key) in [
+                                        (TapePreset::Clean, "video.tape_preset_clean"),
+                                        (TapePreset::VhsGood, "video.tape_preset_good"),
+                                        (TapePreset::VhsWorn, "video.tape_preset_worn"),
+                                        (TapePreset::VhsDamaged, "video.tape_preset_damaged"),
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut analog.tape.preset,
+                                                val,
+                                                tr(lang, key),
+                                            )
+                                            .changed()
+                                        {
+                                            recipe_changed = true;
+                                        }
+                                    }
+                                });
+
+                            ui.label(
+                                RichText::new(tr(lang, "video.tape_speed"))
+                                    .small()
+                                    .color(theme.c_muted()),
+                            );
+                            let selected_speed = match analog.tape.tape_speed {
+                                TapeSpeed::Sp => "SP",
+                                TapeSpeed::Lp => "LP",
+                                TapeSpeed::Ep => "EP",
+                            };
+                            ComboBox::from_id_salt("video_tape_speed")
+                                .selected_text(selected_speed)
+                                .truncate()
+                                .width(w)
+                                .show_ui(ui, |ui| {
+                                    for (val, label) in [
+                                        (TapeSpeed::Sp, "SP (Standard Play)"),
+                                        (TapeSpeed::Lp, "LP (Long Play)"),
+                                        (TapeSpeed::Ep, "EP (Extended Play)"),
+                                    ] {
+                                        if ui
+                                            .selectable_value(
+                                                &mut analog.tape.tape_speed,
+                                                val,
+                                                label,
+                                            )
+                                            .changed()
+                                        {
+                                            recipe_changed = true;
+                                        }
+                                    }
+                                });
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.wear"),
+                                &mut analog.tape.wear,
+                                0.0..=3.0,
+                                1.0,
+                                2,
+                                "×",
+                                tr(lang, "video.wear_tip"),
+                            );
+                        }
+                        ui.separator();
+                        recipe_changed |= ui
+                            .checkbox(&mut analog.crt.enabled, tr(lang, "video.crt_enable"))
+                            .changed();
+                        if analog.crt.enabled {
+                            let crt = &mut analog.crt;
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.crt_curvature"),
+                                &mut crt.curvature,
+                                0.0..=1.0,
+                                0.08,
+                                2,
+                                "",
+                                tr(lang, "video.crt_curvature_tip"),
+                            );
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.crt_scanlines"),
+                                &mut crt.scanline_strength,
+                                0.0..=1.0,
+                                0.15,
+                                2,
+                                "",
+                                tr(lang, "video.crt_scanlines_tip"),
+                            );
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.crt_scanline_count"),
+                                &mut crt.scanline_count,
+                                60.0..=1080.0,
+                                240.0,
+                                0,
+                                "",
+                                tr(lang, "video.crt_scanline_count_tip"),
+                            );
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.crt_grille"),
+                                &mut crt.aperture_grille,
+                                0.0..=1.0,
+                                0.0,
+                                2,
+                                "",
+                                tr(lang, "video.crt_grille_tip"),
+                            );
+                            if crt.aperture_grille > 0.001 {
+                                recipe_changed |= studio_slider_f32(
+                                    ui,
+                                    &theme,
+                                    tr(lang, "video.crt_triads"),
+                                    &mut crt.triad_columns,
+                                    60.0..=1280.0,
+                                    240.0,
+                                    0,
+                                    "",
+                                    tr(lang, "video.crt_triads_tip"),
+                                );
+                            }
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.crt_bloom"),
+                                &mut crt.bloom,
+                                0.0..=1.0,
+                                0.15,
+                                2,
+                                "",
+                                tr(lang, "video.crt_bloom_tip"),
+                            );
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.crt_bloom_radius"),
+                                &mut crt.bloom_radius,
+                                0.002..=0.06,
+                                0.012,
+                                3,
+                                "",
+                                tr(lang, "video.crt_bloom_radius_tip"),
+                            );
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.crt_vignette"),
+                                &mut crt.vignette,
+                                0.0..=1.0,
+                                0.12,
+                                2,
+                                "",
+                                tr(lang, "video.crt_vignette_tip"),
+                            );
+                            recipe_changed |= studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "video.crt_persistence"),
+                                &mut crt.phosphor_persistence,
+                                0.0..=0.9,
+                                0.0,
+                                2,
+                                "",
+                                tr(lang, "video.crt_persistence_tip"),
+                            );
+                        }
+                    }
+                }
+            }
+        },
+    );
+
+    // 2. Clip & Media Switcher
     section_card(
         ui,
         &theme,
@@ -108,9 +485,26 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                 if pill_button(ui, &theme, tr(lang, "video.open_btn"), false).clicked() {
                     action = PanelAction::OpenVideoDialog;
                 }
-                if state.current_image_path.is_some() && state.media_mode == MediaMode::Video {
-                    if pill_button(ui, &theme, tr(lang, "video.switch_to_photo"), false).clicked() {
+                if state.current_image_path.is_some() && state.video.path.is_some() {
+                    if pill_button(
+                        ui,
+                        &theme,
+                        tr(lang, "video.mode_photo"),
+                        state.media_mode == MediaMode::Photo,
+                    )
+                    .clicked()
+                    {
                         action = PanelAction::SwitchToPhotoMode;
+                    }
+                    if pill_button(
+                        ui,
+                        &theme,
+                        tr(lang, "video.mode_video"),
+                        state.media_mode == MediaMode::Video,
+                    )
+                    .clicked()
+                    {
+                        action = PanelAction::SwitchToVideoMode;
                     }
                 }
             });
@@ -175,7 +569,10 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
         },
     );
 
-    if state.video.path.is_some() && state.video.info.is_some() {
+    if state.video.path.is_some()
+        && state.video.info.is_some()
+        && state.media_mode == MediaMode::Video
+    {
         let total = state.video.total_frames();
         let last_frame = state.video.last_source_frame().unwrap_or(0);
         if total.is_some() && state.video.frame > last_frame {
@@ -220,7 +617,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     changed
                 };
                 if frame_changed {
-                    changed = true;
+                    video_changed = true;
                 }
                 let frame_txt = match total {
                     Some(total) => tr(lang, "video.frame_label")
@@ -261,17 +658,17 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                                     total.map(|n| (state.video.frame + 1).min(n));
                             }
                         }
-                        changed = true;
+                        video_changed = true;
                     }
                     if pill_button(ui, &theme, tr(lang, "video.set_out"), false).clicked() {
                         let end = state.video.frame.saturating_add(1);
                         let end = total.map(|n| end.min(n)).unwrap_or(end);
                         state.video.trim_out = Some(end.max(state.video.trim_in + 1));
-                        changed = true;
+                        video_changed = true;
                     }
                 });
                 if nav {
-                    changed = true;
+                    video_changed = true;
                 }
 
                 // Trim bounds
@@ -311,7 +708,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     if trim_changed {
                         state.video.trim_in = tin;
                         state.video.trim_out = Some(tout.max(tin + 1));
-                        changed = true;
+                        video_changed = true;
                     }
                     let count = tout.saturating_sub(tin);
                     let trim_txt = tr(lang, "video.trim_label")
@@ -340,7 +737,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     if state.video.auto_preview {
                         state.video.preview_dirty = true;
                     }
-                    changed = true;
+                    video_changed = true;
                 }
                 let mut manual_preview = false;
                 ui.horizontal_wrapped(|ui| {
@@ -400,7 +797,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                 if dim_changed {
                     state.video.preview_max_dim = preview_dim;
                     state.video.preview_dirty = true;
-                    changed = true;
+                    video_changed = true;
                 }
             },
         );
@@ -411,13 +808,62 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             tr(lang, "video.card_temporal_title"),
             Some(tr(lang, "video.card_temporal_sub")),
             |ui| {
+                // Dynamic pre-film Light Leaks quick toggle & mode selector
+                {
+                    let ll = &mut state.recipe.analog_defects.light_leaks;
+                    if ui
+                        .checkbox(&mut ll.active, tr(lang, "video.dynamic_leaks"))
+                        .on_hover_text(tr(lang, "video.dynamic_leaks_tip"))
+                        .changed()
+                    {
+                        if ll.active && ll.motion_mode == LightLeakMotionMode::Static {
+                            ll.motion_mode = LightLeakMotionMode::DoorSealDrift;
+                        }
+                        if ll.active && ll.preset_id == "off" {
+                            ll.preset_id = "custom".to_string();
+                        }
+                        recipe_changed = true;
+                    }
+                    if ll.active {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            for &(mode, key) in DYNAMIC_LEAK_MODES {
+                                if pill_button(ui, &theme, tr(lang, key), ll.motion_mode == mode)
+                                    .clicked()
+                                {
+                                    ll.motion_mode = mode;
+                                    ll.preset_id = "custom".to_string();
+                                    recipe_changed = true;
+                                }
+                            }
+                        });
+                        if ll.motion_mode != LightLeakMotionMode::Static {
+                            if studio_slider_f32(
+                                ui,
+                                &theme,
+                                tr(lang, "defects.leaks_motion_speed"),
+                                &mut ll.motion_speed,
+                                0.1..=4.0,
+                                1.0,
+                                2,
+                                "×",
+                                tr(lang, "defects.leaks_motion_speed_tip"),
+                            ) {
+                                ll.preset_id = "custom".to_string();
+                                recipe_changed = true;
+                            }
+                        }
+                    }
+                }
+
+                ui.add_space(4.0);
                 let temporal = &mut state.video.temporal;
                 // Grain correlation
                 let grain_changed = ui
                     .checkbox(&mut temporal.animate_grain, tr(lang, "video.animate_grain"))
                     .changed();
                 if grain_changed {
-                    changed = true;
+                    video_changed = true;
                 }
                 if temporal.animate_grain {
                     let hold_changed = slider_u32(
@@ -431,7 +877,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         tr(lang, "video.grain_hold_tip"),
                     );
                     if hold_changed {
-                        changed = true;
+                        video_changed = true;
                     }
                 }
 
@@ -440,7 +886,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     .checkbox(&mut temporal.film_shutter.enabled, tr(lang, "video.shutter"))
                     .changed();
                 if shutter_changed {
-                    changed = true;
+                    video_changed = true;
                 }
                 if temporal.film_shutter.enabled {
                     let angle_changed = studio_slider_f32(
@@ -455,7 +901,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         tr(lang, "video.shutter_angle_tip"),
                     );
                     if angle_changed {
-                        changed = true;
+                        video_changed = true;
                     }
                 }
 
@@ -464,11 +910,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     .checkbox(&mut temporal.film_breath.enabled, tr(lang, "video.breath"))
                     .changed();
                 if breath_changed {
-                    changed = true;
+                    video_changed = true;
                 }
                 if temporal.film_breath.enabled {
                     let fb = &mut temporal.film_breath;
-                    changed |= studio_slider_f32(
+                    video_changed |= studio_slider_f32(
                         ui,
                         &theme,
                         tr(lang, "video.breath_impact"),
@@ -479,7 +925,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         " %",
                         tr(lang, "video.breath_impact_tip"),
                     );
-                    changed |= studio_slider_f32(
+                    video_changed |= studio_slider_f32(
                         ui,
                         &theme,
                         tr(lang, "video.breath_exposure"),
@@ -490,7 +936,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         " %",
                         tr(lang, "video.breath_exposure_tip"),
                     );
-                    changed |= studio_slider_f32(
+                    video_changed |= studio_slider_f32(
                         ui,
                         &theme,
                         tr(lang, "video.breath_contrast"),
@@ -501,7 +947,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         " %",
                         tr(lang, "video.breath_contrast_tip"),
                     );
-                    changed |= studio_slider_f32(
+                    video_changed |= studio_slider_f32(
                         ui,
                         &theme,
                         tr(lang, "video.breath_color"),
@@ -519,11 +965,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     .checkbox(&mut temporal.gate_weave.enabled, tr(lang, "video.weave"))
                     .changed();
                 if weave_changed {
-                    changed = true;
+                    video_changed = true;
                 }
                 if temporal.gate_weave.enabled {
                     let gw = &mut temporal.gate_weave;
-                    changed |= studio_slider_f32(
+                    video_changed |= studio_slider_f32(
                         ui,
                         &theme,
                         tr(lang, "video.weave_impact"),
@@ -534,7 +980,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         " %",
                         tr(lang, "video.weave_impact_tip"),
                     );
-                    changed |= ui
+                    video_changed |= ui
                         .checkbox(&mut gw.auto_zoom, tr(lang, "video.weave_auto_zoom"))
                         .changed();
                 }
@@ -544,11 +990,26 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     .checkbox(&mut temporal.film_damage.enabled, tr(lang, "video.damage"))
                     .changed();
                 if damage_changed {
-                    changed = true;
+                    video_changed = true;
                 }
                 if temporal.film_damage.enabled {
                     let fd = &mut temporal.film_damage;
-                    changed |= studio_slider_f32(
+                    ui.label(
+                        RichText::new(tr(lang, "defects.polarity_label"))
+                            .small()
+                            .color(theme.c_muted()),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                        for &(pol, key) in DAMAGE_POLARITIES {
+                            if pill_button(ui, &theme, tr(lang, key), fd.polarity == pol).clicked()
+                            {
+                                fd.polarity = pol;
+                                video_changed = true;
+                            }
+                        }
+                    });
+                    video_changed |= studio_slider_f32(
                         ui,
                         &theme,
                         tr(lang, "video.damage_opacity"),
@@ -559,7 +1020,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         " %",
                         tr(lang, "video.damage_opacity_tip"),
                     );
-                    changed |= studio_slider_f32(
+                    video_changed |= studio_slider_f32(
                         ui,
                         &theme,
                         tr(lang, "video.damage_amount"),
@@ -570,11 +1031,29 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         " %",
                         tr(lang, "video.damage_amount_tip"),
                     );
-                    changed |= ui
+                    video_changed |= studio_slider_f32(
+                        ui,
+                        &theme,
+                        tr(lang, "video.damage_chromaticity"),
+                        &mut fd.chromaticity,
+                        0.0..=100.0,
+                        100.0,
+                        0,
+                        " %",
+                        tr(lang, "video.damage_chromaticity_tip"),
+                    );
+                    if active_film_is_bw {
+                        ui.label(
+                            RichText::new(tr(lang, "video.damage_bw_note"))
+                                .small()
+                                .color(theme.c_muted()),
+                        );
+                    }
+                    video_changed |= ui
                         .checkbox(&mut fd.transport.enabled, tr(lang, "video.transport"))
                         .changed();
                     if fd.transport.enabled {
-                        changed |= slider_u32(
+                        video_changed |= slider_u32(
                             ui,
                             &theme,
                             tr(lang, "video.scratch_life"),
@@ -584,7 +1063,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                             " F",
                             tr(lang, "video.scratch_life_tip"),
                         );
-                        changed |= slider_u32(
+                        video_changed |= slider_u32(
                             ui,
                             &theme,
                             tr(lang, "video.dust_life"),
@@ -595,7 +1074,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                             tr(lang, "video.dust_life_tip"),
                         );
                     } else {
-                        changed |= slider_u32(
+                        video_changed |= slider_u32(
                             ui,
                             &theme,
                             tr(lang, "video.damage_period"),
@@ -605,7 +1084,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                             " F",
                             tr(lang, "video.damage_period_tip"),
                         );
-                        changed |= slider_u32(
+                        video_changed |= slider_u32(
                             ui,
                             &theme,
                             tr(lang, "video.damage_length"),
@@ -615,363 +1094,9 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                             " F",
                             tr(lang, "video.damage_length_tip"),
                         );
-                        changed |= ui
+                        video_changed |= ui
                             .checkbox(&mut fd.freeze, tr(lang, "video.damage_freeze"))
                             .changed();
-                    }
-                }
-            },
-        );
-
-        section_card(
-            ui,
-            &theme,
-            tr(lang, "video.card_analog_title"),
-            Some(tr(lang, "video.card_analog_sub")),
-            |ui| {
-                let analog = &mut state.video.temporal.analog_video;
-                changed |= ui
-                    .checkbox(&mut analog.enabled, tr(lang, "video.analog_enable"))
-                    .changed();
-                if analog.enabled {
-                    let w = (ui.available_width() - 4.0).max(100.0);
-                    ui.label(
-                        RichText::new(tr(lang, "video.analog_model"))
-                            .small()
-                            .color(theme.c_muted()),
-                    );
-                    let selected_model = match analog.model {
-                        AnalogVideoModel::VhsPhys => tr(lang, "video.analog_model_vhs_phys"),
-                        AnalogVideoModel::NtscRs => tr(lang, "video.analog_model_ntsc_rs"),
-                    };
-                    ComboBox::from_id_salt("video_analog_model")
-                        .selected_text(selected_model)
-                        .truncate()
-                        .width(w)
-                        .show_ui(ui, |ui| {
-                            for (val, key) in [
-                                (AnalogVideoModel::VhsPhys, "video.analog_model_vhs_phys"),
-                                (AnalogVideoModel::NtscRs, "video.analog_model_ntsc_rs"),
-                            ] {
-                                if ui
-                                    .selectable_value(&mut analog.model, val, tr(lang, key))
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            }
-                        });
-                    match analog.model {
-                        AnalogVideoModel::VhsPhys => {
-                            let vp = &mut analog.vhs_phys;
-                            ui.label(
-                                RichText::new(tr(lang, "video.vhs_phys_preset"))
-                                    .small()
-                                    .color(theme.c_muted()),
-                            );
-                            ComboBox::from_id_salt("video_vhs_preset")
-                                .selected_text(vp.preset.label())
-                                .truncate()
-                                .width(w)
-                                .show_ui(ui, |ui| {
-                                    for preset in VhsPhysPreset::ALL {
-                                        if ui
-                                            .selectable_value(
-                                                &mut vp.preset,
-                                                *preset,
-                                                preset.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            changed = true;
-                                        }
-                                    }
-                                });
-                            ui.label(
-                                RichText::new(tr(lang, "video.vhs_phys_standard"))
-                                    .small()
-                                    .color(theme.c_muted()),
-                            );
-                            ComboBox::from_id_salt("video_vhs_standard")
-                                .selected_text(vp.standard.label())
-                                .truncate()
-                                .width(w)
-                                .show_ui(ui, |ui| {
-                                    for standard in VhsPhysStandard::ALL {
-                                        if ui
-                                            .selectable_value(
-                                                &mut vp.standard,
-                                                *standard,
-                                                standard.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            changed = true;
-                                        }
-                                    }
-                                });
-                            ui.label(
-                                RichText::new(tr(lang, "video.vhs_phys_camera_tube"))
-                                    .small()
-                                    .color(theme.c_muted()),
-                            );
-                            ComboBox::from_id_salt("video_vhs_camera_tube")
-                                .selected_text(vhs_tube_label(vp.camera_tube))
-                                .truncate()
-                                .width(w)
-                                .show_ui(ui, |ui| {
-                                    for tube in VHS_PHYS_TUBES {
-                                        if ui
-                                            .selectable_value(
-                                                &mut vp.camera_tube,
-                                                *tube,
-                                                vhs_tube_label(*tube),
-                                            )
-                                            .changed()
-                                        {
-                                            changed = true;
-                                        }
-                                    }
-                                });
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(tr(lang, "video.vhs_phys_seed"))
-                                        .small()
-                                        .color(theme.c_muted()),
-                                );
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut vp.seed)
-                                            .speed(1.0)
-                                            .range(0..=u64::MAX),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            });
-                            ui.label(
-                                RichText::new(tr(lang, "video.vhs_phys_extra_toml"))
-                                    .small()
-                                    .color(theme.c_muted()),
-                            );
-                            let tom_w = (ui.available_width() - 4.0).max(100.0);
-                            if ui
-                                .add(
-                                    egui::TextEdit::multiline(&mut vp.extra_toml)
-                                        .desired_rows(2)
-                                        .desired_width(tom_w)
-                                        .code_editor()
-                                        .hint_text("[tape]\npasses = 2"),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.label(
-                                RichText::new(tr(lang, "video.vhs_phys_hint"))
-                                    .small()
-                                    .color(theme.c_muted()),
-                            );
-                        }
-                        AnalogVideoModel::NtscRs => {
-                            changed |= ui
-                                .checkbox(&mut analog.tape.enabled, tr(lang, "video.tape_enable"))
-                                .changed();
-                            if analog.tape.enabled {
-                                ui.label(
-                                    RichText::new(tr(lang, "video.tape_preset"))
-                                        .small()
-                                        .color(theme.c_muted()),
-                                );
-                                let selected_preset = match analog.tape.preset {
-                                    TapePreset::Clean => tr(lang, "video.tape_preset_clean"),
-                                    TapePreset::VhsGood => tr(lang, "video.tape_preset_good"),
-                                    TapePreset::VhsWorn => tr(lang, "video.tape_preset_worn"),
-                                    TapePreset::VhsDamaged => {
-                                        tr(lang, "video.tape_preset_damaged")
-                                    }
-                                };
-                                ComboBox::from_id_salt("video_tape_preset")
-                                    .selected_text(selected_preset)
-                                    .truncate()
-                                    .width(w)
-                                    .show_ui(ui, |ui| {
-                                        for (val, key) in [
-                                            (TapePreset::Clean, "video.tape_preset_clean"),
-                                            (TapePreset::VhsGood, "video.tape_preset_good"),
-                                            (TapePreset::VhsWorn, "video.tape_preset_worn"),
-                                            (
-                                                TapePreset::VhsDamaged,
-                                                "video.tape_preset_damaged",
-                                            ),
-                                        ] {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut analog.tape.preset,
-                                                    val,
-                                                    tr(lang, key),
-                                                )
-                                                .changed()
-                                            {
-                                                changed = true;
-                                            }
-                                        }
-                                    });
-
-                                ui.label(
-                                    RichText::new(tr(lang, "video.tape_speed"))
-                                        .small()
-                                        .color(theme.c_muted()),
-                                );
-                                let selected_speed = match analog.tape.tape_speed {
-                                    TapeSpeed::Sp => "SP",
-                                    TapeSpeed::Lp => "LP",
-                                    TapeSpeed::Ep => "EP",
-                                };
-                                ComboBox::from_id_salt("video_tape_speed")
-                                    .selected_text(selected_speed)
-                                    .truncate()
-                                    .width(w)
-                                    .show_ui(ui, |ui| {
-                                        for (val, label) in [
-                                            (TapeSpeed::Sp, "SP (Standard Play)"),
-                                            (TapeSpeed::Lp, "LP (Long Play)"),
-                                            (TapeSpeed::Ep, "EP (Extended Play)"),
-                                        ] {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut analog.tape.tape_speed,
-                                                    val,
-                                                    label,
-                                                )
-                                                .changed()
-                                            {
-                                                changed = true;
-                                            }
-                                        }
-                                    });
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.wear"),
-                                    &mut analog.tape.wear,
-                                    0.0..=3.0,
-                                    1.0,
-                                    2,
-                                    "×",
-                                    tr(lang, "video.wear_tip"),
-                                );
-                            }
-                            ui.separator();
-                            changed |= ui
-                                .checkbox(&mut analog.crt.enabled, tr(lang, "video.crt_enable"))
-                                .changed();
-                            if analog.crt.enabled {
-                                let crt = &mut analog.crt;
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.crt_curvature"),
-                                    &mut crt.curvature,
-                                    0.0..=1.0,
-                                    0.08,
-                                    2,
-                                    "",
-                                    tr(lang, "video.crt_curvature_tip"),
-                                );
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.crt_scanlines"),
-                                    &mut crt.scanline_strength,
-                                    0.0..=1.0,
-                                    0.15,
-                                    2,
-                                    "",
-                                    tr(lang, "video.crt_scanlines_tip"),
-                                );
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.crt_scanline_count"),
-                                    &mut crt.scanline_count,
-                                    60.0..=1080.0,
-                                    240.0,
-                                    0,
-                                    "",
-                                    tr(lang, "video.crt_scanline_count_tip"),
-                                );
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.crt_grille"),
-                                    &mut crt.aperture_grille,
-                                    0.0..=1.0,
-                                    0.0,
-                                    2,
-                                    "",
-                                    tr(lang, "video.crt_grille_tip"),
-                                );
-                                if crt.aperture_grille > 0.001 {
-                                    changed |= studio_slider_f32(
-                                        ui,
-                                        &theme,
-                                        tr(lang, "video.crt_triads"),
-                                        &mut crt.triad_columns,
-                                        60.0..=1280.0,
-                                        240.0,
-                                        0,
-                                        "",
-                                        tr(lang, "video.crt_triads_tip"),
-                                    );
-                                }
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.crt_bloom"),
-                                    &mut crt.bloom,
-                                    0.0..=1.0,
-                                    0.15,
-                                    2,
-                                    "",
-                                    tr(lang, "video.crt_bloom_tip"),
-                                );
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.crt_bloom_radius"),
-                                    &mut crt.bloom_radius,
-                                    0.002..=0.06,
-                                    0.012,
-                                    3,
-                                    "",
-                                    tr(lang, "video.crt_bloom_radius_tip"),
-                                );
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.crt_vignette"),
-                                    &mut crt.vignette,
-                                    0.0..=1.0,
-                                    0.12,
-                                    2,
-                                    "",
-                                    tr(lang, "video.crt_vignette_tip"),
-                                );
-                                changed |= studio_slider_f32(
-                                    ui,
-                                    &theme,
-                                    tr(lang, "video.crt_persistence"),
-                                    &mut crt.phosphor_persistence,
-                                    0.0..=0.9,
-                                    0.0,
-                                    2,
-                                    "",
-                                    tr(lang, "video.crt_persistence_tip"),
-                                );
-                            }
-                        }
                     }
                 }
             },
@@ -1024,11 +1149,11 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
 
     }
 
-    if changed {
-        state.media_mode = MediaMode::Video;
-        if state.video.auto_preview {
-            state.video.preview_dirty = true;
-        }
+    if recipe_changed {
+        state.mark_dirty();
+    }
+    if video_changed && state.media_mode == MediaMode::Video && state.video.auto_preview {
+        state.video.preview_dirty = true;
     }
 
     action

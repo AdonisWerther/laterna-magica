@@ -30,3 +30,6 @@ tiff = "0.10"
 img-parts = "0.3"
 kamadak-exif = "0.5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+ntsc-rs = { git = "https://github.com/ntsc-rs/ntsc-rs", rev = "3b31af98cfd5bbb93f1030d812ede1dc5a4edaf7", default-features = false, features = ["std", "rayon"] }
+vhsphys-core = { git = "https://github.com/allthemalware/vhs-phys", rev = "08ddc83ae0de9fd99165ec0d9353d55aeea2c728" }
+toml = "0.9"

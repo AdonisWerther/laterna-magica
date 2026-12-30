@@ -2,13 +2,18 @@
 
 Stand: 30.12.2026 · **Laterna Magica v1.0.3**
 
-> **Integriert in Laterna Magica (v1.0.3):** Der frühere eigenständige
-> Prototyp *Video Magica* wurde vollständig in **Laterna Magica**
-> (`LaternaMagica.exe`) überführt und entfernt. Die interaktive
-> Timeline-/Transportleiste (`video_transport.rs`), der Proxy-Playback-Worker
-> über `PreparedVideoSession::render_sequence`, Video-Tastaturkürzel, der
-> Fallback für beschreibbare Export-Ordner sowie das gebündelte `ffmpeg/`-
-> Verzeichnis im portablen Windows-Paket sind direkt Teil der Haupt-App.
+> **Integriert & vereinheitlicht in Laterna Magica (v1.0.3):** Der frühere
+> eigenständige Prototyp *Video Magica* wurde vollständig in **Laterna Magica**
+> (`LaternaMagica.exe`) überführt und entfernt. Zusätzlich wurden
+> `analog_video` (`ntsc-rs` + CRT) und `vhs_phys` (`vhsphys-core`) nach
+> `spektrafilm-studio` / `StudioRecipe.analog_video` verschoben, sodass sie
+> einheitlich für **Fotos und Videos** funktionieren (inkl. 100 %-Export,
+> Tiled-Export post-stitch, Presets & Undo/Redo). Dynamische Pre-Film-
+> Lichtlecks (`Static`, `DoorSealDrift`, `ReelPulse`, `FilmBurnFlash`,
+> `LightPiping`), Polaritätswahl (`Auto`/`Bright`/`Dark`/`Mixed`) sowie
+> echte S/W-Monochromie für Film Damage & Film Breath, `paper_frame`-Support
+> mit geraden `yuv420p`-Dimensionen, Doppelbelichtung und Live-Histogramm
+> stehen ebenfalls nahtlos im Video-Modus bereit.
 
 Diese neue Workspace-Crate ergänzt Laterna Magica um eine **clip-basierte
 Video-Verarbeitung**: Video dekodieren → pro Frame die bestehende

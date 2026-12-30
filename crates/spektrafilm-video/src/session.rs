@@ -11,14 +11,17 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    FullFrameCoord, PreparedStudioRender, StudioEngine, StudioRecipe, UserStore, WorkflowMode,
+    DoubleExposureContext, FullFrameCoord, PreparedStudioRender, StudioEngine, StudioRecipe,
+    UserStore, WorkflowMode,
 };
 
 use crate::ffmpeg::{
     AudioMode, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, VideoInfo, probe_video,
 };
 use crate::analog_video::AnalogVideoProcessor;
-use crate::process::{VideoProgress, VideoRenderConfig, VideoRenderSummary, lock_summary};
+use crate::process::{
+    VideoProgress, VideoRenderConfig, VideoRenderSummary, lock_summary, resolve_analog_video,
+};
 use crate::shutter::blend_shutter_frames;
 use crate::timeline::{FrameTime, TimelinePlan, scaled_dimensions};
 
@@ -145,8 +148,14 @@ pub struct PreparedVideoSession {
     tools: FfmpegTools,
     info: VideoInfo,
     plan: TimelinePlan,
+    inner_w: u32,
+    inner_h: u32,
     out_w: u32,
     out_h: u32,
+    film_is_positive: bool,
+    film_is_bw: bool,
+    paper_base_rec2020: Option<[f64; 3]>,
+    even_frame_dims: bool,
     start_secs: f64,
     output_duration: Option<f64>,
     want_audio: bool,
@@ -186,7 +195,26 @@ impl PreparedVideoSession {
         }
         let fps = info.fps.as_f64();
         let plan = TimelinePlan::new(config.range, fps, info.frame_count)?;
-        let (out_w, out_h) = scaled_dimensions(info.width, info.height, config.max_dim);
+        let (inner_w, inner_h) = scaled_dimensions(info.width, info.height, config.max_dim);
+        let even_frame_dims = config.encode.pixel_format.starts_with("yuv420");
+        let (out_w, out_h) = if recipe.paper_frame.active {
+            spektrafilm_studio::paper_frame::framed_dimensions(
+                inner_w,
+                inner_h,
+                &recipe.paper_frame,
+                even_frame_dims,
+            )
+        } else {
+            (inner_w, inner_h)
+        };
+        let overlay_dir = store.spektrafilm_overlay_dir();
+        let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
+        let (film_is_positive, film_is_bw) = engine.resolve_film_traits(recipe, overlay_opt);
+        let paper_base_rec2020 = if recipe.paper_frame.active {
+            engine.resolve_paper_base_rec2020(recipe, overlay_opt)
+        } else {
+            None
+        };
         let start_secs = plan.start_secs();
         let output_duration = plan.duration_secs().or_else(|| {
             info.duration_secs
@@ -203,11 +231,10 @@ impl PreparedVideoSession {
         let locked_auto_exposure_ev =
             meter_locked_auto_exposure(input, &tools, &info, &plan, recipe, config)?;
         let prepared_render = engine.prepare_render();
-        let analog_video = config
-            .temporal
-            .analog_video
+        let active_analog = resolve_analog_video(recipe, &config.temporal);
+        let analog_video = active_analog
             .is_active()
-            .then(|| AnalogVideoProcessor::try_new(&config.temporal.analog_video))
+            .then(|| AnalogVideoProcessor::try_new(active_analog))
             .transpose()
             .map_err(|e| anyhow!("failed to initialize analog video: {e}"))?;
         let prepare_elapsed_ms = started.elapsed().as_millis() as u64;
@@ -217,8 +244,14 @@ impl PreparedVideoSession {
             tools,
             info,
             plan,
+            inner_w,
+            inner_h,
             out_w,
             out_h,
+            film_is_positive,
+            film_is_bw,
+            paper_base_rec2020,
+            even_frame_dims,
             start_secs,
             output_duration,
             want_audio,
@@ -254,6 +287,20 @@ impl PreparedVideoSession {
         self.prepare_elapsed_ms
     }
 
+    /// Apply optional final paper frame once after temporal motion and analog video.
+    fn finalize_frame(&self, img: ImageBuf) -> ImageBuf {
+        if self.render_recipe.paper_frame.active {
+            spektrafilm_studio::paper_frame::apply_paper_frame_with_options(
+                &img,
+                &self.render_recipe.paper_frame,
+                self.paper_base_rec2020,
+                self.even_frame_dims,
+            )
+        } else {
+            img
+        }
+    }
+
     /// Render one already-decoded linear Rec.2020 frame through the prepared
     /// look and temporal effects. Returns `Ok(None)` when `cancel` is raised.
     pub fn render_frame(
@@ -268,6 +315,7 @@ impl PreparedVideoSession {
         if let Some(processor) = &mut self.analog_video {
             looked.image = processor.process(&looked.image, frame_time.source_index);
         }
+        looked.image = self.finalize_frame(looked.image);
         Ok(Some(looked))
     }
 
@@ -283,50 +331,58 @@ impl PreparedVideoSession {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(None);
         }
-        let frame_recipe = self
+        let mut frame_recipe = self
             .config
             .temporal
             .prepare_recipe(&self.render_recipe, frame_time);
-        let rendered = match self.locked_auto_exposure_ev {
-            Some(ae_ev) => self.prepared_render.render_image(
+        // Disable whole-frame stages inside StudioEngine so analog video runs
+        // once through the streaming AnalogVideoProcessor and paper_frame runs
+        // once afterwards at the final output stage.
+        frame_recipe.analog_video.enabled = false;
+        frame_recipe.paper_frame.active = false;
+        let de_ctx = self
+            .config
+            .second_exposure
+            .as_deref()
+            .map(DoubleExposureContext::new);
+        let rendered = self
+            .prepared_render
+            .render_image_with_double_exposure(
                 native_frame,
                 &frame_recipe,
                 &self.store,
                 self.config.max_dim,
                 Some(self.backend),
-                Some(ae_ev),
+                de_ctx.as_ref(),
+                self.locked_auto_exposure_ev,
                 cancel,
-            ),
-            None => self.prepared_render.render_image(
-                native_frame,
-                &frame_recipe,
-                &self.store,
-                self.config.max_dim,
-                Some(self.backend),
-                None,
-                cancel,
-            ),
-        }
-        .with_context(|| format!("failed rendering source frame {}", frame_time.source_index))?;
+            )
+            .with_context(|| format!("failed rendering source frame {}", frame_time.source_index))?;
         let Some(rendered) = rendered else {
             return Ok(None);
         };
         let rendered_img = rendered.linear_rec2020;
-        if rendered_img.width != self.out_w || rendered_img.height != self.out_h {
+        if rendered_img.width != self.inner_w || rendered_img.height != self.inner_h {
             bail!(
                 "rendered frame is {}x{}, expected {}x{} (decoder/orientation mismatch?)",
                 rendered_img.width,
                 rendered_img.height,
-                self.out_w,
-                self.out_h
+                self.inner_w,
+                self.inner_h
             );
         }
-        let coord = FullFrameCoord::full(self.out_w, self.out_h);
+        let coord = FullFrameCoord::full(self.inner_w, self.inner_h);
         let motion = self
             .config
             .temporal
-            .evaluate_for_size(frame_time, self.out_w, self.out_h);
-        let image = motion.apply(&rendered_img, &self.config.temporal, coord);
+            .evaluate_for_size(frame_time, self.inner_w, self.inner_h);
+        let image = motion.apply_with_film_info(
+            &rendered_img,
+            &self.config.temporal,
+            self.film_is_positive,
+            self.film_is_bw,
+            coord,
+        );
         Ok(Some(PreparedVideoFrame {
             source_frame: frame_time.source_index,
             image,
@@ -495,6 +551,7 @@ impl PreparedVideoSession {
             pushed_any = true;
             for (source_index, image) in emitted {
                 if source_index == source_frame {
+                    let image = self.finalize_frame(image);
                     return Ok(Some(PreparedVideoFrame {
                         source_frame,
                         image,
@@ -511,6 +568,7 @@ impl PreparedVideoSession {
             .map_err(|e| anyhow!("vhs-phys: {e}"))?;
         for (source_index, image) in tail {
             if source_index == source_frame {
+                let image = self.finalize_frame(image);
                 return Ok(Some(PreparedVideoFrame {
                     source_frame,
                     image,
@@ -668,6 +726,16 @@ impl PreparedVideoSession {
                         .push_sequential(&looked.image, frame_time.source_index)
                         .map_err(|e| anyhow!("analog video: {e}"))?;
                     for (source_index, image) in emitted {
+                        let image = if self.render_recipe.paper_frame.active {
+                            spektrafilm_studio::paper_frame::apply_paper_frame_with_options(
+                                &image,
+                                &self.render_recipe.paper_frame,
+                                self.paper_base_rec2020,
+                                self.even_frame_dims,
+                            )
+                        } else {
+                            image
+                        };
                         writer.write_frame(image)?;
                         backend_used = Some(looked.backend_used.clone());
                         on_progress(VideoProgress {
@@ -679,7 +747,17 @@ impl PreparedVideoSession {
                         output_index += 1;
                     }
                 } else {
-                    writer.write_frame(looked.image)?;
+                    let image = if self.render_recipe.paper_frame.active {
+                        spektrafilm_studio::paper_frame::apply_paper_frame_with_options(
+                            &looked.image,
+                            &self.render_recipe.paper_frame,
+                            self.paper_base_rec2020,
+                            self.even_frame_dims,
+                        )
+                    } else {
+                        looked.image
+                    };
+                    writer.write_frame(image)?;
                     backend_used = Some(looked.backend_used);
                     on_progress(VideoProgress {
                         output_frame: output_index,
@@ -702,6 +780,16 @@ impl PreparedVideoSession {
                     if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                         bail!("video render cancelled");
                     }
+                    let image = if self.render_recipe.paper_frame.active {
+                        spektrafilm_studio::paper_frame::apply_paper_frame_with_options(
+                            &image,
+                            &self.render_recipe.paper_frame,
+                            self.paper_base_rec2020,
+                            self.even_frame_dims,
+                        )
+                    } else {
+                        image
+                    };
                     writer.write_frame(image)?;
                     on_progress(VideoProgress {
                         output_frame: output_index,
@@ -885,6 +973,16 @@ impl PreparedVideoSession {
                         .push_sequential(&looked.image, frame_time.source_index)
                         .map_err(|e| anyhow!("analog video: {e}"))?;
                     for (emitted_index, image) in outputs {
+                        let image = if self.render_recipe.paper_frame.active {
+                            spektrafilm_studio::paper_frame::apply_paper_frame_with_options(
+                                &image,
+                                &self.render_recipe.paper_frame,
+                                self.paper_base_rec2020,
+                                self.even_frame_dims,
+                            )
+                        } else {
+                            image
+                        };
                         let keep_going = on_frame(PreparedVideoFrame {
                             source_frame: emitted_index,
                             image,
@@ -897,9 +995,19 @@ impl PreparedVideoSession {
                         }
                     }
                 } else {
+                    let image = if self.render_recipe.paper_frame.active {
+                        spektrafilm_studio::paper_frame::apply_paper_frame_with_options(
+                            &looked.image,
+                            &self.render_recipe.paper_frame,
+                            self.paper_base_rec2020,
+                            self.even_frame_dims,
+                        )
+                    } else {
+                        looked.image
+                    };
                     let keep_going = on_frame(PreparedVideoFrame {
                         source_frame: frame_time.source_index,
-                        image: looked.image,
+                        image,
                         backend_used: looked.backend_used,
                     });
                     emitted += 1;
@@ -925,6 +1033,16 @@ impl PreparedVideoSession {
                             stopped = true;
                             break;
                         }
+                        let image = if self.render_recipe.paper_frame.active {
+                            spektrafilm_studio::paper_frame::apply_paper_frame_with_options(
+                                &image,
+                                &self.render_recipe.paper_frame,
+                                self.paper_base_rec2020,
+                                self.even_frame_dims,
+                            )
+                        } else {
+                            image
+                        };
                         let keep_going = on_frame(PreparedVideoFrame {
                             source_frame: emitted_index,
                             image,

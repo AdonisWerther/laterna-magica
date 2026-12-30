@@ -800,6 +800,7 @@ fn main() -> Result<()> {
                 stabilize_auto_exposure: !per_frame_auto_exposure,
                 parallel_encode: !sequential_encode,
                 ffmpeg_dir,
+                second_exposure: None,
             };
             let summary = render_video_file(
                 &input,

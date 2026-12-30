@@ -417,3 +417,46 @@ fn test_manual_film_change_and_original_clear_reference_grade() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_recipe_analog_video_undo_redo_passthrough_and_presets() {
+    use spektrafilm_studio::AnalogVideoModel;
+
+    let tmp = std::env::temp_dir().join(format!("lm_gui_analog_video_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let store = UserStore::new(&tmp);
+    let mut state = StudioAppState::new(store, vec![], vec![]);
+
+    assert_eq!(state.recipe.analog_video.model, AnalogVideoModel::VhsPhys);
+    assert!(!state.recipe.analog_video.enabled);
+    assert!(state.recipe.is_pure_passthrough());
+
+    state.recipe.analog_video.enabled = true;
+    state.recipe.analog_video.vhs_phys.seed = 99;
+    assert!(!state.recipe.is_pure_passthrough());
+    state.mark_dirty();
+    state.commit_undo_if_pending(false);
+    assert!(state.can_undo());
+
+    // Save & reload preset preserves analog_video settings
+    state.recipe.name = "VHS Photo Look".to_string();
+    state.save_current_preset().unwrap();
+    let pid = state.selected_preset_id.clone().unwrap();
+
+    assert!(state.undo());
+    assert!(!state.recipe.analog_video.enabled);
+    assert!(state.recipe.is_pure_passthrough());
+    assert!(state.redo());
+    assert!(state.recipe.analog_video.enabled);
+
+    state.reset_recipe_keep_export();
+    assert!(!state.recipe.analog_video.enabled);
+    assert_eq!(state.recipe.analog_video.model, AnalogVideoModel::VhsPhys);
+
+    state.load_preset_by_id(&pid).unwrap();
+    assert!(state.recipe.analog_video.enabled);
+    assert_eq!(state.recipe.analog_video.model, AnalogVideoModel::VhsPhys);
+    assert_eq!(state.recipe.analog_video.vhs_phys.seed, 99);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

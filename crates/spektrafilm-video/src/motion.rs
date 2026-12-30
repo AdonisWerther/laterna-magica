@@ -17,7 +17,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::{from_f64, to_f64};
-use spektrafilm_studio::{DefectPolarity, FullFrameCoord, ScratchDustParams, StudioRecipe};
+use spektrafilm_studio::{
+    DefectPolarity, FullFrameCoord, LightLeakMotionMode, ScratchDustParams, StudioRecipe,
+    analog_defects::evaluate_light_leak_at_time,
+};
 
 use crate::timeline::FrameTime;
 use crate::shutter::ShutterParams;
@@ -583,6 +586,9 @@ pub struct FilmDamageParams {
     pub amount_jitter: bool,
     /// Keep a single damage pattern for the whole clip.
     pub freeze: bool,
+    /// Defect brightness polarity (`Auto` = dark on slide/positive, bright on negative).
+    #[serde(default)]
+    pub polarity: DefectPolarity,
     /// Optional transport-aware layer lifetimes (opt-in; legacy schedule when disabled).
     pub transport: TransportDefectParams,
     pub dust: DamageLayerParams,
@@ -602,6 +608,7 @@ impl Default for FilmDamageParams {
             period_jitter: true,
             amount_jitter: true,
             freeze: true,
+            polarity: DefectPolarity::Auto,
             transport: TransportDefectParams::default(),
             dust: DamageLayerParams {
                 amount: 4.0,
@@ -790,7 +797,7 @@ impl FilmDamageParams {
         ScratchDustParams {
             active,
             preset_id: "video_film_damage".to_string(),
-            polarity: DefectPolarity::Bright,
+            polarity: self.polarity,
             scratch_density,
             scratch_intensity,
             scratch_width,
@@ -809,12 +816,30 @@ impl FilmDamageParams {
         sample: &FilmDamageSample,
         coord: FullFrameCoord,
     ) -> ImageBuf {
+        self.apply_with_film_info(img, sample, false, false, coord)
+    }
+
+    /// Render the selected damage event over a linear Rec.2020 frame using the
+    /// active film stock's positive/B&W traits (keeps B&W films strictly monochrome
+    /// and resolves `DefectPolarity::Auto` physically).
+    pub fn apply_with_film_info(
+        &self,
+        img: &ImageBuf,
+        sample: &FilmDamageSample,
+        film_is_positive: bool,
+        film_is_bw: bool,
+        coord: FullFrameCoord,
+    ) -> ImageBuf {
         let params = self.to_scratch_params(sample);
         if !params.active {
             return img.clone();
         }
         spektrafilm_studio::analog_defects::apply_scratches_and_dust(
-            img, &params, true, false, coord,
+            img,
+            &params,
+            film_is_positive,
+            film_is_bw,
+            coord,
         )
     }
 
@@ -826,6 +851,18 @@ impl FilmDamageParams {
         sample: &TransportDefectSample,
         coord: FullFrameCoord,
     ) -> ImageBuf {
+        self.apply_transport_with_film_info(img, sample, false, false, coord)
+    }
+
+    /// Render transport-aware damage using the active film stock's positive/B&W traits.
+    pub fn apply_transport_with_film_info(
+        &self,
+        img: &ImageBuf,
+        sample: &TransportDefectSample,
+        film_is_positive: bool,
+        film_is_bw: bool,
+        coord: FullFrameCoord,
+    ) -> ImageBuf {
         let mut out = img.clone();
         if let Some(scratch) = &sample.scratch {
             let mut params = self.to_scratch_params(scratch);
@@ -834,7 +871,11 @@ impl FilmDamageParams {
             params.active = params.scratch_density > 1e-4;
             if params.active {
                 out = spektrafilm_studio::analog_defects::apply_scratches_and_dust(
-                    &out, &params, true, false, coord,
+                    &out,
+                    &params,
+                    film_is_positive,
+                    film_is_bw,
+                    coord,
                 );
             }
         }
@@ -845,7 +886,11 @@ impl FilmDamageParams {
             params.active = params.dust_density > 1e-4 || params.hair_fibers > 1e-4;
             if params.active {
                 out = spektrafilm_studio::analog_defects::apply_scratches_and_dust(
-                    &out, &params, true, false, coord,
+                    &out,
+                    &params,
+                    film_is_positive,
+                    film_is_bw,
+                    coord,
                 );
             }
         }
@@ -904,9 +949,10 @@ pub struct FrameMotion {
 }
 
 impl TemporalParams {
-    /// Derivative recipe for one frame: advances the grain seed and, when
-    /// animated Film Damage is enabled, disables the recipe's static photo
-    /// scratches so they are not drawn twice.
+    /// Derivative recipe for one frame: advances the grain seed, evaluates
+    /// dynamic pre-film light leaks for the frame timestamp, and when animated
+    /// Film Damage is enabled, disables the recipe's static photo scratches so
+    /// they are not drawn twice.
     pub fn prepare_recipe(&self, base: &StudioRecipe, frame: FrameTime) -> StudioRecipe {
         let mut recipe = base.clone();
         if self.animate_grain {
@@ -914,6 +960,13 @@ impl TemporalParams {
             let key = frame.source_index / hold;
             recipe.runtime.film_render.grain.seed =
                 derive_frame_seed(self.seed, key, DOMAIN_GRAIN_SEED) as u32;
+        }
+        if recipe.analog_defects.light_leaks.active
+            && recipe.analog_defects.light_leaks.motion_mode != LightLeakMotionMode::Static
+        {
+            let time_secs = frame.source_index as f64 / frame.fps.max(1.0);
+            recipe.analog_defects.light_leaks =
+                evaluate_light_leak_at_time(&recipe.analog_defects.light_leaks, time_secs);
         }
         if self.film_damage.is_effective() {
             recipe.analog_defects.scratches.active = false;
@@ -945,20 +998,52 @@ impl FrameMotion {
         params: &TemporalParams,
         coord: FullFrameCoord,
     ) -> ImageBuf {
+        self.apply_with_film_info(img, params, false, false, coord)
+    }
+
+    /// Apply all post-render temporal effects honoring the active film stock's
+    /// positive/B&W traits (suppressing RGB color tint in Film Breath and
+    /// colorful scratches in Film Damage on monochrome films).
+    pub fn apply_with_film_info(
+        &self,
+        img: &ImageBuf,
+        params: &TemporalParams,
+        film_is_positive: bool,
+        film_is_bw: bool,
+        coord: FullFrameCoord,
+    ) -> ImageBuf {
         let mut out = img.clone();
         if params.film_breath.enabled && !self.breath.is_identity() {
-            out = apply_film_breath(&out, &self.breath);
+            if film_is_bw {
+                let mut mono_breath = self.breath;
+                mono_breath.color_gain = [1.0, 1.0, 1.0];
+                if !mono_breath.is_identity() {
+                    out = apply_film_breath(&out, &mono_breath);
+                }
+            } else {
+                out = apply_film_breath(&out, &self.breath);
+            }
         }
         if params.gate_weave.enabled && !self.weave.is_identity() {
             out = apply_gate_weave(&out, &self.weave);
         }
         if params.film_damage.enabled {
             if let Some(transport) = &self.transport {
-                out = params
-                    .film_damage
-                    .apply_transport(&out, transport, coord);
+                out = params.film_damage.apply_transport_with_film_info(
+                    &out,
+                    transport,
+                    film_is_positive,
+                    film_is_bw,
+                    coord,
+                );
             } else if let Some(damage) = &self.damage {
-                out = params.film_damage.apply(&out, damage, coord);
+                out = params.film_damage.apply_with_film_info(
+                    &out,
+                    damage,
+                    film_is_positive,
+                    film_is_bw,
+                    coord,
+                );
             }
         }
         out
@@ -1287,6 +1372,7 @@ mod tests {
             period_jitter: false,
             amount_jitter: false,
             freeze: false,
+            polarity: DefectPolarity::Auto,
             transport: TransportDefectParams {
                 enabled: true,
                 scratch_lifetime_frames: 4,
@@ -1343,6 +1429,7 @@ mod tests {
             period_jitter: false,
             amount_jitter: false,
             freeze: false,
+            polarity: DefectPolarity::Auto,
             transport: TransportDefectParams {
                 enabled: true,
                 scratch_lifetime_frames: 4,
@@ -1384,5 +1471,178 @@ mod tests {
         assert!(diff(&img, &out0) > 1e-2, "persistent scratches must render");
         assert_eq!(diff(&out0, &out3), 0.0, "same scratch event must persist");
         assert!(diff(&out0, &out4) > 1e-2, "new event after lifetime must change");
+    }
+
+    #[test]
+    fn film_damage_bw_mode_is_strictly_monochrome() {
+        let mut img = ImageBuf::new(96, 64);
+        for px in img.data.chunks_exact_mut(3) {
+            px[0] = from_f64(0.35);
+            px[1] = from_f64(0.35);
+            px[2] = from_f64(0.35);
+        }
+        let coord = FullFrameCoord::full(96, 64);
+        for polarity in [
+            DefectPolarity::Auto,
+            DefectPolarity::Bright,
+            DefectPolarity::Dark,
+            DefectPolarity::Mixed,
+        ] {
+            let params = FilmDamageParams {
+                enabled: true,
+                opacity: 100.0,
+                chromaticity: 100.0,
+                total_amount: 40.0,
+                freeze: true,
+                polarity,
+                dust: DamageLayerParams {
+                    enabled: true,
+                    amount: 64.0,
+                    opacity: 100.0,
+                    ..DamageLayerParams::default()
+                },
+                hairs: DamageLayerParams {
+                    enabled: true,
+                    amount: 64.0,
+                    opacity: 100.0,
+                    ..DamageLayerParams::default()
+                },
+                scratches: DamageLayerParams {
+                    enabled: true,
+                    amount: 64.0,
+                    opacity: 100.0,
+                    chromaticity: 100.0,
+                    scale: 60.0,
+                    ..DamageLayerParams::default()
+                },
+                ..FilmDamageParams::default()
+            };
+            let sample = params.sample(4242, 0).unwrap();
+            let out = params.apply_with_film_info(&img, &sample, false, true, coord);
+            for px in out.data.chunks_exact(3) {
+                let r = to_f64(px[0]);
+                let g = to_f64(px[1]);
+                let b = to_f64(px[2]);
+                assert!(
+                    (r - g).abs() < 1e-5 && (g - b).abs() < 1e-5,
+                    "B&W damage polarity {polarity:?} introduced color: ({r}, {g}, {b})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn film_damage_polarity_bright_vs_dark() {
+        let mut img = ImageBuf::new(96, 64);
+        for px in img.data.chunks_exact_mut(3) {
+            px[0] = from_f64(0.35);
+            px[1] = from_f64(0.35);
+            px[2] = from_f64(0.35);
+        }
+        let coord = FullFrameCoord::full(96, 64);
+        let mk = |polarity| FilmDamageParams {
+            enabled: true,
+            opacity: 100.0,
+            chromaticity: 0.0,
+            total_amount: 40.0,
+            freeze: true,
+            polarity,
+            dust: DamageLayerParams {
+                enabled: true,
+                amount: 64.0,
+                opacity: 100.0,
+                ..DamageLayerParams::default()
+            },
+            scratches: DamageLayerParams {
+                enabled: true,
+                amount: 64.0,
+                opacity: 100.0,
+                chromaticity: 0.0,
+                scale: 60.0,
+                ..DamageLayerParams::default()
+            },
+            ..FilmDamageParams::default()
+        };
+        let bright_p = mk(DefectPolarity::Bright);
+        let dark_p = mk(DefectPolarity::Dark);
+        let auto_p = mk(DefectPolarity::Auto);
+        let s = bright_p.sample(7, 0).unwrap();
+
+        let bright = bright_p.apply_with_film_info(&img, &s, false, true, coord);
+        let dark = dark_p.apply_with_film_info(&img, &s, false, true, coord);
+        let auto_neg = auto_p.apply_with_film_info(&img, &s, false, true, coord);
+        let auto_pos = auto_p.apply_with_film_info(&img, &s, true, true, coord);
+
+        let max_px = |b: &ImageBuf| b.data.iter().map(|v| to_f64(*v)).fold(0.0_f64, f64::max);
+        let min_px = |b: &ImageBuf| b.data.iter().map(|v| to_f64(*v)).fold(1.0_f64, f64::min);
+        assert!(max_px(&bright) > 0.5 && min_px(&bright) >= 0.349);
+        assert!(min_px(&dark) < 0.2 && max_px(&dark) <= 0.351);
+        assert_eq!(auto_neg.data, bright.data);
+        assert_eq!(auto_pos.data, dark.data);
+    }
+
+    #[test]
+    fn film_breath_bw_mode_suppresses_color_tint() {
+        let mut img = ImageBuf::new(24, 16);
+        for px in img.data.chunks_exact_mut(3) {
+            px[0] = from_f64(0.30);
+            px[1] = from_f64(0.30);
+            px[2] = from_f64(0.30);
+        }
+        let params = TemporalParams {
+            seed: 901,
+            film_breath: FilmBreathParams {
+                enabled: true,
+                period: 2,
+                length: 24,
+                exposure: 50.0,
+                contrast: 40.0,
+                color: 100.0,
+                impact: 100.0,
+            },
+            ..TemporalParams::default()
+        };
+        let motion = params.evaluate_for_size(frame(3), 24, 16);
+        let out = motion.apply_with_film_info(
+            &img,
+            &params,
+            false,
+            true,
+            FullFrameCoord::full(24, 16),
+        );
+        let mut diff = 0.0;
+        for (a, b) in img.data.iter().zip(out.data.iter()) {
+            diff += (to_f64(*a) - to_f64(*b)).abs();
+        }
+        assert!(diff > 1e-3, "B&W breath should still modulate exposure/contrast");
+        for px in out.data.chunks_exact(3) {
+            let r = to_f64(px[0]);
+            let g = to_f64(px[1]);
+            let b = to_f64(px[2]);
+            assert!(
+                (r - g).abs() < 1e-5 && (g - b).abs() < 1e-5,
+                "B&W breath introduced RGB color cast: ({r}, {g}, {b})"
+            );
+        }
+    }
+
+    #[test]
+    fn prepare_recipe_animates_dynamic_light_leaks_per_frame() {
+        let mut base = StudioRecipe::default();
+        base.analog_defects.light_leaks.active = true;
+        base.analog_defects.light_leaks.motion_mode = LightLeakMotionMode::FilmBurnFlash;
+        base.analog_defects.light_leaks.motion_speed = 1.3;
+        base.analog_defects.light_leaks.motion_amount = 0.9;
+        let temporal = TemporalParams::default();
+        let r0 = temporal.prepare_recipe(&base, frame(0));
+        let r12 = temporal.prepare_recipe(&base, frame(12));
+        assert_ne!(
+            r0.analog_defects.light_leaks.drift_offset,
+            r12.analog_defects.light_leaks.drift_offset
+        );
+        assert_eq!(
+            r0.analog_defects.light_leaks.motion_mode,
+            LightLeakMotionMode::Static
+        );
     }
 }

@@ -309,6 +309,11 @@ pub fn render_image_tiled_with_context(
         }
     }
 
+    // Apply whole-frame analog electronic video (VHS-Phys / ntsc-rs + CRT) ONCE post-stitch!
+    if recipe.analog_video.is_active() {
+        output = crate::analog_video::apply_analog_video_frame(&output, &recipe.analog_video, 0);
+    }
+
     // Apply physical photo-paper frame ONCE on the stitched full-resolution image (never per tile!)
     if recipe.paper_frame.active {
         let overlay = store.spektrafilm_overlay_dir();
