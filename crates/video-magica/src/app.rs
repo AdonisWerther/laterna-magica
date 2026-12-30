@@ -436,7 +436,7 @@ impl VideoMagicaApp {
                             },
                         ));
                         match outcome {
-                            Ok(Ok(emitted)) => {
+                            Ok(Ok(_emitted)) => {
                                 let cancelled = req.cancel.load(Ordering::Relaxed);
                                 let _ = req.tx.send(WorkerMsg::PlaybackFinished {
                                     generation,

@@ -54,10 +54,14 @@ pub struct Runtime {
 impl Runtime {
     /// Resolve (and extract, if necessary) the runtime for this executable.
     pub fn prepare() -> Result<Self> {
-        let cache_root = cache_root_dir();
         let bundled = !EMBEDDED_PAYLOAD.is_empty();
-        let (runtime_dir, data_dir, ffmpeg_dir) = if bundled {
-            let dir = cache_root.join("runtime").join(PAYLOAD_ID);
+        let (runtime_dir, cache_root, data_dir, ffmpeg_dir) = if bundled {
+            // Pick the first writable runtime location. The executable folder
+            // comes first so a portable copy keeps its extracted runtime next
+            // to itself; local app data and temp are fallbacks for read-only
+            // or policy-restricted install folders.
+            let (runtime_parent, cache_root) = choose_runtime_parent()?;
+            let dir = runtime_parent.join(PAYLOAD_ID);
             ensure_extracted(&dir, EMBEDDED_PAYLOAD, PAYLOAD_ID)?;
             let ffmpeg_dir = dir.join("ffmpeg");
             if !has_ffmpeg_tools(&ffmpeg_dir) {
@@ -66,11 +70,16 @@ impl Runtime {
                     ffmpeg_dir.display()
                 );
             }
-            (Some(dir.clone()), dir.join("data"), Some(ffmpeg_dir))
+            (
+                Some(dir.clone()),
+                cache_root,
+                dir.join("data"),
+                Some(ffmpeg_dir),
+            )
         } else {
             let data_dir = dev_data_dir()?;
             let ffmpeg_dir = dev_ffmpeg_dir();
-            (None, data_dir, ffmpeg_dir)
+            (None, preferred_cache_root(), data_dir, ffmpeg_dir)
         };
 
         if !data_dir.join("profiles").is_dir() {
@@ -129,9 +138,14 @@ impl Runtime {
     }
 }
 
-/// Root directory for caches: `%LOCALAPPDATA%\VideoMagica` on Windows, or
-/// `~/.local/share/VideoMagica` elsewhere. Overridable via `VIDEO_MAGICA_CACHE_DIR`.
+/// Preferred cache base without probing writability:
+/// `VIDEO_MAGICA_CACHE_DIR`, else `%LOCALAPPDATA%\VideoMagica` on Windows,
+/// else `~/.local/share/VideoMagica` on Unix-like systems, else a temp folder.
 pub fn cache_root_dir() -> PathBuf {
+    preferred_cache_root()
+}
+
+fn preferred_cache_root() -> PathBuf {
     if let Some(value) = env_nonempty(CACHE_DIR_ENV) {
         return PathBuf::from(value);
     }
@@ -148,6 +162,78 @@ pub fn cache_root_dir() -> PathBuf {
         return PathBuf::from(home).join(".local/share/VideoMagica");
     }
     std::env::temp_dir().join("VideoMagica")
+}
+
+/// Ordered `(runtime_parent, cache_base)` candidates for the bundled runtime.
+/// `runtime_parent` directly contains `<payload-id>/`; `cache_base` is where a
+/// fallback `user/` folder would live.
+fn runtime_parent_candidates() -> Vec<(PathBuf, PathBuf)> {
+    let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut push = |runtime_parent: PathBuf, base: PathBuf| {
+        if !candidates.iter().any(|(existing, _)| *existing == runtime_parent) {
+            candidates.push((runtime_parent, base));
+        }
+    };
+
+    if let Some(value) = env_nonempty(CACHE_DIR_ENV) {
+        let base = PathBuf::from(value);
+        push(base.join("runtime"), base);
+    }
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        // Portable default: keep the extracted runtime beside the executable
+        // (beside the portable `user/` folder).
+        push(exe_dir.join("VideoMagica-runtime"), exe_dir);
+    }
+    let app_base = if cfg!(windows) {
+        env_nonempty("LOCALAPPDATA")
+            .map(|path| PathBuf::from(path).join("VideoMagica"))
+            .or_else(|| {
+                env_nonempty("APPDATA").map(|path| PathBuf::from(path).join("VideoMagica"))
+            })
+    } else if let Some(home) = env_nonempty("XDG_DATA_HOME") {
+        Some(PathBuf::from(home).join("VideoMagica"))
+    } else {
+        env_nonempty("HOME").map(|home| PathBuf::from(home).join(".local/share/VideoMagica"))
+    };
+    if let Some(base) = app_base {
+        push(base.join("runtime"), base);
+    }
+    let temp_base = std::env::temp_dir().join("VideoMagica");
+    push(temp_base.join("runtime"), temp_base);
+    candidates
+}
+
+fn choose_runtime_parent() -> Result<(PathBuf, PathBuf)> {
+    let candidates = runtime_parent_candidates();
+    select_writable_runtime_parent(&candidates).map_err(|attempts| {
+        anyhow::anyhow!(
+            "failed to create runtime cache; no writable location found.\nAttempted:\n{attempts}\nSet VIDEO_MAGICA_CACHE_DIR to a writable folder."
+        )
+    })
+}
+
+fn select_writable_runtime_parent(
+    candidates: &[(PathBuf, PathBuf)],
+) -> std::result::Result<(PathBuf, PathBuf), String> {
+    let mut failures = Vec::new();
+    for (runtime_parent, base) in candidates {
+        match ensure_writable_dir(runtime_parent) {
+            Ok(()) => return Ok((runtime_parent.clone(), base.clone())),
+            Err(error) => failures.push(format!("  - {}: {error}", runtime_parent.display())),
+        }
+    }
+    Err(failures.join("\n"))
+}
+
+fn ensure_writable_dir(dir: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let probe = dir.join(format!(".vm-write-test-{}", std::process::id()));
+    fs::write(&probe, b"ok")?;
+    let _ = fs::remove_file(&probe);
+    Ok(())
 }
 
 fn env_nonempty(key: &str) -> Option<std::ffi::OsString> {
@@ -459,5 +545,60 @@ mod tests {
                 "embedded payload must contain ffmpeg/ffmpeg.exe"
             );
         }
+    }
+
+    #[test]
+    fn runtime_cache_falls_back_when_first_location_is_unwritable() {
+        let root = temp_dir("fallback");
+        // A regular file can never act as a directory parent: create_dir_all
+        // fails underneath it, which simulates an access-denied location.
+        let blocker = root.join("blocked");
+        fs::write(&blocker, b"not a directory").unwrap();
+        let blocked_runtime = blocker.join("runtime");
+        let ok_base = root.join("portable");
+        let ok_runtime = ok_base.join("runtime");
+
+        let candidates = vec![
+            (blocked_runtime.clone(), blocker.clone()),
+            (ok_runtime.clone(), ok_base.clone()),
+        ];
+        let (parent, base) =
+            select_writable_runtime_parent(&candidates).expect("second candidate must be chosen");
+        assert_eq!(parent, ok_runtime);
+        assert_eq!(base, ok_base);
+        assert!(parent.is_dir(), "chosen runtime parent must exist");
+        assert!(
+            fs::read_dir(&parent).unwrap().next().is_none(),
+            "writability probe must clean up after itself"
+        );
+
+        // When every candidate fails, every attempted path is reported.
+        let all_blocked = vec![
+            (blocked_runtime, blocker.clone()),
+            (blocker.join("second"), blocker.clone()),
+        ];
+        let error = select_writable_runtime_parent(&all_blocked).expect_err("must fail");
+        assert!(error.contains("blocked"), "{error}");
+        assert!(error.contains("second"), "{error}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn writable_first_candidate_is_preferred() {
+        let root = temp_dir("prefer");
+        let first_base = root.join("override");
+        let first_runtime = first_base.join("runtime");
+        let second_base = root.join("fallback");
+        let second_runtime = second_base.join("runtime");
+        let candidates = vec![
+            (first_runtime.clone(), first_base.clone()),
+            (second_runtime.clone(), second_base.clone()),
+        ];
+        let (parent, base) =
+            select_writable_runtime_parent(&candidates).expect("first candidate must win");
+        assert_eq!(parent, first_runtime);
+        assert_eq!(base, first_base);
+        assert!(!second_runtime.exists(), "fallback must stay untouched");
+        let _ = fs::remove_dir_all(&root);
     }
 }

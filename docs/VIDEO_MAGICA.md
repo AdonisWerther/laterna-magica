@@ -78,11 +78,22 @@ steckt im Anhang ein komprimiertes ZIP (`packaging/video-magica/payload.zip`,
   `filters/`, `presets/`, `license/`
 - `licenses/` – `LATERNA_MAGICA_GPL-3.0.txt`, `THIRD_PARTY_NOTICES.md`
 
-**Erster Start:** Das ZIP wird in
-`%LOCALAPPDATA%\VideoMagica\runtime\<payload-id>` entpackt (139 Dateien,
-234.611.285 Bytes; atomar über temporäres Verzeichnis + `.ready`-Marker).
-Folgestarts prüfen nur den Marker und starten direkt. Der Payload-Hash
-`b124c32221c0c204b` ist deterministisch aus dem ZIP-Inhalt abgeleitet.
+**Erster Start:** Das ZIP wird in den ersten beschreibbaren Runtime-Ort
+entpackt (jeder Kandidat wird mit einem Schreibtest geprüft):
+
+1. `VIDEO_MAGICA_CACHE_DIR\runtime\<payload-id>` (explizites Override),
+2. `<EXE-Ordner>\VideoMagica-runtime\<payload-id>` (portabler Standard, wenn
+   der EXE-Ordner beschreibbar ist – z. B. Workspace, USB-Stick, Testordner),
+3. `%LOCALAPPDATA%\VideoMagica\runtime\<payload-id>`,
+4. `%TEMP%\VideoMagica\runtime\<payload-id>`.
+
+Entpackt werden 139 Dateien / 234.612.006 Bytes (atomar über temporäres
+Verzeichnis + `.ready`-Marker); Folgestarts prüfen nur den Marker und starten
+direkt. Der Payload-Hash `bd9a5565e7a69dd8d` ist deterministisch aus dem
+ZIP-Inhalt abgeleitet. Ist kein Ort beschreibbar, listet die Fehlermeldung
+alle versuchten Pfade samt Ursache auf. Dadurch startet die App auch dann,
+wenn `%LOCALAPPDATA%` in der Sitzung gesperrt ist (`Zugriff verweigert` /
+os error 5): sie nutzt dann den Ordner neben der EXE oder `%TEMP%`.
 
 **Benutzerdaten:** `user/` liegt bevorzugt neben der EXE (portabel, z. B. auf
 Wechselmedien oder in einem Testordner); ist das Verzeichnis nicht
@@ -93,7 +104,7 @@ beschreibbar (z. B. `Program Files`), fällt die App auf
 
 | Variable | Zweck |
 |---|---|
-| `VIDEO_MAGICA_CACHE_DIR` | Wurzel für Runtime-Cache/User-Fallback (Standard `%LOCALAPPDATA%\VideoMagica`) |
+| `VIDEO_MAGICA_CACHE_DIR` | explizite Cache-Wurzel (wird zuerst versucht): Runtime unter `<Wert>\runtime\<payload-id>`, User-Fallback `<Wert>\user` |
 | `VIDEO_MAGICA_USER_DIR` | expliziter User-Ordner (Theme, LUTs, Presets) |
 | `VIDEO_MAGICA_DATA_DIR` | nur Dev-Builds ohne Payload: Pfad zu `data/` |
 | `SPEKTRAFILM_FFMPEG_DIR` | nur Dev-Builds ohne Payload: FFmpeg-Verzeichnis |
@@ -153,20 +164,27 @@ VideoMagica.exe --help | --version
 
 - `cargo test --workspace` mit `SPEKTRAFILM_FFMPEG_DIR`: **exit 0**, 47
   Test-Suiten, 0 Fehler; Log `dehancer-re/workspace-tests-video-magica.log`.
-  - `video-magica`: 7 Unit-Tests (Payload-Extraktion inkl.
-    Zip-Slip-Abwehr, Idempotenz, CLI-Parser), alle grün.
+  - `video-magica`: **9** Unit-Tests (Payload-Extraktion inkl.
+    Zip-Slip-Abwehr, Idempotenz, Cache-Fallback/Präferenz, CLI-Parser), alle grün.
   - `spektrafilm-video`: 36 Unit-Tests + 4 FFmpeg + 1 Grain + **7** Session-
     Tests (neu: `render_sequence_matches_single_frame_preview_and_stops_early`).
   - Studio-i18n-Tests decken die 4 neuen `video.*`-Keys in allen 5 Sprachen ab.
-- Finale EXE: 116.626.887 Bytes (111,2 MiB),
-  SHA-256 `fc342af4433651a9e54ab44d84a7f7b1f81008346adc2400a9d83f6d229aad0f`.
-- Isolierter Lauf (EXE allein in frischem Temp-Ordner, ohne Repo,
-  `SPEKTRAFILM_FFMPEG_DIR`/`VIDEO_MAGICA_DATA_DIR` ungesetzt):
-  - erster Lauf (Extraktion + Selbsttest): 6,89 s, exit 0, `bundled=true`,
-    `payload=b124c32221c0c204b`, 139 Dateien / 234.611.285 Bytes extrahiert;
-  - zweiter Lauf (Cache): 4,05 s, exit 0;
+- Finale EXE: **116.633.267 Bytes** (111,2 MiB),
+  SHA-256 `045bbb201643e1daba11d9cccd642dfff86ccc5ddad15ef17d58ad825d0d503f`.
+- Isolierter Lauf (EXE allein in frischem, beschreibbarem Temp-Ordner, ohne
+  Repo, `SPEKTRAFILM_FFMPEG_DIR`/`VIDEO_MAGICA_DATA_DIR`/`VIDEO_MAGICA_CACHE_DIR`
+  ungesetzt):
+  - erster Lauf (Extraktion + Selbsttest): 6,62 s, exit 0, `bundled=true`,
+    `payload=bd9a5565e7a69dd8d`, Runtime unter
+    `<Testordner>\VideoMagica-runtime\bd9a5565e7a69dd8d`, `user/` neben der EXE,
+    `%LOCALAPPDATA%\VideoMagica` unangetastet;
   - Selbsttest: 6/6 Frames, 320×180, H.264, Audio kopiert, 59.520 Bytes,
-    Export 1.129 ms, Preview 1.324 ms, Backend `wgpu (GPU)`.
+    Export 1.034 ms, Preview 1.118 ms, Backend `wgpu (GPU)`.
+  - Fallback-Test: EXE-Ordner per ACL schreibgeschützt + `LOCALAPPDATA` auf
+    eine Datei umgebogen → Runtime unter `%TEMP%\VideoMagica\runtime\bd9a5565e7a69dd8d`,
+    exit 0 in 6,65 s, `ok=true`, 6 Frames.
+  - Override-Test: `VIDEO_MAGICA_CACHE_DIR=<dir>` → Runtime unter
+    `<dir>\runtime\bd9a5565e7a69dd8d`, exit 0, `ok=true`.
   - `--export`-Smoke mit `vhs-phys-motion.json` (Startframe 2, 4 Frames,
     640×360, GPU, libx264): exit 0, 4 Frames, ffprobe `h264,640,360,4`.
 - GUI-Laufzeittest mit finaler EXE: Fenster `Video Magica v0.1.0`, Clip geladen,

@@ -68,7 +68,14 @@ Copy-Item 'target\release\VideoMagica.exe' $distExe -Force
 # Convenience copy at the workspace root (sibling of laterna-magica/).
 $workspaceRoot = Split-Path -Parent $root
 $rootCopy = Join-Path $workspaceRoot 'VideoMagica.exe'
-Copy-Item $distExe $rootCopy -Force
+$rootCopyStatus = $rootCopy
+try {
+    Copy-Item $distExe $rootCopy -Force -ErrorAction Stop
+}
+catch {
+    $rootCopyStatus = "$rootCopy (LOCKED - close the running VideoMagica.exe; use $distExe in the meantime)"
+    Write-Warning "Could not update workspace-root copy: $($_.Exception.Message)"
+}
 
 $sha = (Get-FileHash -Algorithm SHA256 $distExe).Hash.ToLowerInvariant()
 $info = Get-Item $distExe
@@ -76,6 +83,6 @@ $info = Get-Item $distExe
 "sha256  $sha" | Set-Content -Encoding ASCII (Join-Path $distDir 'SHA256.txt')
 Write-Host "=== Done ==="
 Write-Host "File:   $distExe"
-Write-Host "Copy:   $rootCopy"
+Write-Host "Copy:   $rootCopyStatus"
 Write-Host ("Size:   {0:N0} bytes ({1:N1} MiB)" -f $info.Length, ($info.Length / 1MB))
 Write-Host "SHA256: $sha"
