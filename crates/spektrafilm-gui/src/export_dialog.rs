@@ -13,12 +13,16 @@ pub enum DialogAction {
     StartBatchExport,
     StartS9LutExport,
     StartVideoExport,
+    SavePresetAndClose,
+    DiscardAndClose,
 }
 
-/// Modal dialogs for 100% Full-Res Export, Batch Folder Export, Lumix S9 .cube Export, and About/Licenses.
+/// Modal dialogs for 100% Full-Res Export, Batch Folder Export, Lumix S9 .cube Export, About/Licenses,
+/// and unsaved-changes close confirmation.
 pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export: bool) -> DialogAction {
     let mut action = DialogAction::None;
     let lang = state.lang();
+    let export_running = busy_export || state.video.exporting;
 
     if state.show_export_dialog {
         let mut open = true;
@@ -30,8 +34,20 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 if let Some((w, h)) = state.image_dims {
-                    let ws = w.to_string();
-                    let hs = h.to_string();
+                    let (cw, ch) =
+                        spektrafilm_studio::cropped_dimensions(w, h, &state.recipe.crop, false);
+                    let (ow, oh) = if state.recipe.paper_frame.active {
+                        spektrafilm_studio::paper_frame::framed_dimensions(
+                            cw,
+                            ch,
+                            &state.recipe.paper_frame,
+                            false,
+                        )
+                    } else {
+                        (cw, ch)
+                    };
+                    let ws = ow.to_string();
+                    let hs = oh.to_string();
                     ui.label(
                         RichText::new(tr_fmt(lang, "export.output_size", &[("w", &ws), ("h", &hs)]))
                             .strong()
@@ -308,6 +324,56 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
             });
         if !open {
             state.video.show_export_dialog = false;
+        }
+    }
+
+    if state.show_close_confirm_dialog {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.show_close_confirm_dialog = false;
+        } else {
+            let mut open = true;
+            let has_unsaved = state.has_unsaved_changes();
+            egui::Window::new(tr(lang, "dialog.close_title"))
+                .id(egui::Id::new("close_confirm_dialog_window"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_max_width(420.0);
+                    let body_key = if export_running {
+                        "dialog.close_export_running"
+                    } else {
+                        "dialog.close_unsaved_body"
+                    };
+                    ui.label(tr(lang, body_key));
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                !export_running && has_unsaved,
+                                egui::Button::new(tr(lang, "dialog.close_save_preset")),
+                            )
+                            .clicked()
+                        {
+                            action = DialogAction::SavePresetAndClose;
+                        }
+                        let discard_key = if export_running {
+                            "dialog.close_abort_and_quit"
+                        } else {
+                            "dialog.close_discard"
+                        };
+                        if ui.button(tr(lang, discard_key)).clicked() {
+                            action = DialogAction::DiscardAndClose;
+                        }
+                        if ui.button(tr(lang, "app.cancel")).clicked() {
+                            state.show_close_confirm_dialog = false;
+                        }
+                    });
+                });
+            if !open {
+                state.show_close_confirm_dialog = false;
+            }
         }
     }
 

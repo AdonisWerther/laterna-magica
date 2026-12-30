@@ -24,6 +24,7 @@ use spektrafilm_math::precision::{from_f64, to_f64};
 use crate::analog_defects;
 use crate::catalog::ProfileSummary;
 use crate::chromatic_aberration;
+use crate::crop;
 use crate::double_exposure::{self, DoubleExposureContext};
 use crate::io::{load_image, save_image};
 use crate::lut_bake;
@@ -99,6 +100,125 @@ struct StudioRenderCache {
     profiles: BTreeMap<(String, Option<PathBuf>), Arc<profile::Profile>>,
     luts: BTreeMap<PathBuf, Arc<Lut3D>>,
     core_pipeline: Option<CachedCorePipeline>,
+    enable_post_film_cache: bool,
+    post_film: Option<CachedPostFilm>,
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct BufSignature {
+    width: u32,
+    height: u32,
+    ptr: usize,
+    len: usize,
+    sample_hash: u64,
+}
+
+impl BufSignature {
+    fn from_scalars(width: u32, height: u32, ptr: usize, len: usize, mut at: impl FnMut(usize) -> u64) -> Self {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ (len as u64);
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        if len <= 65_536 {
+            for i in 0..len {
+                mix(at(i));
+            }
+        } else {
+            let head = 8.min(len);
+            for i in 0..head {
+                mix(at(i));
+            }
+            let step = (len / 512).max(1);
+            let mut i = 0;
+            while i < len {
+                mix(at(i));
+                i += step;
+            }
+            for i in (len.saturating_sub(8))..len {
+                mix(at(i));
+            }
+        }
+        Self {
+            width,
+            height,
+            ptr,
+            len,
+            sample_hash: h,
+        }
+    }
+
+    fn from_image(img: &ImageBuf) -> Self {
+        Self::from_scalars(
+            img.width,
+            img.height,
+            img.data.as_ptr() as usize,
+            img.data.len(),
+            |i| to_f64(img.data[i]).to_bits(),
+        )
+    }
+
+    fn from_depth(dm: &DepthMapBuf) -> Self {
+        Self::from_scalars(
+            dm.width,
+            dm.height,
+            dm.data.as_ptr() as usize,
+            dm.data.len(),
+            |i| dm.data[i].to_bits() as u64,
+        )
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct PostFilmCheckpointKey {
+    input_sig: BufSignature,
+    max_dim: Option<u32>,
+    backend_name: String,
+    precomputed_ae_ev_bits: Option<u32>,
+    overlay_dir: Option<PathBuf>,
+    resolved_lut_path: Option<PathBuf>,
+    depth_map_sig: Option<BufSignature>,
+    second_exposure_sig: Option<(BufSignature, Option<u32>, Option<u32>)>,
+    pre_and_film_fingerprint: u128,
+}
+
+struct CachedPostFilm {
+    key: PostFilmCheckpointKey,
+    image: ImageBuf,
+    eff_coord: FullFrameCoord,
+    backend_name: String,
+}
+
+fn post_film_recipe_fingerprint(recipe: &StudioRecipe) -> u128 {
+    stable_fingerprint(&(
+        &recipe.mode,
+        recipe.film_active,
+        &recipe.film_profile,
+        &recipe.print_profile,
+        recipe.scan_film,
+        recipe.direct_negative_scan,
+        recipe.force_print_positive,
+        &recipe.crop,
+        &recipe.runtime,
+        &recipe.preconditioning,
+        &recipe.vintage_bokeh,
+        &recipe.chromatic_aberration,
+        &recipe.analog_defects.light_leaks,
+        &recipe.grain_style,
+        &recipe.lut,
+        &recipe.double_exposure,
+    ))
+}
+
+#[inline]
+fn f32_key_bits(v: f32) -> u32 {
+    if v.is_nan() {
+        f32::NAN.to_bits()
+    } else if v == 0.0 {
+        0
+    } else {
+        v.to_bits()
+    }
 }
 
 struct CachedCorePipeline {
@@ -673,10 +793,54 @@ impl PreparedStudioRender {
         )
     }
 
-    /// Drop all cached profiles, LUTs and pipelines (e.g. after profile overlay
-    /// or user LUT files changed on disk).
+    /// Render one frame using the session cache, optional external depth map,
+    /// and optional second exposure context.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_image_with_context(
+        &mut self,
+        input_linear_rec2020: &ImageBuf,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        max_dim: Option<u32>,
+        force_backend: Option<ExportBackend>,
+        depth_map: Option<&DepthMapBuf>,
+        second_exposure: Option<&DoubleExposureContext<'_>>,
+        locked_ae_ev: Option<f32>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<RenderResult>> {
+        self.engine.render_image_internal_cached(
+            input_linear_rec2020,
+            recipe,
+            store,
+            max_dim,
+            force_backend,
+            None,
+            depth_map,
+            second_exposure,
+            locked_ae_ev,
+            cancel,
+            Some(&mut self.cache),
+        )
+    }
+
+    /// Enable or disable caching the post-film `ImageBuf` checkpoint so edits
+    /// to post-film controls (Reference Grade, Scanner noise, Scratches/Dust,
+    /// Analog Video, Paper Frame) skip pre-film & film rendering completely.
+    pub fn set_post_film_cache(&mut self, enabled: bool) {
+        self.cache.enable_post_film_cache = enabled;
+        if !enabled {
+            self.cache.post_film = None;
+        }
+    }
+
+    /// Drop all cached profiles, LUTs, pipelines and stage checkpoints (e.g.
+    /// after profile overlay or user LUT files changed on disk).
     pub fn clear_cache(&mut self) {
-        self.cache = StudioRenderCache::default();
+        let keep_stage = self.cache.enable_post_film_cache;
+        self.cache = StudioRenderCache {
+            enable_post_film_cache: keep_stage,
+            ..StudioRenderCache::default()
+        };
     }
 }
 
@@ -747,6 +911,14 @@ impl StudioEngine {
             engine: self.clone(),
             cache: StudioRenderCache::default(),
         }
+    }
+
+    /// Create a reusable render context with the post-film stage checkpoint
+    /// cache enabled for interactive photo and paused video frame tuning.
+    pub fn prepare_render_with_stage_cache(&self) -> PreparedStudioRender {
+        let mut prepared = self.prepare_render();
+        prepared.set_post_film_cache(true);
+        prepared
     }
 
     /// List all bundled film profiles (negative, positive, B&W) sorted alphabetically.
@@ -1134,356 +1306,441 @@ impl StudioEngine {
             backend.name().to_string()
         };
 
-        let mut working = match max_dim {
-            Some(m) if m > 0 => resize_max_dim(input_linear_rec2020, m),
-            _ => input_linear_rec2020.clone(),
-        };
         if recipe.is_pure_passthrough() {
+            let working = match max_dim {
+                Some(m) if m > 0 => resize_max_dim(input_linear_rec2020, m),
+                _ => input_linear_rec2020.clone(),
+            };
             return Ok(Some(RenderResult {
                 linear_rec2020: working,
                 elapsed_ms: start.elapsed().as_millis() as u64,
                 backend_used: "original".to_string(),
             }));
         }
-        let eff_coord =
-            coord.unwrap_or_else(|| FullFrameCoord::full(working.width, working.height));
 
-        // 1. Digital/AI pre-conditioning (softening + highlight headroom).
-        // `working` is already a private copy here, so mutate it in place
-        // instead of cloning the full frame a second time.
-        apply_preconditioning_in_place(&mut working, &recipe.preconditioning);
-        let mut conditioned = working;
+        let overlay_dir = store.spektrafilm_overlay_dir();
+        let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
+        let resolved_lut_path: Option<PathBuf> = match (&recipe.mode, &recipe.lut.lut_id) {
+            (WorkflowMode::Spektrafilm, _) => None,
+            (_, Some(lut_id)) => Some(store.resolve_lut(lut_id)?),
+            (_, None) => None,
+        };
 
-        // Hoist physical camera auto-exposure BEFORE pre-film Light Leaks / Bokeh / CA by scaling
-        // linear scene pixels directly by 2^ae_ev (matching `filming.rs`) WITHOUT touching
-        // `exposure_compensation_ev`, which `enlarger.print_exposure_compensation` would otherwise
-        // invert and cancel out! Skip AE completely when no film emulation is active.
-        let mut effective_recipe = recipe.clone();
-        let film_stage_active = effective_recipe.film_active
-            && effective_recipe.mode != WorkflowMode::LutPlusAnalogOptics;
-        let has_pre_film_fx = effective_recipe.vintage_bokeh.active
-            || effective_recipe.chromatic_aberration.active
-            || effective_recipe.analog_defects.light_leaks.active;
-        let de_params = effective_recipe.double_exposure.sanitized();
-        let de_active = de_params.active && second_exposure.is_some();
-
-        let hoisted_ae_ev = if !film_stage_active || de_active {
-            if de_active {
-                effective_recipe.runtime.camera.auto_exposure = false;
-            } else {
-                effective_recipe.runtime.camera.auto_exposure = false;
-            }
-            None
-        } else if let Some(ev) = precomputed_ae_ev {
-            effective_recipe.runtime.camera.auto_exposure = false;
-            Some(ev)
-        } else if effective_recipe.runtime.camera.auto_exposure && has_pre_film_fx {
-            let rgb_to_xyz =
-                spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
-            let ae_ev = spektrafilm_core::stages::filming::measure_autoexposure_ev(
-                &conditioned,
-                &rgb_to_xyz,
-                &effective_recipe.runtime.camera.auto_exposure_method,
-            );
-            effective_recipe.runtime.camera.auto_exposure = false;
-            Some(ae_ev)
+        let checkpoint_key = if coord.is_none()
+            && cache.as_ref().is_some_and(|c| c.enable_post_film_cache)
+        {
+            Some(PostFilmCheckpointKey {
+                input_sig: BufSignature::from_image(input_linear_rec2020),
+                max_dim,
+                backend_name: backend_name.clone(),
+                precomputed_ae_ev_bits: precomputed_ae_ev.map(f32_key_bits),
+                overlay_dir: overlay_opt.map(Path::to_path_buf),
+                resolved_lut_path: resolved_lut_path.clone(),
+                depth_map_sig: depth_map.map(BufSignature::from_depth),
+                second_exposure_sig: second_exposure.map(|de| {
+                    (
+                        BufSignature::from_image(de.second_exposure),
+                        de.precomputed_exp1_ae_ev.map(f32_key_bits),
+                        de.precomputed_exp2_ae_ev.map(f32_key_bits),
+                    )
+                }),
+                pre_and_film_fingerprint: post_film_recipe_fingerprint(recipe),
+            })
         } else {
             None
         };
-        if let Some(ae_ev) = hoisted_ae_ev {
-            if ae_ev.is_finite() && ae_ev.abs() > 1e-6 {
-                let scale = 2.0_f64.powf(ae_ev as f64);
-                conditioned.data.par_iter_mut().for_each(|v| {
-                    let s = to_f64(*v);
-                    *v = from_f64(if s.is_finite() {
-                        (s * scale).max(0.0)
-                    } else {
-                        0.0
-                    });
-                });
-            }
-        }
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Ok(None);
-        }
 
-        // 2. Pre-film Vintage & Swirly Bokeh (linear BT.2020)
-        let Some(after_bokeh) = vintage_bokeh::apply_vintage_bokeh_cancellable(
-            &conditioned,
-            &effective_recipe.vintage_bokeh,
-            depth_map,
-            eff_coord,
-            cancel,
-        ) else {
-            return Ok(None);
+        let cached_hit = match (cache.as_deref(), checkpoint_key.as_ref()) {
+            (Some(c), Some(key)) => c
+                .post_film
+                .as_ref()
+                .filter(|entry| entry.key == *key)
+                .map(|entry| (entry.image.clone(), entry.eff_coord, entry.backend_name.clone())),
+            _ => None,
         };
 
-        // 3. Pre-film Spectral Lateral + Longitudinal Chromatic Aberration (linear BT.2020)
-        let after_ca = chromatic_aberration::apply_chromatic_aberration(
-            &after_bokeh,
-            &effective_recipe.chromatic_aberration,
-            &effective_recipe.vintage_bokeh,
-            depth_map,
-            eff_coord,
-        );
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Ok(None);
-        }
+        let (mut result_img, eff_coord, final_backend_name) = if let Some((img, eff_coord, bname)) =
+            cached_hit
+        {
+            (img, eff_coord, bname)
+        } else {
+            // Stage 0: Non-destructive pre-film crop + optional working downscale
+            let crop_active_full = coord.is_none() && recipe.crop.is_active();
+            let cropped_depth_storage = if crop_active_full {
+                depth_map.map(|dm| crop::crop_depth_map(dm, &recipe.crop))
+            } else {
+                None
+            };
+            let active_depth_map = cropped_depth_storage.as_ref().or(depth_map);
 
-        // 4. Pre-film Spectral Camera Light Leaks (linear BT.2020 BEFORE film H&D shoulder & halation!)
-        let pre_film_exp1 = analog_defects::apply_light_leaks(
-            &after_ca,
-            &effective_recipe.analog_defects.light_leaks,
-            eff_coord,
-        );
+            let mut working = if crop_active_full {
+                let cropped = crop::apply_crop(input_linear_rec2020, &recipe.crop);
+                match max_dim {
+                    Some(m) if m > 0 && cropped.width.max(cropped.height) > m => {
+                        resize_max_dim(&cropped, m)
+                    }
+                    _ => cropped,
+                }
+            } else {
+                match max_dim {
+                    Some(m) if m > 0 => resize_max_dim(input_linear_rec2020, m),
+                    _ => input_linear_rec2020.clone(),
+                }
+            };
+            let eff_coord =
+                coord.unwrap_or_else(|| FullFrameCoord::full(working.width, working.height));
 
-        // Prepare optional physically aligned Exposure 2 (and auto-balance EV metering when enabled)
-        let de_prepared: Option<(ImageBuf, ImageBuf)> =
-            if let (true, Some(de_ctx)) = (de_active, second_exposure) {
-                let aligned_exp2 = double_exposure::sample_aligned_exposure2(
-                    de_ctx.second_exposure,
-                    eff_coord,
-                    pre_film_exp1.width,
-                    pre_film_exp1.height,
-                    &de_params,
-                );
+            // 1. Digital/AI pre-conditioning (softening + highlight headroom) in-place.
+            apply_preconditioning_in_place(&mut working, &recipe.preconditioning);
+            let mut conditioned = working;
+
+            // Hoist physical camera auto-exposure BEFORE pre-film Light Leaks / Bokeh / CA by scaling
+            // linear scene pixels directly by 2^ae_ev (matching `filming.rs`) WITHOUT touching
+            // `exposure_compensation_ev`, which `enlarger.print_exposure_compensation` would otherwise
+            // invert and cancel out! Skip AE completely when no film emulation is active.
+            let mut effective_recipe = recipe.clone();
+            let film_stage_active = effective_recipe.film_active
+                && effective_recipe.mode != WorkflowMode::LutPlusAnalogOptics;
+            let has_pre_film_fx = effective_recipe.vintage_bokeh.active
+                || effective_recipe.chromatic_aberration.active
+                || effective_recipe.analog_defects.light_leaks.active;
+            let de_params = effective_recipe.double_exposure.sanitized();
+            let de_active = de_params.active && second_exposure.is_some();
+
+            let hoisted_ae_ev = if !film_stage_active || de_active {
+                effective_recipe.runtime.camera.auto_exposure = false;
+                None
+            } else if let Some(ev) = precomputed_ae_ev {
+                effective_recipe.runtime.camera.auto_exposure = false;
+                Some(ev)
+            } else if effective_recipe.runtime.camera.auto_exposure && has_pre_film_fx {
                 let rgb_to_xyz =
                     spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
-                let raw_ae1 = if de_params.auto_balance_ev {
-                    de_ctx.precomputed_exp1_ae_ev.unwrap_or_else(|| {
-                        spektrafilm_core::stages::filming::measure_autoexposure_ev(
-                            &pre_film_exp1,
-                            &rgb_to_xyz,
-                            &effective_recipe.runtime.camera.auto_exposure_method,
-                        )
-                    })
-                } else {
-                    0.0
-                };
-                let raw_ae2 = if de_params.auto_balance_ev {
-                    de_ctx.precomputed_exp2_ae_ev.unwrap_or_else(|| {
-                        spektrafilm_core::stages::filming::measure_autoexposure_ev(
-                            &aligned_exp2,
-                            &rgb_to_xyz,
-                            &effective_recipe.runtime.camera.auto_exposure_method,
-                        )
-                    })
-                } else {
-                    0.0
-                };
-
-                let (src1, ae1, src2, ae2) = if de_params.swap_exposures {
-                    (&aligned_exp2, raw_ae2, &pre_film_exp1, raw_ae1)
-                } else {
-                    (&pre_film_exp1, raw_ae1, &aligned_exp2, raw_ae2)
-                };
-
-                let p1 = double_exposure::prepare_single_exposure(
-                    src1,
-                    ae1,
-                    de_params.exp1_ev,
-                    de_params.sdr_highlight_expand,
-                    de_params.exp1_filter,
-                    de_params.exp1_filter_strength,
-                    de_params.filter_factor_comp,
-                    0.0,
-                    eff_coord.full_long(),
+                let ae_ev = spektrafilm_core::stages::filming::measure_autoexposure_ev(
+                    &conditioned,
+                    &rgb_to_xyz,
+                    &effective_recipe.runtime.camera.auto_exposure_method,
                 );
-                let p2 = double_exposure::prepare_single_exposure(
-                    src2,
-                    ae2,
-                    de_params.exp2_ev,
-                    de_params.sdr_highlight_expand,
-                    de_params.exp2_filter,
-                    de_params.exp2_filter_strength,
-                    de_params.filter_factor_comp,
-                    de_params.redscale_exp2,
-                    eff_coord.full_long(),
-                );
-
-                // Prevent Spektrafilm's internal auto-exposure from undoing deliberate EV ratios
                 effective_recipe.runtime.camera.auto_exposure = false;
-                Some((p1, p2))
+                Some(ae_ev)
+            } else {
+                None
+            };
+            if let Some(ae_ev) = hoisted_ae_ev {
+                if ae_ev.is_finite() && ae_ev.abs() > 1e-6 {
+                    let scale = 2.0_f64.powf(ae_ev as f64);
+                    conditioned.data.par_iter_mut().for_each(|v| {
+                        let s = to_f64(*v);
+                        *v = from_f64(if s.is_finite() {
+                            (s * scale).max(0.0)
+                        } else {
+                            0.0
+                        });
+                    });
+                }
+            }
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Ok(None);
+            }
+
+            // 2. Pre-film Vintage & Swirly Bokeh (linear BT.2020) — zero-clone when inactive
+            let bokeh_effective = effective_recipe.vintage_bokeh.active
+                && (effective_recipe.vintage_bokeh.blur_strength > 1e-5
+                    || effective_recipe.vintage_bokeh.optical_vignette > 1e-5);
+            let after_bokeh = if bokeh_effective {
+                let Some(out) = vintage_bokeh::apply_vintage_bokeh_cancellable(
+                    &conditioned,
+                    &effective_recipe.vintage_bokeh,
+                    active_depth_map,
+                    eff_coord,
+                    cancel,
+                ) else {
+                    return Ok(None);
+                };
+                out
+            } else {
+                conditioned
+            };
+
+            // 3. Pre-film Spectral Lateral + Longitudinal CA (linear BT.2020) — zero-clone when inactive
+            let ca_effective = effective_recipe.chromatic_aberration.active
+                && (effective_recipe.chromatic_aberration.lateral_strength > 1e-5
+                    || effective_recipe.chromatic_aberration.axial_strength > 1e-5);
+            let mut pre_film_exp1 = if ca_effective {
+                chromatic_aberration::apply_chromatic_aberration(
+                    &after_bokeh,
+                    &effective_recipe.chromatic_aberration,
+                    &effective_recipe.vintage_bokeh,
+                    active_depth_map,
+                    eff_coord,
+                )
+            } else {
+                after_bokeh
+            };
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Ok(None);
+            }
+
+            // 4. Pre-film Spectral Camera Light Leaks (in-place, zero-clone when inactive)
+            analog_defects::apply_light_leaks_in_place(
+                &mut pre_film_exp1,
+                &effective_recipe.analog_defects.light_leaks,
+                eff_coord,
+            );
+
+            // Prepare optional physically aligned Exposure 2 (and auto-balance EV metering when enabled)
+            let de_prepared: Option<(ImageBuf, ImageBuf)> =
+                if let (true, Some(de_ctx)) = (de_active, second_exposure) {
+                    let aligned_exp2 = double_exposure::sample_aligned_exposure2(
+                        de_ctx.second_exposure,
+                        eff_coord,
+                        pre_film_exp1.width,
+                        pre_film_exp1.height,
+                        &de_params,
+                    );
+                    let rgb_to_xyz =
+                        spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
+                    let raw_ae1 = if de_params.auto_balance_ev {
+                        de_ctx.precomputed_exp1_ae_ev.unwrap_or_else(|| {
+                            spektrafilm_core::stages::filming::measure_autoexposure_ev(
+                                &pre_film_exp1,
+                                &rgb_to_xyz,
+                                &effective_recipe.runtime.camera.auto_exposure_method,
+                            )
+                        })
+                    } else {
+                        0.0
+                    };
+                    let raw_ae2 = if de_params.auto_balance_ev {
+                        de_ctx.precomputed_exp2_ae_ev.unwrap_or_else(|| {
+                            spektrafilm_core::stages::filming::measure_autoexposure_ev(
+                                &aligned_exp2,
+                                &rgb_to_xyz,
+                                &effective_recipe.runtime.camera.auto_exposure_method,
+                            )
+                        })
+                    } else {
+                        0.0
+                    };
+
+                    let (src1, ae1, src2, ae2) = if de_params.swap_exposures {
+                        (&aligned_exp2, raw_ae2, &pre_film_exp1, raw_ae1)
+                    } else {
+                        (&pre_film_exp1, raw_ae1, &aligned_exp2, raw_ae2)
+                    };
+
+                    let p1 = double_exposure::prepare_single_exposure(
+                        src1,
+                        ae1,
+                        de_params.exp1_ev,
+                        de_params.sdr_highlight_expand,
+                        de_params.exp1_filter,
+                        de_params.exp1_filter_strength,
+                        de_params.filter_factor_comp,
+                        0.0,
+                        eff_coord.full_long(),
+                    );
+                    let p2 = double_exposure::prepare_single_exposure(
+                        src2,
+                        ae2,
+                        de_params.exp2_ev,
+                        de_params.sdr_highlight_expand,
+                        de_params.exp2_filter,
+                        de_params.exp2_filter_strength,
+                        de_params.filter_factor_comp,
+                        de_params.redscale_exp2,
+                        eff_coord.full_long(),
+                    );
+
+                    // Prevent Spektrafilm's internal auto-exposure from undoing deliberate EV ratios
+                    effective_recipe.runtime.camera.auto_exposure = false;
+                    Some((p1, p2))
+                } else {
+                    None
+                };
+
+            let pre_film_ready = match (&de_prepared, de_params.mode) {
+                (Some((p1, p2)), DoubleExposureMode::InCameraEmulsion) => {
+                    double_exposure::combine_in_camera_exposures(
+                        p1,
+                        p2,
+                        eff_coord,
+                        &de_params,
+                        !film_stage_active,
+                    )
+                }
+                _ => pre_film_exp1,
+            };
+
+            let loaded_lut: Option<Arc<Lut3D>> = if let Some(path) = resolved_lut_path {
+                if let Some(cache) = cache.as_deref_mut() {
+                    if let Some(lut) = cache.luts.get(&path) {
+                        Some(lut.clone())
+                    } else {
+                        let lut = Arc::new(Lut3D::from_file(&path)?);
+                        cache.luts.insert(path, lut.clone());
+                        Some(lut)
+                    }
+                } else {
+                    Some(Arc::new(Lut3D::from_file(&path)?))
+                }
             } else {
                 None
             };
 
-        let pre_film_ready = match (&de_prepared, de_params.mode) {
-            (Some((p1, p2)), DoubleExposureMode::InCameraEmulsion) => {
-                double_exposure::combine_in_camera_exposures(
-                    p1,
-                    p2,
-                    eff_coord,
-                    &de_params,
-                    !film_stage_active,
-                )
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Ok(None);
             }
-            _ => pre_film_exp1,
-        };
 
-        let loaded_lut: Option<Arc<Lut3D>> =
-            match (&effective_recipe.mode, &effective_recipe.lut.lut_id) {
-                (WorkflowMode::Spektrafilm, _) => None,
-                (_, Some(lut_id)) => {
-                    let path = store.resolve_lut(lut_id)?;
-                    if let Some(cache) = cache.as_deref_mut() {
-                        if let Some(lut) = cache.luts.get(&path) {
-                            Some(lut.clone())
-                        } else {
-                            let lut = Arc::new(Lut3D::from_file(&path)?);
-                            cache.luts.insert(path, lut.clone());
-                            Some(lut)
-                        }
+            // Helper for Modus B (Negative Sandwich) & Modus C (Paper Split-Print)
+            let darkroom_double_mode = de_prepared.is_some()
+                && matches!(
+                    de_params.mode,
+                    DoubleExposureMode::NegativeSandwich | DoubleExposureMode::PaperSplitPrint
+                );
+
+            // 5. Core workflow branch
+            let out_img = match effective_recipe.mode {
+                WorkflowMode::Spektrafilm => {
+                    if darkroom_double_mode {
+                        let (p1, p2) = de_prepared.as_ref().unwrap();
+                        self.run_darkroom_double_exposure(
+                            p1,
+                            p2,
+                            &effective_recipe,
+                            &de_params,
+                            eff_coord,
+                            overlay_opt,
+                            &*backend,
+                        )?
+                    } else if effective_recipe.film_active {
+                        self.run_spektrafilm_core(
+                            &pre_film_ready,
+                            &effective_recipe,
+                            overlay_opt,
+                            &*backend,
+                            cache.as_deref_mut(),
+                        )?
                     } else {
-                        Some(Arc::new(Lut3D::from_file(&path)?))
+                        pre_film_ready
                     }
                 }
-                (_, None) => None,
-            };
-
-        let overlay_dir = store.spektrafilm_overlay_dir();
-        let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
-
-        // Resolve film positive/B&W traits for physically accurate post-film scratch polarity & color
-        let (film_is_positive, film_is_bw) = self.resolve_film_traits_cached(
-            &effective_recipe,
-            overlay_opt,
-            cache.as_deref_mut(),
-        );
-
-        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-            return Ok(None);
-        }
-
-        // Helper for Modus B (Negative Sandwich) & Modus C (Paper Split-Print)
-        let darkroom_double_mode = de_prepared.is_some()
-            && matches!(
-                de_params.mode,
-                DoubleExposureMode::NegativeSandwich | DoubleExposureMode::PaperSplitPrint
-            );
-
-        // 5. Core workflow branch
-        let mut result_img = match effective_recipe.mode {
-            WorkflowMode::Spektrafilm => {
-                if darkroom_double_mode {
-                    let (p1, p2) = de_prepared.as_ref().unwrap();
-                    self.run_darkroom_double_exposure(
-                        p1,
-                        p2,
-                        &effective_recipe,
-                        &de_params,
-                        eff_coord,
-                        overlay_opt,
-                        &*backend,
-                    )?
-                } else if effective_recipe.film_active {
-                    self.run_spektrafilm_core(
-                        &pre_film_ready,
-                        &effective_recipe,
-                        overlay_opt,
-                        &*backend,
-                        cache.as_deref_mut(),
-                    )?
-                } else {
-                    pre_film_ready
-                }
-            }
-            WorkflowMode::SpektrafilmPlusLut => {
-                let mut img = pre_film_ready;
-                if let Some(ref lut) = loaded_lut {
-                    if effective_recipe.lut.placement == LutPlacement::PreFilm
-                        && !darkroom_double_mode
-                    {
-                        img = apply_lut_to_linear_rec2020(
-                            &img,
-                            lut,
-                            effective_recipe.lut.input_space,
-                            effective_recipe.lut.strength,
-                        );
+                WorkflowMode::SpektrafilmPlusLut => {
+                    let mut img = pre_film_ready;
+                    if let Some(ref lut) = loaded_lut {
+                        if effective_recipe.lut.placement == LutPlacement::PreFilm
+                            && !darkroom_double_mode
+                        {
+                            apply_lut_to_linear_rec2020_in_place(
+                                &mut img,
+                                lut,
+                                effective_recipe.lut.input_space,
+                                effective_recipe.lut.strength,
+                            );
+                        }
                     }
-                }
-                if darkroom_double_mode {
-                    let (p1, p2) = de_prepared.as_ref().unwrap();
-                    let (lut_p1, lut_p2) = if let Some(ref lut) = loaded_lut {
-                        if effective_recipe.lut.placement == LutPlacement::PreFilm {
-                            (
-                                apply_lut_to_linear_rec2020(
-                                    p1,
-                                    lut,
-                                    effective_recipe.lut.input_space,
-                                    effective_recipe.lut.strength,
-                                ),
-                                apply_lut_to_linear_rec2020(
-                                    p2,
-                                    lut,
-                                    effective_recipe.lut.input_space,
-                                    effective_recipe.lut.strength,
-                                ),
-                            )
+                    if darkroom_double_mode {
+                        let (p1, p2) = de_prepared.as_ref().unwrap();
+                        let (lut_p1, lut_p2) = if let Some(ref lut) = loaded_lut {
+                            if effective_recipe.lut.placement == LutPlacement::PreFilm {
+                                (
+                                    apply_lut_to_linear_rec2020(
+                                        p1,
+                                        lut,
+                                        effective_recipe.lut.input_space,
+                                        effective_recipe.lut.strength,
+                                    ),
+                                    apply_lut_to_linear_rec2020(
+                                        p2,
+                                        lut,
+                                        effective_recipe.lut.input_space,
+                                        effective_recipe.lut.strength,
+                                    ),
+                                )
+                            } else {
+                                (p1.clone(), p2.clone())
+                            }
                         } else {
                             (p1.clone(), p2.clone())
-                        }
-                    } else {
-                        (p1.clone(), p2.clone())
-                    };
-                    img = self.run_darkroom_double_exposure(
-                        &lut_p1,
-                        &lut_p2,
-                        &effective_recipe,
-                        &de_params,
-                        eff_coord,
-                        overlay_opt,
-                        &*backend,
-                    )?;
-                } else if effective_recipe.film_active {
-                    img = self.run_spektrafilm_core(
-                        &img,
-                        &effective_recipe,
-                        overlay_opt,
-                        &*backend,
-                        cache.as_deref_mut(),
-                    )?;
-                }
-                if let Some(ref lut) = loaded_lut {
-                    if effective_recipe.lut.placement == LutPlacement::PostFilm {
-                        img = apply_lut_to_linear_rec2020(
+                        };
+                        img = self.run_darkroom_double_exposure(
+                            &lut_p1,
+                            &lut_p2,
+                            &effective_recipe,
+                            &de_params,
+                            eff_coord,
+                            overlay_opt,
+                            &*backend,
+                        )?;
+                    } else if effective_recipe.film_active {
+                        img = self.run_spektrafilm_core(
                             &img,
-                            lut,
-                            effective_recipe.lut.input_space,
-                            effective_recipe.lut.strength,
-                        );
+                            &effective_recipe,
+                            overlay_opt,
+                            &*backend,
+                            cache.as_deref_mut(),
+                        )?;
                     }
+                    if let Some(ref lut) = loaded_lut {
+                        if effective_recipe.lut.placement == LutPlacement::PostFilm {
+                            apply_lut_to_linear_rec2020_in_place(
+                                &mut img,
+                                lut,
+                                effective_recipe.lut.input_space,
+                                effective_recipe.lut.strength,
+                            );
+                        }
+                    }
+                    img
                 }
-                img
+                WorkflowMode::LutPlusAnalogOptics => mode3::render_lut_plus_analog_optics(
+                    &pre_film_ready,
+                    &effective_recipe,
+                    loaded_lut.as_deref(),
+                    &*backend,
+                ),
+            };
+
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                return Ok(None);
             }
-            WorkflowMode::LutPlusAnalogOptics => mode3::render_lut_plus_analog_optics(
-                &pre_film_ready,
-                &effective_recipe,
-                loaded_lut.as_deref(),
-                &*backend,
-            ),
+
+            if let (Some(cache), Some(key)) = (cache.as_deref_mut(), checkpoint_key) {
+                cache.post_film = Some(CachedPostFilm {
+                    key,
+                    image: out_img.clone(),
+                    eff_coord,
+                    backend_name: backend_name.clone(),
+                });
+            }
+
+            (out_img, eff_coord, backend_name)
         };
 
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Ok(None);
         }
 
-        // 5b. Pointwise OKLab residual reference color grade (before scanner noise, scratches & paper border)
-        result_img =
-            reference_match::apply_reference_grade(&result_img, &effective_recipe.reference_grade);
+        // Always resolve film traits AFTER the post-film checkpoint so toggling a
+        // monochrome `reference_grade` immediately updates Stage 7 scratch purity.
+        let (film_is_positive, film_is_bw) =
+            self.resolve_film_traits_cached(recipe, overlay_opt, cache.as_deref_mut());
 
-        // 6. Post-scan photonic scanner light noise & shadow read noise (across all 3 modes)
-        result_img = scanner_fx::apply_scanner_light_noise(
-            &result_img,
-            &effective_recipe.scanner_fx,
+        // 5b. Pointwise OKLab residual reference color grade (in-place)
+        reference_match::apply_reference_grade_in_place(&mut result_img, &recipe.reference_grade);
+
+        // 6. Post-scan photonic scanner light noise & shadow read noise (in-place)
+        scanner_fx::apply_scanner_light_noise_in_place(
+            &mut result_img,
+            &recipe.scanner_fx,
             eff_coord.origin_x,
             eff_coord.origin_y,
         );
 
-        // 7. Post-film procedural emulsion scratches, dust specks & lint/hair fibers
-        result_img = analog_defects::apply_scratches_and_dust(
-            &result_img,
-            &effective_recipe.analog_defects.scratches,
+        // 7. Post-film procedural emulsion scratches, dust specks & lint/hair fibers (in-place)
+        analog_defects::apply_scratches_and_dust_in_place(
+            &mut result_img,
+            &recipe.analog_defects.scratches,
             film_is_positive,
             film_is_bw,
             eff_coord,
@@ -1491,33 +1748,26 @@ impl StudioEngine {
 
         // 7b. Whole-frame analog electronic video (VHS-Phys / ntsc-rs + CRT).
         //     Applied ONLY on full-frame renders; tiled export applies it once post-stitch.
-        if coord.is_none() && effective_recipe.analog_video.is_active() {
+        if coord.is_none() && recipe.analog_video.is_active() {
             result_img = crate::analog_video::apply_analog_video_frame(
                 &result_img,
-                &effective_recipe.analog_video,
+                &recipe.analog_video,
                 0,
             );
         }
 
         // 8. Final physical photo-paper frame/border (ONLY on full-frame renders; tiled export
         //    applies the frame once after stitching all full-resolution tiles!).
-        if coord.is_none() && effective_recipe.paper_frame.active {
-            let paper_base = self.resolve_paper_base_rec2020_cached(
-                &effective_recipe,
-                overlay_opt,
-                cache.as_deref_mut(),
-            );
-            result_img = paper_frame::apply_paper_frame(
-                &result_img,
-                &effective_recipe.paper_frame,
-                paper_base,
-            );
+        if coord.is_none() && recipe.paper_frame.active {
+            let paper_base =
+                self.resolve_paper_base_rec2020_cached(recipe, overlay_opt, cache.as_deref_mut());
+            result_img = paper_frame::apply_paper_frame(&result_img, &recipe.paper_frame, paper_base);
         }
 
         Ok(Some(RenderResult {
             linear_rec2020: result_img,
             elapsed_ms: start.elapsed().as_millis() as u64,
-            backend_used: backend_name,
+            backend_used: final_backend_name,
         }))
     }
 
@@ -2162,15 +2412,16 @@ fn apply_preconditioning_in_place(work: &mut ImageBuf, pre: &PreConditioningPara
 /// For `LutColorSpace::VLog` (Panasonic V-Log `.cube` / `.vlt`), LUTs are camera-log-to-display-RGB look transforms:
 /// input is encoded via V-Gamut + V-Log OETF, and output is decoded from display sRGB/Rec.709 into linear Rec.2020.
 /// Strength blending is always performed in linear `ITU-R BT.2020` so partial strengths work cleanly across log/display LUTs.
-pub fn apply_lut_to_linear_rec2020(
-    img: &ImageBuf,
+/// In-place variant of [`apply_lut_to_linear_rec2020`].
+pub fn apply_lut_to_linear_rec2020_in_place(
+    img: &mut ImageBuf,
     lut: &Lut3D,
     space: LutColorSpace,
     strength: f32,
-) -> ImageBuf {
+) {
     let s = strength.clamp(0.0, 1.0) as f64;
     if s <= 0.0 {
-        return img.clone();
+        return;
     }
 
     let (xyz_to_in, in_enc_fn, out_to_xyz, out_dec_fn): (
@@ -2199,8 +2450,7 @@ pub fn apply_lut_to_linear_rec2020(
         ),
     };
 
-    let mut out = img.clone();
-    out.par_pixels_mut().for_each(|px| {
+    img.par_pixels_mut().for_each(|px| {
         let lin_2020 = [to_f64(px[0]), to_f64(px[1]), to_f64(px[2])];
         let lin_in = convert_rgb_linear(lin_2020, &REC2020_TO_XYZ_F64, xyz_to_in);
         let enc = [
@@ -2220,6 +2470,16 @@ pub fn apply_lut_to_linear_rec2020(
             px[c] = from_f64(blended.max(0.0));
         }
     });
+}
+
+pub fn apply_lut_to_linear_rec2020(
+    img: &ImageBuf,
+    lut: &Lut3D,
+    space: LutColorSpace,
+    strength: f32,
+) -> ImageBuf {
+    let mut out = img.clone();
+    apply_lut_to_linear_rec2020_in_place(&mut out, lut, space, strength);
     out
 }
 
@@ -2276,6 +2536,92 @@ mod cache_key_tests {
             stable_fingerprint(&seed_b),
             "callers zero the seed before fingerprinting"
         );
+    }
+
+    #[test]
+    fn post_film_stage_checkpoint_matches_uncached_and_invalidates_properly() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data");
+        let engine = StudioEngine::new_cpu_only(data_dir).unwrap();
+        let tmp = std::env::temp_dir().join(format!("sf_stage_cache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let store = UserStore::new(&tmp);
+
+        let mut img = ImageBuf::new(64, 48);
+        for y in 0..48u32 {
+            for x in 0..64u32 {
+                img.set(
+                    x,
+                    y,
+                    [
+                        from_f64(0.1 + 0.7 * (x as f64 / 63.0)),
+                        from_f64(0.15 + 0.5 * (y as f64 / 47.0)),
+                        from_f64(0.25),
+                    ],
+                );
+            }
+        }
+
+        let mut prepared = engine.prepare_render_with_stage_cache();
+        let mut r = StudioRecipe::default();
+        r.film_profile = "kodak_portra_400".into();
+        r.runtime.camera.auto_exposure = false;
+        r.runtime.film_render.grain.active = false;
+        r.runtime.film_render.halation.active = false;
+
+        // 1. Prime cache
+        let cached_base = prepared
+            .render_image_with_context(&img, &r, &store, None, Some(ExportBackend::CpuF64), None, None, None, None)
+            .unwrap()
+            .unwrap();
+        let fresh_base = engine
+            .render_image(&img, &r, &store, None, Some(ExportBackend::CpuF64))
+            .unwrap();
+        assert_eq!(cached_base.linear_rec2020.data, fresh_base.linear_rec2020.data);
+
+        // 2. Post-film changes (scratches, scanner_fx, reference_grade monochrome) must match uncached bit-for-bit
+        r.scanner_fx.light_noise_amount = 0.25;
+        r.analog_defects.scratches.active = true;
+        r.analog_defects.scratches.scratch_density = 0.6;
+        r.analog_defects.scratches.emulsion_color_scratches = 1.0;
+        r.analog_defects.scratches.seed = 9001;
+        r.reference_grade.active = true;
+        r.reference_grade.strength = 1.0;
+        r.reference_grade.chroma_matrix = [[0.0, 0.0], [0.0, 0.0]];
+
+        let cached_post = prepared
+            .render_image_with_context(&img, &r, &store, None, Some(ExportBackend::CpuF64), None, None, None, None)
+            .unwrap()
+            .unwrap();
+        let fresh_post = engine
+            .render_image(&img, &r, &store, None, Some(ExportBackend::CpuF64))
+            .unwrap();
+        assert_eq!(cached_post.linear_rec2020.data, fresh_post.linear_rec2020.data);
+
+        // 3. Pre-film change (crop + exposure) must invalidate checkpoint & match uncached bit-for-bit
+        r.crop = crate::recipe::CropParams::centered_for_aspect(
+            64,
+            48,
+            crate::recipe::CropAspectPreset::XPan,
+            crate::recipe::CropOrientation::Landscape,
+        );
+        r.runtime.camera.exposure_compensation_ev = 0.5;
+        let cached_crop = prepared
+            .render_image_with_context(&img, &r, &store, None, Some(ExportBackend::CpuF64), None, None, None, None)
+            .unwrap()
+            .unwrap();
+        let fresh_crop = engine
+            .render_image(&img, &r, &store, None, Some(ExportBackend::CpuF64))
+            .unwrap();
+        assert_eq!(
+            (cached_crop.linear_rec2020.width, cached_crop.linear_rec2020.height),
+            (fresh_crop.linear_rec2020.width, fresh_crop.linear_rec2020.height)
+        );
+        assert_eq!(cached_crop.linear_rec2020.data, fresh_crop.linear_rec2020.data);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
 

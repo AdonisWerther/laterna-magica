@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use spektrafilm_core::profile::Profile;
 
 use crate::recipe::{
-    BokehStyle, ChromaticAberrationParams, DefectPolarity, DoubleExposureMode,
+    BokehStyle, ChromaticAberrationParams, CropAspectPreset, DefectPolarity, DoubleExposureMode,
     DoubleExposureParams, FrameAspectRatio, FrameColorMode, FrameFitMode, LightLeakEdge,
     LightLeakParams, OpticalColorFilter, PaperFrameParams, PaperSurfaceFinish, ScannerFxParams,
     ScratchDustParams, SplitzerMode, StudioRecipe, VintageBokehParams, WorkflowMode,
@@ -1143,7 +1143,48 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
                 seed: 8404,
             },
         },
+        PaperFramePreset {
+            id: "xpan_panoramic".into(),
+            label: "XPan Panorama 65:24".into(),
+            description: "Hasselblad XPan / Fujifilm TX-1 Panorama-Ausschnitt (24 × 65 mm) auf Barytpapier.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "xpan_panoramic".into(),
+                aspect_ratio: FrameAspectRatio::XPan,
+                fit_mode: FrameFitMode::Cover,
+                border_thickness: 0.065,
+                bottom_chin_extra: 0.0,
+                color_mode: FrameColorMode::SelectedPaper,
+                custom_color_srgb: [246, 243, 236],
+                paper_texture: 0.42,
+                inner_bevel: 0.35,
+                surface_finish: PaperSurfaceFinish::BarytaFiber,
+                seed: 6524,
+            },
+        },
     ]
+}
+
+/// Shared catalog descriptor for real photography and cinema crop aspect presets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CropAspectInfo {
+    pub preset: CropAspectPreset,
+    pub id: String,
+    pub i18n_key: String,
+    pub ratio: Option<f64>,
+}
+
+pub fn crop_aspect_presets() -> Vec<CropAspectInfo> {
+    CropAspectPreset::ALL
+        .iter()
+        .copied()
+        .map(|preset| CropAspectInfo {
+            preset,
+            id: preset.id().to_string(),
+            i18n_key: preset.i18n_key().to_string(),
+            ratio: preset.landscape_ratio(),
+        })
+        .collect()
 }
 
 impl PaperFramePreset {

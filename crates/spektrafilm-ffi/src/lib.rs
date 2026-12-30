@@ -16,17 +16,19 @@ use serde::Serialize;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DepthMapBuf, DoubleExposureContext, ExportBackend, LoadedImage, ReferenceMatchCandidate,
-    ReferenceMatchOptions, ReferenceTransferControls, StudioEngine, StudioRecipe, UserStore,
-    WorkingColorSpace, analyze_reference_image, bokeh_presets, ca_presets, compose_matched_recipe,
-    double_exposure_presets, encode_linear_rec2020_to_space, film_format_presets, frame_presets,
-    halation_presets, import_profile_json, import_spektrafilm_archive, light_leak_presets,
-    load_image, match_reference_look, read_overlay_manifest, render_image_tiled_with_context,
-    reset_overlay, rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
+    DepthMapBuf, DoubleExposureContext, ExportBackend, LoadedImage, PreparedStudioRender,
+    ReferenceMatchCandidate, ReferenceMatchOptions, ReferenceTransferControls, StudioEngine,
+    StudioRecipe, UserStore, WorkingColorSpace, analyze_reference_image, bokeh_presets, ca_presets,
+    compose_matched_recipe, crop_aspect_presets, double_exposure_presets,
+    encode_linear_rec2020_to_u8_rgba, film_format_presets, frame_presets, halation_presets,
+    import_profile_json, import_spektrafilm_archive, light_leak_presets, load_image,
+    match_reference_look, read_overlay_manifest, render_image_tiled_with_context, reset_overlay,
+    rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
 };
 
 struct BridgeSession {
     engine: Arc<StudioEngine>,
+    prepared_render: Arc<Mutex<PreparedStudioRender>>,
     store: UserStore,
     loaded: Option<Arc<LoadedImage>>,
     depth_map: Option<Arc<DepthMapBuf>>,
@@ -34,6 +36,20 @@ struct BridgeSession {
     second_exposure_preview: Option<ImageBuf>,
     preview_source: Option<ImageBuf>,
     preview_source_max_dim: u32,
+}
+
+fn clear_prepared_render_cache() {
+    let prepared = {
+        let Ok(guard) = SESSION.lock() else {
+            return;
+        };
+        guard.as_ref().map(|s| s.prepared_render.clone())
+    };
+    if let Some(p) = prepared {
+        if let Ok(mut g) = p.lock() {
+            g.clear_cache();
+        }
+    }
 }
 
 static SESSION: Lazy<Mutex<Option<BridgeSession>>> = Lazy::new(|| Mutex::new(None));
@@ -77,6 +93,7 @@ fn build_catalog_payload(engine: &StudioEngine, store: &UserStore) -> Result<ser
         "light_leak_presets": light_leak_presets(),
         "scratch_presets": scratch_presets(),
         "frame_presets": frame_presets(),
+        "crop_aspect_presets": crop_aspect_presets(),
         "double_exposure_presets": double_exposure_presets(),
         "starter_looks": starter_looks(),
         "presets": presets,
@@ -88,11 +105,13 @@ fn build_catalog_payload(engine: &StudioEngine, store: &UserStore) -> Result<ser
 /// Pure-Rust core API (unit-testable on host without a JVM!).
 pub fn init_session(data_dir: &Path, user_dir: &Path) -> Result<serde_json::Value> {
     let engine = Arc::new(StudioEngine::new(data_dir)?);
+    let prepared_render = Arc::new(Mutex::new(engine.prepare_render_with_stage_cache()));
     let store = UserStore::new(user_dir);
     let payload = build_catalog_payload(&engine, &store)?;
     let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
     *guard = Some(BridgeSession {
         engine,
+        prepared_render,
         store,
         loaded: None,
         depth_map: None,
@@ -256,17 +275,12 @@ pub fn sample_depth_map_in_session(u: f32, v: f32) -> f32 {
 
 /// Encode `[width_u32_le, height_u32_le, elapsed_ms_u32_le, RGBA8888...]` for fast zero-file Android Bitmap upload.
 fn pack_rgba_packet(linear_rec2020: &ImageBuf, elapsed_ms: u32) -> Vec<u8> {
-    let encoded = encode_linear_rec2020_to_space(linear_rec2020, WorkingColorSpace::Srgb);
-    let mut out = Vec::with_capacity(12 + encoded.len() * 4);
+    let rgba = encode_linear_rec2020_to_u8_rgba(linear_rec2020, WorkingColorSpace::Srgb);
+    let mut out = Vec::with_capacity(12 + rgba.len());
     out.extend_from_slice(&linear_rec2020.width.to_le_bytes());
     out.extend_from_slice(&linear_rec2020.height.to_le_bytes());
     out.extend_from_slice(&elapsed_ms.to_le_bytes());
-    for px in encoded {
-        out.push((px[0] * 255.0).round().clamp(0.0, 255.0) as u8);
-        out.push((px[1] * 255.0).round().clamp(0.0, 255.0) as u8);
-        out.push((px[2] * 255.0).round().clamp(0.0, 255.0) as u8);
-        out.push(255u8);
-    }
+    out.extend_from_slice(&rgba);
     out
 }
 
@@ -282,7 +296,7 @@ pub fn get_original_preview_packet() -> Result<Vec<u8>> {
 
 pub fn render_preview_packet(recipe_json: &str, max_preview_dim: u32) -> Result<Vec<u8>> {
     let recipe = StudioRecipe::from_json_str(recipe_json)?;
-    let (engine, store, preview_img, depth_map, second_exp) = {
+    let (prepared_render, store, preview_img, depth_map, second_exp) = {
         let mut guard = SESSION.lock().map_err(|_| anyhow!("session lock poisoned"))?;
         let sess = guard.as_mut().ok_or_else(|| anyhow!("not initialized"))?;
         if sess.preview_source.is_none() || (max_preview_dim > 0 && sess.preview_source_max_dim != max_preview_dim) {
@@ -299,7 +313,7 @@ pub fn render_preview_packet(recipe_json: &str, max_preview_dim: u32) -> Result<
             sess.preview_source_max_dim = max_preview_dim;
         }
         (
-            sess.engine.clone(),
+            sess.prepared_render.clone(),
             sess.store.clone(),
             sess.preview_source.clone().unwrap(),
             sess.depth_map.clone(),
@@ -308,16 +322,22 @@ pub fn render_preview_packet(recipe_json: &str, max_preview_dim: u32) -> Result<
     };
 
     let de_ctx = second_exp.as_ref().map(DoubleExposureContext::new);
-    let res = engine.render_image_with_double_exposure(
-        &preview_img,
-        &recipe,
-        &store,
-        None,
-        Some(ExportBackend::GpuF32),
-        None,
-        depth_map.as_deref(),
-        de_ctx.as_ref(),
-    )?;
+    let mut prepared = prepared_render
+        .lock()
+        .map_err(|_| anyhow!("prepared render lock poisoned"))?;
+    let res = prepared
+        .render_image_with_context(
+            &preview_img,
+            &recipe,
+            &store,
+            None,
+            Some(ExportBackend::GpuF32),
+            depth_map.as_deref(),
+            de_ctx.as_ref(),
+            None,
+            None,
+        )?
+        .ok_or_else(|| anyhow!("render unexpectedly cancelled"))?;
     Ok(pack_rgba_packet(&res.linear_rec2020, res.elapsed_ms as u32))
 }
 
@@ -546,6 +566,8 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeImportLut(
         let guard = SESSION.lock().map_err(|_| anyhow!("lock poisoned"))?;
         let sess = guard.as_ref().ok_or_else(|| anyhow!("not initialized"))?;
         let entry = sess.store.import_lut(&p)?;
+        drop(guard);
+        clear_prepared_render_cache();
         Ok(ok_json(&entry))
     })();
     match res {
@@ -624,6 +646,8 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeImportPrese
         let guard = SESSION.lock().map_err(|_| anyhow!("lock poisoned"))?;
         let sess = guard.as_ref().ok_or_else(|| anyhow!("not initialized"))?;
         let rec = sess.store.import_preset_bundle(&p)?;
+        drop(guard);
+        clear_prepared_render_cache();
         Ok(ok_json(&rec))
     })();
     match res {
@@ -681,6 +705,7 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeImportSpekt
                 .spektrafilm_overlay_dir()
         };
         let summary = import_profile_json(&p, &overlay)?;
+        clear_prepared_render_cache();
         Ok(ok_json(&summary))
     })();
     match res {
@@ -709,6 +734,7 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeImportSpekt
                 .spektrafilm_overlay_dir()
         };
         let report = import_spektrafilm_archive(&p, &overlay, label_opt)?;
+        clear_prepared_render_cache();
         Ok(ok_json(&report))
     })();
     match res {
@@ -732,6 +758,7 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeRollbackSpe
                 .spektrafilm_overlay_dir()
         };
         rollback_overlay(&overlay)?;
+        clear_prepared_render_cache();
         Ok(ok_json(&serde_json::json!({ "rolled_back": true })))
     })();
     match res {
@@ -755,6 +782,7 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeResetSpektr
                 .spektrafilm_overlay_dir()
         };
         reset_overlay(&overlay)?;
+        clear_prepared_render_cache();
         Ok(ok_json(&serde_json::json!({ "reset": true })))
     })();
     match res {

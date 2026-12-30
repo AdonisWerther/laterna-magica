@@ -183,7 +183,15 @@ pub fn show_canvas(
             let ratio = state.split_ratio.clamp(0.02, 0.98);
             let sx = img_rect.left() + img_rect.width() * ratio;
             let left_rect = Rect::from_min_max(img_rect.min, Pos2::new(sx, img_rect.max.y));
-            let left_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(ratio, 1.0));
+            let left_uv = if state.recipe.crop.is_active() {
+                let s = state.recipe.crop.sanitized();
+                Rect::from_min_max(
+                    Pos2::new(s.x0, s.y0),
+                    Pos2::new(s.x0 + (s.x1 - s.x0) * ratio, s.y1),
+                )
+            } else {
+                Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(ratio, 1.0))
+            };
             let right_rect = Rect::from_min_max(Pos2::new(sx, img_rect.min.y), img_rect.max);
             let right_uv = Rect::from_min_max(Pos2::new(ratio, 0.0), Pos2::new(1.0, 1.0));
 

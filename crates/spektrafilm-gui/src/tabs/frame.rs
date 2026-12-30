@@ -12,10 +12,22 @@ const ASPECT_OPTIONS: &[(FrameAspectRatio, &str)] = &[
     (FrameAspectRatio::Ratio1x1, "frame.aspect_1x1"),
     (FrameAspectRatio::Ratio4x5, "frame.aspect_4x5"),
     (FrameAspectRatio::Ratio5x4, "frame.aspect_5x4"),
+    (FrameAspectRatio::Ratio7x6, "frame.aspect_7x6"),
+    (FrameAspectRatio::Ratio6x7, "frame.aspect_6x7"),
     (FrameAspectRatio::Ratio3x2, "frame.aspect_3x2"),
     (FrameAspectRatio::Ratio2x3, "frame.aspect_2x3"),
     (FrameAspectRatio::Ratio4x3, "frame.aspect_4x3"),
+    (FrameAspectRatio::Ratio3x4, "frame.aspect_3x4"),
+    (FrameAspectRatio::DinA, "frame.aspect_din_a"),
+    (FrameAspectRatio::DinAPortrait, "frame.aspect_din_a_portrait"),
     (FrameAspectRatio::Ratio16x9, "frame.aspect_16x9"),
+    (FrameAspectRatio::Ratio9x16, "frame.aspect_9x16"),
+    (FrameAspectRatio::Ratio6x12, "frame.aspect_6x12"),
+    (FrameAspectRatio::XPan, "frame.aspect_xpan"),
+    (FrameAspectRatio::Ratio6x17, "frame.aspect_6x17"),
+    (FrameAspectRatio::CinemaAcademy, "frame.aspect_cinema_academy"),
+    (FrameAspectRatio::CinemaFlat, "frame.aspect_cinema_flat"),
+    (FrameAspectRatio::CinemaScope, "frame.aspect_cinema_scope"),
     (FrameAspectRatio::Polaroid600, "frame.aspect_polaroid600"),
     (FrameAspectRatio::InstaxMini, "frame.aspect_instax_mini"),
     (FrameAspectRatio::InstaxSquare, "frame.aspect_instax_square"),
@@ -140,6 +152,16 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                    let swapped = pf.aspect_ratio.swapped_orientation();
+                    if swapped != pf.aspect_ratio
+                        && pill_button(ui, &theme, tr(lang, "frame.flip_orientation"), false)
+                            .on_hover_text(tr(lang, "frame.flip_orientation_tip"))
+                            .clicked()
+                    {
+                        pf.aspect_ratio = swapped;
+                        pf.preset_id = "custom".to_string();
+                        changed = true;
+                    }
                     ui.label(RichText::new(tr(lang, "frame.fit_label")).small().color(theme.c_muted()));
                     if pill_button(ui, &theme, tr(lang, "frame.fit_contain"), pf.fit_mode == FrameFitMode::Contain)
                         .on_hover_text(tr(lang, "frame.fit_contain_tip"))

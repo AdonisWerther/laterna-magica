@@ -152,7 +152,28 @@ fn target_window_and_outer_aspect(aspect: FrameAspectRatio) -> (Option<f64>, Opt
         FrameAspectRatio::Ratio3x2 => (Some(3.0 / 2.0), Some(3.0 / 2.0)),
         FrameAspectRatio::Ratio2x3 => (Some(2.0 / 3.0), Some(2.0 / 3.0)),
         FrameAspectRatio::Ratio4x3 => (Some(4.0 / 3.0), Some(4.0 / 3.0)),
+        FrameAspectRatio::Ratio3x4 => (Some(3.0 / 4.0), Some(3.0 / 4.0)),
         FrameAspectRatio::Ratio16x9 => (Some(16.0 / 9.0), Some(16.0 / 9.0)),
+        FrameAspectRatio::Ratio9x16 => (Some(9.0 / 16.0), Some(9.0 / 16.0)),
+        // Medium format 6x7 (Mamiya 7 / Pentax 67)
+        FrameAspectRatio::Ratio7x6 => (Some(7.0 / 6.0), Some(7.0 / 6.0)),
+        FrameAspectRatio::Ratio6x7 => (Some(6.0 / 7.0), Some(6.0 / 7.0)),
+        // Hasselblad XPan / Fujifilm TX-1 panoramic 24x65 mm
+        FrameAspectRatio::XPan => (Some(65.0 / 24.0), Some(65.0 / 24.0)),
+        // Medium format 6x12 panorama / Univisium 2:1
+        FrameAspectRatio::Ratio6x12 => (Some(2.0), Some(2.0)),
+        // Medium format 6x17 panorama (Linhof Technorama / Fuji G617)
+        FrameAspectRatio::Ratio6x17 => (Some(17.0 / 6.0), Some(17.0 / 6.0)),
+        // ISO 216 / DIN A paper ratios
+        FrameAspectRatio::DinA => (Some(std::f64::consts::SQRT_2), Some(std::f64::consts::SQRT_2)),
+        FrameAspectRatio::DinAPortrait => (
+            Some(1.0 / std::f64::consts::SQRT_2),
+            Some(1.0 / std::f64::consts::SQRT_2),
+        ),
+        // Motion-picture Academy, Flat, and Anamorphic Scope ratios
+        FrameAspectRatio::CinemaAcademy => (Some(1.37), Some(1.37)),
+        FrameAspectRatio::CinemaFlat => (Some(1.85), Some(1.85)),
+        FrameAspectRatio::CinemaScope => (Some(2.39), Some(2.39)),
         // Physical Polaroid 600 / SX-70: 79x79mm window inside 88.9x106.7mm card
         FrameAspectRatio::Polaroid600 => (Some(1.0), Some(88.9 / 106.7)),
         // Physical Instax Mini: 46x62mm window inside 54x86mm card
@@ -641,6 +662,36 @@ mod tests {
                 let rendered = apply_paper_frame_with_options(&img, &params, None, true);
                 assert_eq!((rendered.width, rendered.height), (ew, eh));
             }
+        }
+    }
+
+    #[test]
+    fn extended_photographic_aspect_ratios_cover_and_even_dims() {
+        let img = ImageBuf::new(600, 400);
+        let cases = [
+            (FrameAspectRatio::XPan, 65.0 / 24.0),
+            (FrameAspectRatio::Ratio6x17, 17.0 / 6.0),
+            (FrameAspectRatio::Ratio7x6, 7.0 / 6.0),
+            (FrameAspectRatio::DinA, std::f64::consts::SQRT_2),
+            (FrameAspectRatio::CinemaScope, 2.39),
+        ];
+        for (aspect, want_ar) in cases {
+            let params = PaperFrameParams {
+                active: true,
+                aspect_ratio: aspect,
+                fit_mode: FrameFitMode::Cover,
+                border_thickness: 0.0,
+                bottom_chin_extra: 0.0,
+                ..PaperFrameParams::default()
+            };
+            let (ew, eh) = framed_dimensions(img.width, img.height, &params, true);
+            assert_eq!(ew % 2, 0);
+            assert_eq!(eh % 2, 0);
+            let got_ar = ew as f64 / eh as f64;
+            assert!(
+                (got_ar - want_ar).abs() < 0.05,
+                "{aspect:?}: expected ~{want_ar:.3}, got {got_ar:.3} ({ew}x{eh})"
+            );
         }
     }
 }

@@ -5,6 +5,7 @@ use anyhow::{Result, bail};
 use spektrafilm_math::image::ImageBuf;
 
 use crate::chromatic_aberration;
+use crate::crop;
 use crate::double_exposure::{self, DoubleExposureContext};
 use crate::engine::{FullFrameCoord, RenderResult, StudioEngine, apply_preconditioning};
 use crate::recipe::{ExportBackend, StudioRecipe};
@@ -104,15 +105,27 @@ pub fn render_image_tiled_with_context(
     cancel: Option<&AtomicBool>,
     progress: Option<&dyn Fn(f32)>,
 ) -> Result<RenderResult> {
-    let w = input_linear_rec2020.width;
-    let h = input_linear_rec2020.height;
+    let crop_active = recipe.crop.is_active();
+    let cropped_input_storage = crop_active.then(|| crop::apply_crop(input_linear_rec2020, &recipe.crop));
+    let cropped_depth_storage = if crop_active {
+        depth_map.map(|dm| crop::crop_depth_map(dm, &recipe.crop))
+    } else {
+        None
+    };
+    let active_input = cropped_input_storage.as_ref().unwrap_or(input_linear_rec2020);
+    let active_depth = cropped_depth_storage.as_ref().or(depth_map);
+    let mut tile_recipe = recipe.clone();
+    tile_recipe.crop.active = false;
 
-    if recipe.is_pure_passthrough() {
+    let w = active_input.width;
+    let h = active_input.height;
+
+    if tile_recipe.is_pure_passthrough() {
         if let Some(cb) = progress {
             cb(1.0);
         }
         return Ok(RenderResult {
-            linear_rec2020: input_linear_rec2020.clone(),
+            linear_rec2020: active_input.clone(),
             elapsed_ms: 0,
             backend_used: "original".to_string(),
         });
@@ -124,13 +137,13 @@ pub fn render_image_tiled_with_context(
         }
         let de_ctx = second_exposure.map(DoubleExposureContext::new);
         let res = engine.render_image_with_double_exposure(
-            input_linear_rec2020,
-            recipe,
+            active_input,
+            &tile_recipe,
             store,
             None,
             force_backend,
             None,
-            depth_map,
+            active_depth,
             de_ctx.as_ref(),
         )?;
         if let Some(cb) = progress {
@@ -140,18 +153,17 @@ pub fn render_image_tiled_with_context(
     }
 
     let start = Instant::now();
-    let mut tile_recipe = recipe.clone();
 
     let rgb_to_xyz = spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");
     let ae_source = if tile_recipe.preconditioning.softening_sigma > 0.05
         || tile_recipe.preconditioning.highlight_headroom > 0.001
     {
         std::borrow::Cow::Owned(apply_preconditioning(
-            input_linear_rec2020,
+            active_input,
             &tile_recipe.preconditioning,
         ))
     } else {
-        std::borrow::Cow::Borrowed(input_linear_rec2020)
+        std::borrow::Cow::Borrowed(active_input)
     };
 
     // Measure double-exposure auto-balance AE ONCE on full-res frames so tiles share exact EV gains
@@ -258,7 +270,7 @@ pub fn render_image_tiled_with_context(
             let tw = src_x1 - src_x0;
             let th = src_y1 - src_y0;
 
-            let tile_in = crop_image(input_linear_rec2020, src_x0, src_y0, tw, th);
+            let tile_in = crop_image(active_input, src_x0, src_y0, tw, th);
 
             // Preserve exact physical pixel pitch (µm/px) on the cropped tile
             let tile_long = tw.max(th).max(1) as f32;
@@ -278,7 +290,7 @@ pub fn render_image_tiled_with_context(
                 None,
                 force_backend,
                 Some(coord),
-                depth_map,
+                active_depth,
                 de_ctx.as_ref(),
                 precomputed_ae_ev,
                 cancel,

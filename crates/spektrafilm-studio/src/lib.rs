@@ -5,6 +5,7 @@ pub mod analog_defects;
 pub mod analog_video;
 pub mod catalog;
 pub mod chromatic_aberration;
+pub mod crop;
 pub mod double_exposure;
 pub mod engine;
 pub mod i18n;
@@ -23,20 +24,26 @@ pub mod vhs_phys;
 pub mod vintage_bokeh;
 
 pub use catalog::{
-    BokehPreset, CaPreset, DoubleExposurePreset, FilmFormatPreset, HalationPreset, LightLeakPreset,
-    PaperFramePreset, ProfileSummary, ScannerPreset, ScratchPreset, StarterLook,
+    BokehPreset, CaPreset, CropAspectInfo, DoubleExposurePreset, FilmFormatPreset, HalationPreset,
+    LightLeakPreset, PaperFramePreset, ProfileSummary, ScannerPreset, ScratchPreset, StarterLook,
     apply_double_exposure_preset, apply_stock_physical_defaults, bokeh_presets, ca_presets,
-    double_exposure_presets, film_format_presets, frame_presets, halation_presets,
-    light_leak_presets, prettify_profile_id, scanner_presets, scratch_presets, starter_looks,
-    stock_rms_granularity,
+    crop_aspect_presets, double_exposure_presets, film_format_presets, frame_presets,
+    halation_presets, light_leak_presets, prettify_profile_id, scanner_presets, scratch_presets,
+    starter_looks, stock_rms_granularity,
+};
+pub use crop::{
+    CropRect, apply_crop, apply_crop_with_options, compute_crop_rect, crop_depth_map,
+    crop_image_rect, cropped_dimensions,
 };
 pub use double_exposure::DoubleExposureContext;
 pub use engine::{FullFrameCoord, PreparedStudioRender, RenderResult, RenderSummary, StudioEngine};
 pub use i18n::{AppLanguage, ResolvedLanguage, detect_os_language, tr, tr_catalog, tr_fmt};
 pub use inspect::{ImageInspection, inspect_image};
 pub use io::{
-    LoadedImage, SourceMetadata, encode_linear_rec2020_to_space, is_raw_extension, load_image,
-    save_image,
+    LoadedImage, SourceMetadata, encode_linear_rec2020_to_space, encode_linear_rec2020_to_u8_rgb,
+    encode_linear_rec2020_to_u8_rgba, encode_linear_rec2020_to_u16_le_bytes,
+    encode_linear_rec2020_to_u16_ne_bytes, encode_linear_rec2020_to_u16_rgb, is_raw_extension,
+    load_image, save_image,
 };
 pub use analog_video::{
     AnalogVideoModel, AnalogVideoParams, AnalogVideoProcessor, CrtParams, TapePreset,
@@ -44,14 +51,14 @@ pub use analog_video::{
 };
 pub use vhs_phys::{TubeKind, VhsPhysParams, VhsPhysPreset, VhsPhysStandard};
 pub use recipe::{
-    AnalogDefectsParams, BokehStyle, ChromaticAberrationParams, DefectPolarity, DepthSource,
-    DoubleExposureFitMode, DoubleExposureMode, DoubleExposureParams, ExportBackend, ExportFormat,
-    ExportParams, FrameAspectRatio, FrameColorMode, FrameFitMode, GrainStyleParams,
-    LightLeakEdge, LightLeakMotionMode, LightLeakParams, LutPlacement, LutStageParams,
-    OpticalColorFilter, PaperFrameParams, PaperSurfaceFinish, PreConditioningParams,
-    RECIPE_SCHEMA_VERSION, ReferenceGradeParams, ScannerFxParams, ScratchDustParams, SplitzerMode,
-    StudioRecipe, VintageBokehParams, WorkingColorSpace, WorkflowMode, derive_batch_seed,
-    fresh_random_seed,
+    AnalogDefectsParams, BokehStyle, ChromaticAberrationParams, CropAspectPreset, CropOrientation,
+    CropParams, DefectPolarity, DepthSource, DoubleExposureFitMode, DoubleExposureMode,
+    DoubleExposureParams, ExportBackend, ExportFormat, ExportParams, FrameAspectRatio,
+    FrameColorMode, FrameFitMode, GrainStyleParams, LightLeakEdge, LightLeakMotionMode,
+    LightLeakParams, LutPlacement, LutStageParams, OpticalColorFilter, PaperFrameParams,
+    PaperSurfaceFinish, PreConditioningParams, RECIPE_SCHEMA_VERSION, ReferenceGradeParams,
+    ScannerFxParams, ScratchDustParams, SplitzerMode, StudioRecipe, VintageBokehParams,
+    WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,
 };
 pub use reference_match::{
     ColorSignature, GrainSignature, HalationSignature, ProfileColorBank, ProfileFingerprint,

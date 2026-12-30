@@ -2,6 +2,7 @@
 //! auto exposure and the calibrated Studio look are set up once and reused
 //! across all frames of a render or preview.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,12 +12,13 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DoubleExposureContext, FullFrameCoord, PreparedStudioRender, StudioEngine, StudioRecipe,
-    UserStore, WorkflowMode,
+    AnalogVideoParams, CropRect, DoubleExposureContext, FullFrameCoord, PreparedStudioRender,
+    StudioEngine, StudioRecipe, UserStore, WorkflowMode,
 };
 
 use crate::ffmpeg::{
-    AudioMode, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, VideoInfo, probe_video,
+    AudioMode, DecodeFilter, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools, VideoInfo,
+    probe_video,
 };
 use crate::analog_video::AnalogVideoProcessor;
 use crate::process::{
@@ -143,11 +145,172 @@ pub struct PreparedVideoFrame {
 /// frame and prepares a session-scoped Studio engine cache. Every frame then
 /// reuses the same tools, video metadata, timeline plan, profiles, LUTs and
 /// calibrated film pipeline instead of rebuilding them per frame.
+const FRAME_CACHE_CAP: usize = 12;
+
+struct DecodedFrameLru {
+    cap: usize,
+    entries: VecDeque<(u64, ImageBuf)>,
+}
+
+impl DecodedFrameLru {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            entries: VecDeque::with_capacity(cap.max(1)),
+        }
+    }
+
+    fn get(&mut self, frame: u64) -> Option<ImageBuf> {
+        let pos = self.entries.iter().position(|(idx, _)| *idx == frame)?;
+        let (idx, img) = self.entries.remove(pos)?;
+        let cloned = img.clone();
+        self.entries.push_back((idx, img));
+        Some(cloned)
+    }
+
+    fn contains(&self, frame: u64) -> bool {
+        self.entries.iter().any(|(idx, _)| *idx == frame)
+    }
+
+    fn insert(&mut self, frame: u64, img: ImageBuf) {
+        if let Some(pos) = self.entries.iter().position(|(idx, _)| *idx == frame) {
+            self.entries.remove(pos);
+        }
+        while self.entries.len() >= self.cap {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((frame, img));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+fn compute_session_geometry(
+    info: &VideoInfo,
+    recipe: &StudioRecipe,
+    config: &VideoRenderConfig,
+) -> (CropRect, u32, u32, u32, u32, bool, DecodeFilter) {
+    let even_frame_dims = config.encode.pixel_format.starts_with("yuv420");
+    let crop_active = recipe.crop.is_active();
+    let enforce_even_crop = even_frame_dims && !recipe.paper_frame.active && config.max_dim.is_none();
+    let crop_rect = spektrafilm_studio::crop::compute_crop_rect(
+        info.width,
+        info.height,
+        &recipe.crop,
+        enforce_even_crop,
+    );
+    let (mut inner_w, mut inner_h) =
+        scaled_dimensions(crop_rect.width, crop_rect.height, config.max_dim);
+    if crop_active && even_frame_dims && !recipe.paper_frame.active && config.max_dim.is_some() {
+        if info.width >= 2 {
+            inner_w = (inner_w & !1).max(2);
+        }
+        if info.height >= 2 {
+            inner_h = (inner_h & !1).max(2);
+        }
+    }
+    let (out_w, out_h) = if recipe.paper_frame.active {
+        spektrafilm_studio::paper_frame::framed_dimensions(
+            inner_w,
+            inner_h,
+            &recipe.paper_frame,
+            even_frame_dims,
+        )
+    } else {
+        (inner_w, inner_h)
+    };
+    let decode_filter = if config.fast_decode_scale {
+        let crop = crop_active.then_some((crop_rect.x, crop_rect.y, crop_rect.width, crop_rect.height));
+        let scale = ((inner_w, inner_h) != (crop_rect.width, crop_rect.height))
+            .then_some((inner_w, inner_h));
+        DecodeFilter { crop, scale }
+    } else {
+        DecodeFilter::default()
+    };
+    (
+        crop_rect,
+        inner_w,
+        inner_h,
+        out_w,
+        out_h,
+        even_frame_dims,
+        decode_filter,
+    )
+}
+
+fn ae_inputs_match(
+    old_recipe: &StudioRecipe,
+    old_cfg: &VideoRenderConfig,
+    new_recipe: &StudioRecipe,
+    new_cfg: &VideoRenderConfig,
+) -> bool {
+    old_cfg.stabilize_auto_exposure == new_cfg.stabilize_auto_exposure
+        && old_cfg.max_dim == new_cfg.max_dim
+        && old_cfg.fast_decode_scale == new_cfg.fast_decode_scale
+        && old_recipe.film_active == new_recipe.film_active
+        && old_recipe.mode == new_recipe.mode
+        && old_recipe.crop == new_recipe.crop
+        && old_recipe.runtime.camera.auto_exposure == new_recipe.runtime.camera.auto_exposure
+        && old_recipe.runtime.camera.auto_exposure_method
+            == new_recipe.runtime.camera.auto_exposure_method
+        && (old_recipe.preconditioning.softening_sigma - new_recipe.preconditioning.softening_sigma)
+            .abs()
+            <= 1e-6
+        && (old_recipe.preconditioning.highlight_headroom
+            - new_recipe.preconditioning.highlight_headroom)
+            .abs()
+            <= 1e-6
+}
+
+fn analog_video_eq(a: &AnalogVideoParams, b: &AnalogVideoParams) -> bool {
+    serde_json::to_string(a).ok() == serde_json::to_string(b).ok()
+}
+
+fn resize_exact(img: &ImageBuf, dst_w: u32, dst_h: u32) -> ImageBuf {
+    use rayon::prelude::*;
+    use spektrafilm_math::precision::{from_f64, to_f64};
+    if img.width == dst_w && img.height == dst_h {
+        return img.clone();
+    }
+    let dst_w = dst_w.max(1);
+    let dst_h = dst_h.max(1);
+    let mut out = ImageBuf::new(dst_w, dst_h);
+    let sx_ratio = img.width as f64 / dst_w as f64;
+    let sy_ratio = img.height as f64 / dst_h as f64;
+    let max_x = img.width.saturating_sub(1) as f64;
+    let max_y = img.height.saturating_sub(1) as f64;
+    out.par_rows_mut().enumerate().for_each(|(y, row)| {
+        let sy = ((y as f64 + 0.5) * sy_ratio - 0.5).clamp(0.0, max_y);
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(img.height - 1);
+        let fy = sy - y0 as f64;
+        for x in 0..dst_w {
+            let sx = ((x as f64 + 0.5) * sx_ratio - 0.5).clamp(0.0, max_x);
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(img.width - 1);
+            let fx = sx - x0 as f64;
+            let p00 = img.get(x0, y0);
+            let p10 = img.get(x1, y0);
+            let p01 = img.get(x0, y1);
+            let p11 = img.get(x1, y1);
+            for c in 0..3 {
+                let top = to_f64(p00[c]) * (1.0 - fx) + to_f64(p10[c]) * fx;
+                let bot = to_f64(p01[c]) * (1.0 - fx) + to_f64(p11[c]) * fx;
+                row[(x as usize) * 3 + c] = from_f64(top * (1.0 - fy) + bot * fy);
+            }
+        }
+    });
+    out
+}
+
 pub struct PreparedVideoSession {
     input: PathBuf,
     tools: FfmpegTools,
     info: VideoInfo,
     plan: TimelinePlan,
+    crop_rect: CropRect,
     inner_w: u32,
     inner_h: u32,
     out_w: u32,
@@ -156,6 +319,8 @@ pub struct PreparedVideoSession {
     film_is_bw: bool,
     paper_base_rec2020: Option<[f64; 3]>,
     even_frame_dims: bool,
+    decode_filter: DecodeFilter,
+    frame_cache: DecodedFrameLru,
     start_secs: f64,
     output_duration: Option<f64>,
     want_audio: bool,
@@ -167,6 +332,7 @@ pub struct PreparedVideoSession {
     prepared_render: PreparedStudioRender,
     locked_auto_exposure_ev: Option<f32>,
     prepare_elapsed_ms: u64,
+    active_analog: AnalogVideoParams,
     analog_video: Option<AnalogVideoProcessor>,
 }
 
@@ -195,18 +361,8 @@ impl PreparedVideoSession {
         }
         let fps = info.fps.as_f64();
         let plan = TimelinePlan::new(config.range, fps, info.frame_count)?;
-        let (inner_w, inner_h) = scaled_dimensions(info.width, info.height, config.max_dim);
-        let even_frame_dims = config.encode.pixel_format.starts_with("yuv420");
-        let (out_w, out_h) = if recipe.paper_frame.active {
-            spektrafilm_studio::paper_frame::framed_dimensions(
-                inner_w,
-                inner_h,
-                &recipe.paper_frame,
-                even_frame_dims,
-            )
-        } else {
-            (inner_w, inner_h)
-        };
+        let (crop_rect, inner_w, inner_h, out_w, out_h, even_frame_dims, decode_filter) =
+            compute_session_geometry(&info, recipe, config);
         let overlay_dir = store.spektrafilm_overlay_dir();
         let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
         let (film_is_positive, film_is_bw) = engine.resolve_film_traits(recipe, overlay_opt);
@@ -228,13 +384,22 @@ impl PreparedVideoSession {
             AudioMode::None
         };
         let backend = config.backend.unwrap_or(recipe.export.backend);
-        let locked_auto_exposure_ev =
-            meter_locked_auto_exposure(input, &tools, &info, &plan, recipe, config)?;
+        let mut frame_cache = DecodedFrameLru::new(FRAME_CACHE_CAP);
+        let locked_auto_exposure_ev = meter_locked_auto_exposure(
+            input,
+            &tools,
+            &info,
+            &plan,
+            recipe,
+            config,
+            decode_filter,
+            &mut frame_cache,
+        )?;
         let prepared_render = engine.prepare_render();
-        let active_analog = resolve_analog_video(recipe, &config.temporal);
+        let active_analog = resolve_analog_video(recipe, &config.temporal).clone();
         let analog_video = active_analog
             .is_active()
-            .then(|| AnalogVideoProcessor::try_new(active_analog))
+            .then(|| AnalogVideoProcessor::try_new(&active_analog))
             .transpose()
             .map_err(|e| anyhow!("failed to initialize analog video: {e}"))?;
         let prepare_elapsed_ms = started.elapsed().as_millis() as u64;
@@ -244,6 +409,7 @@ impl PreparedVideoSession {
             tools,
             info,
             plan,
+            crop_rect,
             inner_w,
             inner_h,
             out_w,
@@ -252,6 +418,8 @@ impl PreparedVideoSession {
             film_is_bw,
             paper_base_rec2020,
             even_frame_dims,
+            decode_filter,
+            frame_cache,
             start_secs,
             output_duration,
             want_audio,
@@ -263,8 +431,104 @@ impl PreparedVideoSession {
             prepared_render,
             locked_auto_exposure_ev,
             prepare_elapsed_ms,
+            active_analog,
             analog_video,
         })
+    }
+
+    /// Enable or disable the post-film stage checkpoint cache inside the
+    /// session's [`PreparedStudioRender`] (useful for interactive preview scrubbing).
+    pub fn set_post_film_cache(&mut self, enabled: bool) {
+        self.prepared_render.set_post_film_cache(enabled);
+    }
+
+    /// Clear cached profiles, LUTs, pipelines and stage checkpoints (e.g. after
+    /// profile overlay or user LUT files changed on disk).
+    pub fn clear_render_cache(&mut self) {
+        self.prepared_render.clear_cache();
+    }
+
+    /// Update look, temporal, or preview-dimension settings without re-probing
+    /// the clip or discarding decoded raw frames when `DecodeFilter` is unchanged.
+    pub fn update_look(
+        &mut self,
+        recipe: &StudioRecipe,
+        config: &VideoRenderConfig,
+        engine: &StudioEngine,
+        store: &UserStore,
+    ) -> Result<()> {
+        let (crop_rect, inner_w, inner_h, out_w, out_h, even_frame_dims, new_filter) =
+            compute_session_geometry(&self.info, recipe, config);
+        if new_filter != self.decode_filter {
+            self.frame_cache.clear();
+            self.decode_filter = new_filter;
+        }
+        let need_remeter_ae = !ae_inputs_match(&self.render_recipe, &self.config, recipe, config);
+
+        let overlay_dir = store.spektrafilm_overlay_dir();
+        let overlay_opt = overlay_dir.is_dir().then_some(overlay_dir.as_path());
+        let (film_is_positive, film_is_bw) = engine.resolve_film_traits(recipe, overlay_opt);
+        let paper_base_rec2020 = if recipe.paper_frame.active {
+            engine.resolve_paper_base_rec2020(recipe, overlay_opt)
+        } else {
+            None
+        };
+
+        let new_analog = resolve_analog_video(recipe, &config.temporal).clone();
+        if !analog_video_eq(&self.active_analog, &new_analog) {
+            self.analog_video = new_analog
+                .is_active()
+                .then(|| AnalogVideoProcessor::try_new(&new_analog))
+                .transpose()
+                .map_err(|e| anyhow!("failed to initialize analog video: {e}"))?;
+            self.active_analog = new_analog;
+        }
+
+        let new_plan = TimelinePlan::new(config.range, self.info.fps.as_f64(), self.info.frame_count)?;
+        let plan_changed = new_plan.start_frame != self.plan.start_frame
+            || new_plan.frame_count != self.plan.frame_count;
+        self.plan = new_plan;
+        self.crop_rect = crop_rect;
+        self.inner_w = inner_w;
+        self.inner_h = inner_h;
+        self.out_w = out_w;
+        self.out_h = out_h;
+        self.even_frame_dims = even_frame_dims;
+        self.film_is_positive = film_is_positive;
+        self.film_is_bw = film_is_bw;
+        self.paper_base_rec2020 = paper_base_rec2020;
+        self.start_secs = self.plan.start_secs();
+        self.output_duration = self.plan.duration_secs().or_else(|| {
+            self.info
+                .duration_secs
+                .map(|d| (d - self.start_secs).max(0.0))
+                .filter(|d| *d > 0.0)
+        });
+        let want_audio = matches!(config.audio, AudioMode::Copy) && self.info.has_audio;
+        self.want_audio = want_audio;
+        self.audio_mode = if want_audio {
+            AudioMode::Copy
+        } else {
+            AudioMode::None
+        };
+        self.backend = config.backend.unwrap_or(recipe.export.backend);
+        self.config = config.clone();
+        self.render_recipe = recipe.clone();
+        self.store = store.clone();
+
+        if need_remeter_ae || plan_changed {
+            self.locked_auto_exposure_ev = meter_locked_auto_exposure(
+                &self.input,
+                &self.tools,
+                &self.info,
+                &self.plan,
+                &self.render_recipe,
+                &self.config,
+                self.decode_filter,
+                &mut self.frame_cache,
+            )?;
+        }
+        Ok(())
     }
 
     pub fn info(&self) -> &VideoInfo {
@@ -309,7 +573,19 @@ impl PreparedVideoSession {
         frame_time: FrameTime,
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<PreparedVideoFrame>> {
-        let Some(mut looked) = self.render_look_frame(native_frame, frame_time, cancel)? else {
+        self.render_frame_inner(native_frame, frame_time, false, cancel)
+    }
+
+    fn render_frame_inner(
+        &mut self,
+        frame: &ImageBuf,
+        frame_time: FrameTime,
+        already_filtered: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Option<PreparedVideoFrame>> {
+        let Some(mut looked) =
+            self.render_look_frame_inner(frame, frame_time, already_filtered, cancel)?
+        else {
             return Ok(None);
         };
         if let Some(processor) = &mut self.analog_video {
@@ -322,10 +598,11 @@ impl PreparedVideoSession {
     /// Render one frame through the Studio look and temporal film motion,
     /// stopping before the analog-video stage. Used by the streaming export
     /// path so `vhs-phys` can receive frames in timeline order with lookahead.
-    fn render_look_frame(
+    fn render_look_frame_inner(
         &mut self,
-        native_frame: &ImageBuf,
+        input_frame: &ImageBuf,
         frame_time: FrameTime,
+        already_filtered: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<PreparedVideoFrame>> {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
@@ -340,6 +617,32 @@ impl PreparedVideoSession {
         // once afterwards at the final output stage.
         frame_recipe.analog_video.enabled = false;
         frame_recipe.paper_frame.active = false;
+
+        let filter_applied = already_filtered && !self.decode_filter.is_identity();
+        let cropped_storage;
+        let resized_storage;
+        let (render_in, render_max_dim) = if filter_applied {
+            frame_recipe.crop.active = false;
+            (input_frame, None)
+        } else {
+            let after_crop = if self.render_recipe.crop.is_active() {
+                frame_recipe.crop.active = false;
+                cropped_storage =
+                    spektrafilm_studio::crop::crop_image_rect(input_frame, self.crop_rect);
+                &cropped_storage
+            } else {
+                input_frame
+            };
+            let (scaled_w, scaled_h) =
+                scaled_dimensions(after_crop.width, after_crop.height, self.config.max_dim);
+            if (scaled_w, scaled_h) != (self.inner_w, self.inner_h) {
+                resized_storage = resize_exact(after_crop, self.inner_w, self.inner_h);
+                (&resized_storage, None)
+            } else {
+                (after_crop, self.config.max_dim)
+            }
+        };
+
         let de_ctx = self
             .config
             .second_exposure
@@ -348,10 +651,10 @@ impl PreparedVideoSession {
         let rendered = self
             .prepared_render
             .render_image_with_double_exposure(
-                native_frame,
+                render_in,
                 &frame_recipe,
                 &self.store,
-                self.config.max_dim,
+                render_max_dim,
                 Some(self.backend),
                 de_ctx.as_ref(),
                 self.locked_auto_exposure_ev,
@@ -390,19 +693,35 @@ impl PreparedVideoSession {
         }))
     }
 
-    fn decode_native_frame(&self, source_frame: u64) -> Result<Option<ImageBuf>> {
-        let current = decode_frame_at(&self.input, &self.tools, &self.info, source_frame)?;
+    fn decode_frame_cached(&mut self, source_frame: u64) -> Result<Option<ImageBuf>> {
+        if let Some(cached) = self.frame_cache.get(source_frame) {
+            return Ok(Some(cached));
+        }
+        let decoded = decode_frame_at_filtered(
+            &self.input,
+            &self.tools,
+            &self.info,
+            source_frame,
+            self.decode_filter,
+        )?;
+        if let Some(img) = decoded.as_ref() {
+            self.frame_cache.insert(source_frame, img.clone());
+        }
+        Ok(decoded)
+    }
+
+    fn decode_native_frame(&mut self, source_frame: u64) -> Result<Option<ImageBuf>> {
+        let current = self.decode_frame_cached(source_frame)?;
         let Some(current) = current else {
             return Ok(None);
         };
-        let shutter = &self.config.temporal.film_shutter;
-        if !shutter.is_active() {
+        let shutter_active = self.config.temporal.film_shutter.is_active();
+        let shutter_angle = self.config.temporal.film_shutter.clamped_angle();
+        if !shutter_active {
             return Ok(Some(current));
         }
         let prev = if source_frame > 0 {
-            decode_frame_at(&self.input, &self.tools, &self.info, source_frame - 1)
-                .ok()
-                .flatten()
+            self.decode_frame_cached(source_frame - 1).ok().flatten()
         } else {
             None
         };
@@ -411,9 +730,7 @@ impl PreparedVideoSession {
             .frame_count
             .is_none_or(|total| source_frame + 1 < total)
         {
-            decode_frame_at(&self.input, &self.tools, &self.info, source_frame + 1)
-                .ok()
-                .flatten()
+            self.decode_frame_cached(source_frame + 1).ok().flatten()
         } else {
             None
         };
@@ -421,7 +738,7 @@ impl PreparedVideoSession {
             prev.as_ref(),
             &current,
             next.as_ref(),
-            shutter.clamped_angle(),
+            shutter_angle,
         )))
     }
 
@@ -454,7 +771,7 @@ impl PreparedVideoSession {
         if let Some(processor) = &mut self.analog_video {
             processor.reset();
         }
-        self.render_frame(&native_frame, frame_time, cancel)
+        self.render_frame_inner(&native_frame, frame_time, true, cancel)
     }
 
     fn render_source_frame_streaming_analog(
@@ -463,19 +780,22 @@ impl PreparedVideoSession {
         cancel: Option<&AtomicBool>,
     ) -> Result<Option<PreparedVideoFrame>> {
         // vhs-phys needs a finite lookbehind/lookahead window around the
-        // requested frame. A fresh session started three frames before the
-        // target reproduces the same tape/timebase state as a full render;
-        // frames past the clip end are handled by flushing the lookahead tail.
-        //
-        // Decode the whole window with ONE ffmpeg process instead of one
-        // process per frame: this keeps preview scrubbing responsive and
-        // avoids spawning a console window for every frame of the window.
+        // requested frame. Reuse decoded frames from `frame_cache` so look/VHS
+        // tweaks on a paused frame trigger ZERO FFmpeg spawns.
         if let Some(processor) = &mut self.analog_video {
             processor.reset();
         }
         let fps = self.info.fps.as_f64();
         let window_start = source_frame.saturating_sub(3);
-        let window_end = source_frame.saturating_add(2);
+        let max_valid_end = self
+            .info
+            .frame_count
+            .map(|n| n.saturating_sub(1))
+            .unwrap_or(u64::MAX);
+        if source_frame > max_valid_end {
+            bail!("source_frame {source_frame} is outside the source clip");
+        }
+        let window_end = source_frame.saturating_add(2).min(max_valid_end);
         let shutter = self.config.temporal.film_shutter.clone();
         let shutter_active = shutter.is_active();
         let shutter_angle = shutter.clamped_angle();
@@ -485,36 +805,51 @@ impl PreparedVideoSession {
             window_start
         };
         let decode_end = if shutter_active {
-            window_end.saturating_add(1)
+            window_end.saturating_add(1).min(max_valid_end)
         } else {
             window_end
         };
-        let decode_count = decode_end.saturating_sub(decode_start).saturating_add(1);
-        let mut source = FfmpegFrameSource::open(
-            &self.input,
-            &self.tools,
-            &self.info,
-            decode_start,
-            Some(decode_count),
-        )?;
-        let mut decoded: Vec<ImageBuf> = Vec::new();
-        let read_result: Result<()> = (|| {
-            while let Some(frame) = source.next_frame()? {
-                decoded.push(frame);
+
+        let first_missing = (decode_start..=decode_end).find(|i| !self.frame_cache.contains(*i));
+        let last_missing = (decode_start..=decode_end)
+            .rev()
+            .find(|i| !self.frame_cache.contains(*i));
+        if let (Some(miss_start), Some(miss_end)) = (first_missing, last_missing) {
+            let miss_count = miss_end.saturating_sub(miss_start).saturating_add(1);
+            let mut source = FfmpegFrameSource::open_filtered(
+                &self.input,
+                &self.tools,
+                &self.info,
+                miss_start,
+                Some(miss_count),
+                self.decode_filter,
+            )?;
+            let mut idx = miss_start;
+            let read_result: Result<()> = (|| {
+                while let Some(frame) = source.next_frame()? {
+                    self.frame_cache.insert(idx, frame);
+                    idx += 1;
+                }
+                Ok(())
+            })();
+            if let Err(err) = read_result {
+                source.abort();
+                return Err(err);
             }
-            Ok(())
-        })();
-        if let Err(err) = read_result {
-            source.abort();
-            return Err(err);
+            source.finish()?;
         }
-        source.finish()?;
+
+        let mut decoded_window: Vec<Option<ImageBuf>> =
+            Vec::with_capacity((decode_end.saturating_sub(decode_start) + 1) as usize);
+        for idx in decode_start..=decode_end {
+            decoded_window.push(self.frame_cache.get(idx));
+        }
         let frame_at = |index: u64| -> Option<&ImageBuf> {
             if index < decode_start {
                 return None;
             }
             let offset = usize::try_from(index - decode_start).ok()?;
-            decoded.get(offset)
+            decoded_window.get(offset)?.as_ref()
         };
 
         let mut last_backend = String::new();
@@ -538,7 +873,9 @@ impl PreparedVideoSession {
                 source_index: index,
                 fps,
             };
-            let Some(look) = self.render_look_frame(&native, frame_time, cancel)? else {
+            let Some(look) =
+                self.render_look_frame_inner(&native, frame_time, true, cancel)?
+            else {
                 return Ok(None);
             };
             last_backend = look.backend_used.clone();
@@ -612,12 +949,13 @@ impl PreparedVideoSession {
 
         // Open decoder first so a missing/unsupported video never creates an
         // output file, then read the first frame before starting the encoder.
-        let mut source = FfmpegFrameSource::open(
+        let mut source = FfmpegFrameSource::open_filtered(
             &self.input,
             &self.tools,
             &self.info,
             self.plan.start_frame,
             self.plan.frame_count,
+            self.decode_filter,
         )?;
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             source.abort();
@@ -717,7 +1055,8 @@ impl PreparedVideoSession {
                     (frame, false)
                 };
                 let frame_time = self.plan.frame_time(input_index);
-                let Some(looked) = self.render_look_frame(&native_frame, frame_time, cancel)?
+                let Some(looked) =
+                    self.render_look_frame_inner(&native_frame, frame_time, true, cancel)?
                 else {
                     bail!("video render cancelled");
                 };
@@ -884,12 +1223,13 @@ impl PreparedVideoSession {
         }
         let decode_limit = end_frame_exclusive.map(|e| e.saturating_sub(start_frame));
         let fps = self.info.fps.as_f64();
-        let mut source = FfmpegFrameSource::open(
+        let mut source = FfmpegFrameSource::open_filtered(
             &self.input,
             &self.tools,
             &self.info,
             start_frame,
             decode_limit,
+            self.decode_filter,
         )?;
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             source.abort();
@@ -963,7 +1303,8 @@ impl PreparedVideoSession {
                     source_index,
                     fps,
                 };
-                let Some(looked) = self.render_look_frame(&native_frame, frame_time, cancel)?
+                let Some(looked) =
+                    self.render_look_frame_inner(&native_frame, frame_time, true, cancel)?
                 else {
                     stopped = true;
                     break;
@@ -1075,13 +1416,14 @@ impl PreparedVideoSession {
     }
 }
 
-fn decode_frame_at(
+fn decode_frame_at_filtered(
     input: &Path,
     tools: &FfmpegTools,
     info: &VideoInfo,
     source_frame: u64,
+    filter: DecodeFilter,
 ) -> Result<Option<ImageBuf>> {
-    let mut source = FfmpegFrameSource::open(input, tools, info, source_frame, Some(1))?;
+    let mut source = FfmpegFrameSource::open_filtered(input, tools, info, source_frame, Some(1), filter)?;
     let frame = match source.next_frame() {
         Ok(Some(frame)) => frame,
         Ok(None) => {
@@ -1099,6 +1441,7 @@ fn decode_frame_at(
 
 /// Meter clip-locked auto exposure once on the exact working resolution and
 /// preconditioned image the engine feeds into its exposure stage.
+#[allow(clippy::too_many_arguments)]
 fn meter_locked_auto_exposure(
     input: &Path,
     tools: &FfmpegTools,
@@ -1106,6 +1449,8 @@ fn meter_locked_auto_exposure(
     plan: &TimelinePlan,
     recipe: &StudioRecipe,
     config: &VideoRenderConfig,
+    decode_filter: DecodeFilter,
+    frame_cache: &mut DecodedFrameLru,
 ) -> Result<Option<f32>> {
     if !(config.stabilize_auto_exposure
         && recipe.runtime.camera.auto_exposure
@@ -1114,25 +1459,44 @@ fn meter_locked_auto_exposure(
     {
         return Ok(None);
     }
-    let mut source = FfmpegFrameSource::open(input, tools, info, plan.start_frame, Some(1))?;
-    let first_frame = match source.next_frame() {
-        Ok(Some(frame)) => frame,
-        Ok(None) => {
-            source.abort();
-            bail!("no video frames were decoded from {}", input.display());
-        }
-        Err(e) => {
-            source.abort();
-            return Err(e);
+    let first_frame = match frame_cache.get(plan.start_frame) {
+        Some(cached) => cached,
+        None => {
+            let Some(frame) = decode_frame_at_filtered(
+                input,
+                tools,
+                info,
+                plan.start_frame,
+                decode_filter,
+            )?
+            else {
+                bail!("no video frames were decoded from {}", input.display());
+            };
+            frame_cache.insert(plan.start_frame, frame.clone());
+            frame
         }
     };
-    source.finish()?;
 
-    let resized = config
-        .max_dim
-        .filter(|m| *m > 0)
-        .map(|m| spektrafilm_studio::engine::resize_max_dim(&first_frame, m));
-    let working = resized.as_ref().unwrap_or(&first_frame);
+    let filter_applied = !decode_filter.is_identity();
+    let cropped_storage;
+    let working_src = if filter_applied {
+        &first_frame
+    } else if recipe.crop.is_active() {
+        cropped_storage = spektrafilm_studio::crop::apply_crop(&first_frame, &recipe.crop);
+        &cropped_storage
+    } else {
+        &first_frame
+    };
+
+    let resized = if filter_applied {
+        None
+    } else {
+        config
+            .max_dim
+            .filter(|m| *m > 0)
+            .map(|m| spektrafilm_studio::engine::resize_max_dim(working_src, m))
+    };
+    let working = resized.as_ref().unwrap_or(working_src);
     let conditioned =
         spektrafilm_studio::engine::apply_preconditioning(working, &recipe.preconditioning);
     let rgb_to_xyz = spektrafilm_core::stages::filming::input_colorspace_to_xyz("ITU-R BT.2020");

@@ -68,6 +68,10 @@ pub struct VideoRenderConfig {
     pub ffmpeg_dir: Option<PathBuf>,
     /// Optional second exposure image for double exposure modes A/B/C on video.
     pub second_exposure: Option<Arc<ImageBuf>>,
+    /// When true, apply crop/scale inside FFmpeg (`-vf crop/scale`) before piping
+    /// `rgb48le` frames (greatly speeds up 4K preview & scrubbing). Default `false`
+    /// keeps full linear-light cropping/downscaling for exports and parity tests.
+    pub fast_decode_scale: bool,
 }
 
 impl Default for VideoRenderConfig {
@@ -84,6 +88,7 @@ impl Default for VideoRenderConfig {
             parallel_encode: true,
             ffmpeg_dir: None,
             second_exposure: None,
+            fast_decode_scale: false,
         }
     }
 }

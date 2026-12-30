@@ -734,3 +734,113 @@ fn render_sequence_matches_single_frame_preview_and_stops_early() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn filtered_decode_update_look_and_xpan_crop_export() {
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("crop-filter-update");
+    let input = dir.join("input.mp4");
+    make_clip(&tools, &input, 6);
+
+    let info = probe_video(&input, &tools).expect("probe input");
+    // 1. Direct FfmpegFrameSource::open_filtered with crop + scale
+    let filter = spektrafilm_video::DecodeFilter {
+        crop: Some((20, 40, 260, 100)),
+        scale: Some((130, 50)),
+    };
+    let mut src =
+        FfmpegFrameSource::open_filtered(&input, &tools, &info, 0, Some(2), filter)
+            .expect("open filtered");
+    assert_eq!(src.decode_dimensions(), (130, 50));
+    let f0 = src.next_frame().unwrap().unwrap();
+    assert_eq!((f0.width, f0.height), (130, 50));
+    let f1 = src.next_frame().unwrap().unwrap();
+    assert_eq!((f1.width, f1.height), (130, 50));
+    src.finish().unwrap();
+
+    // 2. PreparedVideoSession with fast_decode_scale=true + update_look keeps parity
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+    let mut recipe = neutral_recipe();
+    recipe.crop = spektrafilm_studio::CropParams::centered_for_aspect(
+        info.width,
+        info.height,
+        spektrafilm_studio::CropAspectPreset::XPan,
+        spektrafilm_studio::CropOrientation::Landscape,
+    );
+    let preview_cfg = VideoRenderConfig {
+        range: ClipRange::new(0, Some(6)),
+        max_dim: Some(160),
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        fast_decode_scale: true,
+        ..VideoRenderConfig::default()
+    };
+    let mut session =
+        PreparedVideoSession::prepare(&input, &recipe, &preview_cfg, &engine, &store)
+            .expect("prepare preview session");
+    session.set_post_film_cache(true);
+    let (pw, ph) = session.output_dimensions();
+    assert_eq!(pw % 2, 0);
+    assert_eq!(ph % 2, 0);
+    let p_ar = pw as f64 / ph as f64;
+    assert!((p_ar - 65.0 / 24.0).abs() < 0.15, "preview XPan ar={p_ar:.3} ({pw}x{ph})");
+    let frame_a = session
+        .render_source_frame(2, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!((frame_a.image.width, frame_a.image.height), (pw, ph));
+
+    // update_look toggling post-film analog FX reuses decoded frame cache cleanly
+    let mut vhs_recipe = recipe.clone();
+    vhs_recipe.analog_video.enabled = true;
+    vhs_recipe.analog_video.model = AnalogVideoModel::NtscRs;
+    session
+        .update_look(&vhs_recipe, &preview_cfg, &engine, &store)
+        .expect("update_look");
+    let frame_b = session
+        .render_source_frame(2, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!((frame_b.image.width, frame_b.image.height), (pw, ph));
+    assert!(max_abs_diff(&frame_a.image, &frame_b.image) > 1e-3);
+
+    // 3. Full linear-light yuv420p export with XPan crop produces valid even dims & ~65:24 ratio
+    let export_cfg = VideoRenderConfig {
+        range: ClipRange::new(0, Some(3)),
+        max_dim: None,
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        fast_decode_scale: false,
+        ..VideoRenderConfig::default()
+    };
+    let out_mp4 = dir.join("xpan_crop.mp4");
+    let summary = render_video_file(
+        &input,
+        &out_mp4,
+        &recipe,
+        &export_cfg,
+        &engine,
+        &store,
+        None,
+        |_| {},
+    )
+    .expect("xpan crop video export");
+    assert_eq!(summary.frames_rendered, 3);
+    assert_eq!(summary.output_width % 2, 0);
+    assert_eq!(summary.output_height % 2, 0);
+    let exp_ar = summary.output_width as f64 / summary.output_height as f64;
+    assert!(
+        (exp_ar - 65.0 / 24.0).abs() < 0.08,
+        "export XPan ar={exp_ar:.3} ({}x{})",
+        summary.output_width,
+        summary.output_height
+    );
+    assert_eq!(decode_all(&tools, &out_mp4).len(), 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

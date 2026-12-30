@@ -462,7 +462,7 @@ pub struct AnalogDefectsParams {
     pub scratches: ScratchDustParams,
 }
 
-/// Target frame aspect ratio (standard gallery ratios + authentic Polaroid & Instax instant prints).
+/// Target frame aspect ratio (standard gallery, real photography, cinema, and instant-film prints).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FrameAspectRatio {
@@ -474,11 +474,298 @@ pub enum FrameAspectRatio {
     Ratio3x2,
     Ratio2x3,
     Ratio4x3,
+    Ratio3x4,
     Ratio16x9,
+    Ratio9x16,
+    Ratio7x6,
+    Ratio6x7,
+    XPan,
+    Ratio6x12,
+    Ratio6x17,
+    DinA,
+    DinAPortrait,
+    CinemaAcademy,
+    CinemaFlat,
+    CinemaScope,
     Polaroid600,
     InstaxMini,
     InstaxSquare,
     InstaxWide,
+}
+
+impl FrameAspectRatio {
+    /// Swap landscape/portrait orientation when a paired portrait/landscape variant exists.
+    pub fn swapped_orientation(self) -> Self {
+        match self {
+            Self::Ratio4x5 => Self::Ratio5x4,
+            Self::Ratio5x4 => Self::Ratio4x5,
+            Self::Ratio3x2 => Self::Ratio2x3,
+            Self::Ratio2x3 => Self::Ratio3x2,
+            Self::Ratio4x3 => Self::Ratio3x4,
+            Self::Ratio3x4 => Self::Ratio4x3,
+            Self::Ratio16x9 => Self::Ratio9x16,
+            Self::Ratio9x16 => Self::Ratio16x9,
+            Self::Ratio7x6 => Self::Ratio6x7,
+            Self::Ratio6x7 => Self::Ratio7x6,
+            Self::DinA => Self::DinAPortrait,
+            Self::DinAPortrait => Self::DinA,
+            other => other,
+        }
+    }
+}
+
+/// Orientation applied to symmetric crop aspect presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CropOrientation {
+    #[default]
+    Landscape,
+    Portrait,
+}
+
+impl CropOrientation {
+    pub fn flipped(self) -> Self {
+        match self {
+            Self::Landscape => Self::Portrait,
+            Self::Portrait => Self::Landscape,
+        }
+    }
+}
+
+/// Real photography and cinema crop aspect presets shared across desktop and Android.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CropAspectPreset {
+    #[default]
+    Free,
+    Original,
+    Ratio1x1,
+    Ratio5x4,
+    Ratio7x6,
+    Ratio4x3,
+    Ratio3x2,
+    DinA,
+    Ratio16x9,
+    Ratio6x12,
+    XPan,
+    Ratio6x17,
+    CinemaAcademy,
+    CinemaFlat,
+    CinemaScope,
+}
+
+impl CropAspectPreset {
+    pub const ALL: &'static [CropAspectPreset] = &[
+        Self::Free,
+        Self::Original,
+        Self::Ratio1x1,
+        Self::Ratio5x4,
+        Self::Ratio7x6,
+        Self::Ratio4x3,
+        Self::Ratio3x2,
+        Self::DinA,
+        Self::Ratio16x9,
+        Self::Ratio6x12,
+        Self::XPan,
+        Self::Ratio6x17,
+        Self::CinemaAcademy,
+        Self::CinemaFlat,
+        Self::CinemaScope,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Original => "original",
+            Self::Ratio1x1 => "ratio_1x1",
+            Self::Ratio5x4 => "ratio_5x4",
+            Self::Ratio7x6 => "ratio_7x6",
+            Self::Ratio4x3 => "ratio_4x3",
+            Self::Ratio3x2 => "ratio_3x2",
+            Self::DinA => "din_a",
+            Self::Ratio16x9 => "ratio_16x9",
+            Self::Ratio6x12 => "ratio_6x12",
+            Self::XPan => "xpan",
+            Self::Ratio6x17 => "ratio_6x17",
+            Self::CinemaAcademy => "cinema_academy",
+            Self::CinemaFlat => "cinema_flat",
+            Self::CinemaScope => "cinema_scope",
+        }
+    }
+
+    /// Landscape width/height ratio for fixed presets (`None` for `Free` and `Original`).
+    pub fn landscape_ratio(self) -> Option<f64> {
+        match self {
+            Self::Free | Self::Original => None,
+            Self::Ratio1x1 => Some(1.0),
+            Self::Ratio5x4 => Some(5.0 / 4.0),
+            Self::Ratio7x6 => Some(7.0 / 6.0),
+            Self::Ratio4x3 => Some(4.0 / 3.0),
+            Self::Ratio3x2 => Some(3.0 / 2.0),
+            Self::DinA => Some(std::f64::consts::SQRT_2),
+            Self::Ratio16x9 => Some(16.0 / 9.0),
+            Self::Ratio6x12 => Some(2.0),
+            Self::XPan => Some(65.0 / 24.0),
+            Self::Ratio6x17 => Some(17.0 / 6.0),
+            Self::CinemaAcademy => Some(1.37),
+            Self::CinemaFlat => Some(1.85),
+            Self::CinemaScope => Some(2.39),
+        }
+    }
+
+    /// Target width/height ratio adjusted for `orientation` and source frame dimensions.
+    pub fn target_ratio(self, orientation: CropOrientation, src_w: u32, src_h: u32) -> Option<f64> {
+        match self {
+            Self::Free => None,
+            Self::Ratio1x1 => Some(1.0),
+            Self::Original => {
+                let ar = src_w.max(1) as f64 / src_h.max(1) as f64;
+                let land = ar.max(1.0 / ar);
+                Some(match orientation {
+                    CropOrientation::Landscape => land,
+                    CropOrientation::Portrait => 1.0 / land,
+                })
+            }
+            other => other.landscape_ratio().map(|r| match orientation {
+                CropOrientation::Landscape => r,
+                CropOrientation::Portrait => 1.0 / r,
+            }),
+        }
+    }
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::Free => "crop.aspect_free",
+            Self::Original => "crop.aspect_original",
+            Self::Ratio1x1 => "crop.aspect_1x1",
+            Self::Ratio5x4 => "crop.aspect_5x4",
+            Self::Ratio7x6 => "crop.aspect_7x6",
+            Self::Ratio4x3 => "crop.aspect_4x3",
+            Self::Ratio3x2 => "crop.aspect_3x2",
+            Self::DinA => "crop.aspect_din_a",
+            Self::Ratio16x9 => "crop.aspect_16x9",
+            Self::Ratio6x12 => "crop.aspect_6x12",
+            Self::XPan => "crop.aspect_xpan",
+            Self::Ratio6x17 => "crop.aspect_6x17",
+            Self::CinemaAcademy => "crop.aspect_cinema_academy",
+            Self::CinemaFlat => "crop.aspect_cinema_flat",
+            Self::CinemaScope => "crop.aspect_cinema_scope",
+        }
+    }
+}
+
+/// Non-destructive normalized pre-film crop rectangle in `[0.0, 1.0]²`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CropParams {
+    pub active: bool,
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub aspect: CropAspectPreset,
+    pub orientation: CropOrientation,
+}
+
+impl Default for CropParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            x0: 0.0,
+            y0: 0.0,
+            x1: 1.0,
+            y1: 1.0,
+            aspect: CropAspectPreset::Free,
+            orientation: CropOrientation::Landscape,
+        }
+    }
+}
+
+impl CropParams {
+    /// Sanitize non-finite/out-of-range coordinates and enforce a minimum normalized extent of `0.02`.
+    pub fn sanitized(&self) -> Self {
+        const MIN_EXTENT: f32 = 0.02;
+        let mut x0 = if self.x0.is_finite() { self.x0.clamp(0.0, 1.0) } else { 0.0 };
+        let mut y0 = if self.y0.is_finite() { self.y0.clamp(0.0, 1.0) } else { 0.0 };
+        let mut x1 = if self.x1.is_finite() { self.x1.clamp(0.0, 1.0) } else { 1.0 };
+        let mut y1 = if self.y1.is_finite() { self.y1.clamp(0.0, 1.0) } else { 1.0 };
+        if x0 > x1 {
+            std::mem::swap(&mut x0, &mut x1);
+        }
+        if y0 > y1 {
+            std::mem::swap(&mut y0, &mut y1);
+        }
+        if x1 - x0 < MIN_EXTENT {
+            let cx = (0.5 * (x0 + x1)).clamp(MIN_EXTENT * 0.5, 1.0 - MIN_EXTENT * 0.5);
+            x0 = (cx - MIN_EXTENT * 0.5).clamp(0.0, 1.0 - MIN_EXTENT);
+            x1 = x0 + MIN_EXTENT;
+        }
+        if y1 - y0 < MIN_EXTENT {
+            let cy = (0.5 * (y0 + y1)).clamp(MIN_EXTENT * 0.5, 1.0 - MIN_EXTENT * 0.5);
+            y0 = (cy - MIN_EXTENT * 0.5).clamp(0.0, 1.0 - MIN_EXTENT);
+            y1 = y0 + MIN_EXTENT;
+        }
+        Self {
+            active: self.active,
+            x0,
+            y0,
+            x1,
+            y1,
+            aspect: self.aspect,
+            orientation: self.orientation,
+        }
+    }
+
+    /// True iff cropping is enabled and the sanitized box trims away part of the full frame.
+    pub fn is_active(&self) -> bool {
+        if !self.active {
+            return false;
+        }
+        let s = self.sanitized();
+        s.x0 > 1e-4 || s.y0 > 1e-4 || s.x1 < 1.0 - 1e-4 || s.y1 < 1.0 - 1e-4
+    }
+
+    /// Build the largest centered crop rectangle inside `(src_w, src_h)` matching `aspect` and `orientation`.
+    pub fn centered_for_aspect(
+        src_w: u32,
+        src_h: u32,
+        aspect: CropAspectPreset,
+        orientation: CropOrientation,
+    ) -> Self {
+        let Some(target_ar) = aspect.target_ratio(orientation, src_w, src_h) else {
+            return Self {
+                active: true,
+                x0: 0.0,
+                y0: 0.0,
+                x1: 1.0,
+                y1: 1.0,
+                aspect,
+                orientation,
+            };
+        };
+        let w = src_w.max(1) as f64;
+        let h = src_h.max(1) as f64;
+        let src_ar = w / h;
+        let (x0, y0, x1, y1) = if src_ar > target_ar {
+            let norm_w = (target_ar / src_ar).clamp(0.02, 1.0);
+            let pad = 0.5 * (1.0 - norm_w);
+            (pad, 0.0, pad + norm_w, 1.0)
+        } else {
+            let norm_h = (src_ar / target_ar).clamp(0.02, 1.0);
+            let pad = 0.5 * (1.0 - norm_h);
+            (0.0, pad, 1.0, pad + norm_h)
+        };
+        Self {
+            active: true,
+            x0: x0 as f32,
+            y0: y0 as f32,
+            x1: x1 as f32,
+            y1: y1 as f32,
+            aspect,
+            orientation,
+        }
+        .sanitized()
+    }
 }
 
 /// How the photograph is placed inside a target frame aspect ratio (never downscaling native pixels).
@@ -1057,6 +1344,8 @@ pub struct StudioRecipe {
     /// Expert cross-process override: allow printing positive slide film onto negative print paper.
     pub force_print_positive: bool,
     pub runtime: RuntimeParams,
+    #[serde(default)]
+    pub crop: CropParams,
     pub preconditioning: PreConditioningParams,
     pub vintage_bokeh: VintageBokehParams,
     pub chromatic_aberration: ChromaticAberrationParams,
@@ -1086,6 +1375,7 @@ impl Default for StudioRecipe {
             direct_negative_scan: false,
             force_print_positive: false,
             runtime: RuntimeParams::default(),
+            crop: CropParams::default(),
             preconditioning: PreConditioningParams::default(),
             vintage_bokeh: VintageBokehParams::default(),
             chromatic_aberration: ChromaticAberrationParams::default(),
@@ -1110,6 +1400,7 @@ impl StudioRecipe {
         r.name = "Original".to_string();
         r.mode = WorkflowMode::Spektrafilm;
         r.film_active = false;
+        r.crop = CropParams::default();
         r.vintage_bokeh.active = false;
         r.chromatic_aberration.active = false;
         r.analog_defects.light_leaks.active = false;
@@ -1131,6 +1422,7 @@ impl StudioRecipe {
             WorkflowMode::LutPlusAnalogOptics => false,
         };
         no_film_or_lut
+            && !self.crop.is_active()
             && self.preconditioning.softening_sigma <= 0.05
             && self.preconditioning.highlight_headroom <= 0.001
             && !self.vintage_bokeh.active

@@ -220,19 +220,23 @@ pub fn eval_reference_grade_pixel(rgb_2020: [f64; 3], params: &ReferenceGradePar
     prepared.eval_pixel(rgb_2020)
 }
 
-pub fn apply_reference_grade(img: &ImageBuf, params: &ReferenceGradeParams) -> ImageBuf {
+pub fn apply_reference_grade_in_place(img: &mut ImageBuf, params: &ReferenceGradeParams) {
     if !params.is_effective() {
-        return img.clone();
+        return;
     }
     let prepared = PreparedGrade::from_params(params);
-    let mut out = img.clone();
-    out.data.par_chunks_mut(3).for_each(|px| {
+    img.data.par_chunks_mut(3).for_each(|px| {
         let rgb = [to_f64(px[0]), to_f64(px[1]), to_f64(px[2])];
         let graded = prepared.eval_pixel(rgb);
         px[0] = from_f64(graded[0]);
         px[1] = from_f64(graded[1]);
         px[2] = from_f64(graded[2]);
     });
+}
+
+pub fn apply_reference_grade(img: &ImageBuf, params: &ReferenceGradeParams) -> ImageBuf {
+    let mut out = img.clone();
+    apply_reference_grade_in_place(&mut out, params);
     out
 }
 

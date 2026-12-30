@@ -205,6 +205,7 @@ impl VideoUiState {
             parallel_encode: false,
             ffmpeg_dir: None,
             second_exposure: None,
+            fast_decode_scale: true,
         }
     }
 
@@ -235,6 +236,7 @@ impl VideoUiState {
             parallel_encode: self.parallel_encode,
             ffmpeg_dir: None,
             second_exposure: None,
+            fast_decode_scale: false,
         }
     }
 
@@ -357,6 +359,8 @@ pub struct StudioAppState {
     pub show_batch_dialog: bool,
     pub show_s9_lut_dialog: bool,
     pub show_about_dialog: bool,
+    pub show_close_confirm_dialog: bool,
+    pub allow_close_now: bool,
     pub s9_export_space: LutColorSpace,
     pub s9_export_size: usize,
     pub batch_input_dir: Option<PathBuf>,
@@ -385,6 +389,7 @@ pub struct StudioAppState {
     redo_stack: Vec<StudioRecipe>,
     undo_baseline: StudioRecipe,
     pending_undo_commit: bool,
+    saved_project_snapshot: String,
 }
 
 impl StudioAppState {
@@ -402,6 +407,13 @@ impl StudioAppState {
         initial_recipe.analog_video.model = AnalogVideoModel::VhsPhys;
         initial_recipe.randomize_defect_seeds();
         let initial_lang = theme.language.resolve();
+        let initial_video = VideoUiState::default();
+        let saved_project_snapshot = Self::snapshot_parts(
+            &initial_recipe,
+            &initial_video.temporal,
+            initial_video.trim_in,
+            initial_video.trim_out,
+        );
         Self {
             store,
             theme,
@@ -409,7 +421,7 @@ impl StudioAppState {
             recipe: initial_recipe.clone(),
             active_tab: InspectorTab::Film,
             media_mode: MediaMode::Photo,
-            video: VideoUiState::default(),
+            video: initial_video,
             film_category_filter: "all".to_string(),
             show_approximate_films: true,
             film_profiles,
@@ -442,6 +454,8 @@ impl StudioAppState {
             show_batch_dialog: false,
             show_s9_lut_dialog: false,
             show_about_dialog: false,
+            show_close_confirm_dialog: false,
+            allow_close_now: false,
             s9_export_space: LutColorSpace::VLog,
             s9_export_size: 33,
             batch_input_dir: None,
@@ -467,7 +481,34 @@ impl StudioAppState {
             redo_stack: Vec::new(),
             undo_baseline: initial_recipe,
             pending_undo_commit: false,
+            saved_project_snapshot,
         }
+    }
+
+    fn snapshot_parts(
+        recipe: &StudioRecipe,
+        temporal: &TemporalParams,
+        trim_in: u64,
+        trim_out: Option<u64>,
+    ) -> String {
+        serde_json::to_string(&(recipe, temporal, trim_in, trim_out)).unwrap_or_default()
+    }
+
+    pub fn current_project_snapshot(&self) -> String {
+        Self::snapshot_parts(
+            &self.recipe,
+            &self.video.temporal,
+            self.video.trim_in,
+            self.video.trim_out,
+        )
+    }
+
+    pub fn mark_project_saved(&mut self) {
+        self.saved_project_snapshot = self.current_project_snapshot();
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.current_project_snapshot() != self.saved_project_snapshot
     }
 
     pub fn lang(&self) -> ResolvedLanguage {
@@ -622,6 +663,7 @@ impl StudioAppState {
         self.match_applied_softening = false;
         self.focus_pick_mode = false;
         self.depth_map_name = None;
+        self.mark_project_saved();
     }
 
     pub fn refresh_user_library(&mut self) {
@@ -779,6 +821,7 @@ impl StudioAppState {
             self.selected_preset_id = Some(stem);
         }
         let name = self.recipe.name.clone();
+        self.mark_project_saved();
         self.status_message = self.tr_fmt("status.preset_saved", &[("name", &name)]);
         Ok(())
     }

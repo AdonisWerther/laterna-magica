@@ -9,16 +9,16 @@ use crate::recipe::ScannerFxParams;
 ///
 /// Uses a fast coordinate-hashed Box-Muller Gaussian generator so tiled full-resolution rendering
 /// produces bit-identical noise regardless of tile boundaries!
-pub fn apply_scanner_light_noise(
-    img: &ImageBuf,
+pub fn apply_scanner_light_noise_in_place(
+    img: &mut ImageBuf,
     fx: &ScannerFxParams,
     origin_x: u32,
     origin_y: u32,
-) -> ImageBuf {
+) {
     let light_amt = fx.light_noise_amount.clamp(0.0, 1.0) as f64;
     let shadow_amt = fx.shadow_noise_amount.clamp(0.0, 1.0) as f64;
     if light_amt <= 1e-5 && shadow_amt <= 1e-5 {
-        return img.clone();
+        return;
     }
 
     let chroma = fx.chroma_noise_ratio.clamp(0.0, 1.0) as f64;
@@ -31,8 +31,7 @@ pub fn apply_scanner_light_noise(
     let photon_scale = light_amt * 0.065;
     let read_scale = shadow_amt * 0.018;
 
-    let mut out = img.clone();
-    out.data
+    img.data
         .par_chunks_exact_mut(3)
         .enumerate()
         .for_each(|(idx, px)| {
@@ -57,7 +56,16 @@ pub fn apply_scanner_light_noise(
                 px[c] = from_f64(noisy);
             }
         });
+}
 
+pub fn apply_scanner_light_noise(
+    img: &ImageBuf,
+    fx: &ScannerFxParams,
+    origin_x: u32,
+    origin_y: u32,
+) -> ImageBuf {
+    let mut out = img.clone();
+    apply_scanner_light_noise_in_place(&mut out, fx, origin_x, origin_y);
     out
 }
 

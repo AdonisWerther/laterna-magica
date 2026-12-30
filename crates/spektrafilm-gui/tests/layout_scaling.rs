@@ -75,6 +75,7 @@ fn make_all_active_test_state() -> StudioAppState {
     state.recipe.print_profile = Some("kodak_endura_premier".to_string());
     state.recipe.scan_film = false;
     state.recipe.paper_frame.active = true;
+    state.recipe.paper_frame.aspect_ratio = spektrafilm_studio::FrameAspectRatio::Ratio4x5;
     state.recipe.vintage_bokeh.active = true;
     state.recipe.vintage_bokeh.depth_source = DepthSource::ExternalMap;
     state.depth_map_name = Some("portrait_depth_map_01.png".to_string());

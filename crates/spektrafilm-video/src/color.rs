@@ -13,7 +13,7 @@ use spektrafilm_math::colorspace::{
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_math::precision::from_f64;
 use spektrafilm_studio::WorkingColorSpace;
-use spektrafilm_studio::encode_linear_rec2020_to_space;
+use spektrafilm_studio::encode_linear_rec2020_to_u16_le_bytes;
 
 /// Bytes per pixel in `rgb48le` raw frames (3 channels × 2 bytes).
 pub const RGB48LE_BYTES_PER_PIXEL: usize = 6;
@@ -64,15 +64,7 @@ pub fn rgb48le_to_linear_rec2020(bytes: &[u8], width: u32, height: u32) -> Resul
 /// Encode a linear ITU-R BT.2020 image into a display-referred sRGB/BT.709
 /// 16-bit little-endian RGB frame, clipping out-of-gamut values to `[0, 1]`.
 pub fn linear_rec2020_to_rgb48le(img: &ImageBuf) -> Vec<u8> {
-    let encoded = encode_linear_rec2020_to_space(img, WorkingColorSpace::Srgb);
-    let mut out = Vec::with_capacity(encoded.len() * RGB48LE_BYTES_PER_PIXEL);
-    for px in encoded {
-        for channel in px {
-            let q = (channel.clamp(0.0, 1.0) * 65535.0).round() as u16;
-            out.extend_from_slice(&q.to_le_bytes());
-        }
-    }
-    out
+    encode_linear_rec2020_to_u16_le_bytes(img, WorkingColorSpace::Srgb)
 }
 
 /// Apply the exact same conversion to linear scalar values (exposed for tests

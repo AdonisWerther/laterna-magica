@@ -31,7 +31,7 @@ use spektrafilm_studio::{
     DepthMapBuf, DepthSource, DoubleExposureContext, ExportBackend, ExportFormat, LoadedImage,
     ReferenceMatchOptions, ReferenceMatchReport, RemoteReleaseInfo, ResolvedLanguage, StudioEngine,
     StudioRecipe, UserStore, WorkingColorSpace, analyze_reference_image,
-    check_github_latest_release, download_and_install_release, encode_linear_rec2020_to_space,
+    check_github_latest_release, download_and_install_release, encode_linear_rec2020_to_u8_rgba,
     import_profile_json, import_spektrafilm_archive, import_spektrafilm_directory,
     is_raw_extension, load_image, match_reference_look, render_image_tiled_with_context,
     reset_overlay, rollback_overlay, save_image, tr, tr_fmt,
@@ -58,7 +58,10 @@ enum WorkerMsg {
         backend: String,
     },
     ExportProgress(f32),
-    JobFinished(String),
+    JobFinished {
+        message: String,
+        mark_saved: bool,
+    },
     GithubReleaseFound(RemoteReleaseInfo),
     SpektrafilmUpdated(String),
     ReferenceMatchDone {
@@ -120,6 +123,7 @@ enum WorkerMsg {
 
 struct PlaybackRequest {
     generation: u64,
+    cache_epoch: u64,
     path: PathBuf,
     recipe: StudioRecipe,
     config: VideoRenderConfig,
@@ -145,6 +149,7 @@ struct PlaybackUi {
 
 struct VideoPreviewRequest {
     generation: u64,
+    cache_epoch: u64,
     path: PathBuf,
     frame: u64,
     recipe: StudioRecipe,
@@ -157,6 +162,7 @@ struct VideoPreviewRequest {
 
 struct PreviewRequest {
     generation: u64,
+    cache_epoch: u64,
     input: Arc<ImageBuf>,
     recipe: StudioRecipe,
     store: UserStore,
@@ -183,6 +189,7 @@ struct SpektrafilmStudioApp {
     preview_slot: Arc<(Mutex<Option<PreviewRequest>>, Condvar)>,
     active_preview_cancel: Arc<AtomicBool>,
     render_gen: u64,
+    preview_cache_epoch: u64,
     last_dirty_at: Option<Instant>,
     busy_export: bool,
     cancel_export: Arc<AtomicBool>,
@@ -238,6 +245,8 @@ impl SpektrafilmStudioApp {
                 .name("spektrafilm-preview-worker".to_string())
                 .spawn(move || {
                     let (lock, cvar) = &*worker_slot;
+                    let mut prepared = worker_engine.prepare_render_with_stage_cache();
+                    let mut last_cache_epoch = 0u64;
                     loop {
                         let req = {
                             let mut guard = match lock.lock() {
@@ -256,18 +265,22 @@ impl SpektrafilmStudioApp {
                         if req.cancel.load(Ordering::Relaxed) {
                             continue;
                         }
+                        if req.cache_epoch != last_cache_epoch {
+                            prepared.clear_cache();
+                            last_cache_epoch = req.cache_epoch;
+                        }
 
                         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
                             let de_ctx = req.second_exposure.as_deref().map(DoubleExposureContext::new);
-                            worker_engine.render_image_cancellable_with_double_exposure(
+                            prepared.render_image_with_context(
                                 &req.input,
                                 &req.recipe,
                                 &req.store,
                                 None,
                                 Some(ExportBackend::GpuF32),
-                                None,
                                 req.depth_map.as_deref(),
                                 de_ctx.as_ref(),
+                                None,
                                 Some(&req.cancel),
                             )
                         }));
@@ -324,7 +337,9 @@ impl SpektrafilmStudioApp {
                 .name("spektrafilm-video-preview-worker".to_string())
                 .spawn(move || {
                     let (lock, cvar) = &*worker_slot;
-                    let mut cached_key: Option<String> = None;
+                    let mut cached_clip_key: Option<String> = None;
+                    let mut cached_look_key: Option<String> = None;
+                    let mut last_cache_epoch: u64 = 0;
                     let mut cached_session: Option<PreparedVideoSession> = None;
                     loop {
                         let req = {
@@ -345,13 +360,18 @@ impl SpektrafilmStudioApp {
                         }
                         let outcome = std::panic::catch_unwind(AssertUnwindSafe(
                             || -> anyhow::Result<Option<(ColorImage, u64, String)>> {
-                                let key = serde_json::to_string(&(
+                                let clip_key = serde_json::to_string(&(
                                     &req.path,
-                                    &req.recipe,
-                                    &req.config.temporal,
+                                    &req.config.ffmpeg_dir,
                                     req.config.range.start_frame,
                                     req.config.range.frame_count,
+                                ))
+                                .unwrap_or_default();
+                                let look_key = serde_json::to_string(&(
+                                    &req.recipe,
+                                    &req.config.temporal,
                                     req.config.max_dim,
+                                    req.config.fast_decode_scale,
                                     format!("{:?}", req.config.backend),
                                     req.config
                                         .second_exposure
@@ -359,20 +379,42 @@ impl SpektrafilmStudioApp {
                                         .map(|b| (b.width, b.height, Arc::as_ptr(b) as usize)),
                                 ))
                                 .unwrap_or_default();
-                                if cached_key.as_deref() != Some(key.as_str())
+                                let epoch_changed = req.cache_epoch != last_cache_epoch;
+                                if cached_clip_key.as_deref() != Some(clip_key.as_str())
                                     || cached_session.is_none()
                                 {
                                     cached_session = None;
-                                    cached_key = None;
-                                    let session = PreparedVideoSession::prepare(
+                                    cached_clip_key = None;
+                                    cached_look_key = None;
+                                    let mut session = PreparedVideoSession::prepare(
                                         &req.path,
                                         &req.recipe,
                                         &req.config,
                                         &req.engine,
                                         &req.store,
                                     )?;
+                                    session.set_post_film_cache(true);
                                     cached_session = Some(session);
-                                    cached_key = Some(key);
+                                    cached_clip_key = Some(clip_key);
+                                    cached_look_key = Some(look_key);
+                                    last_cache_epoch = req.cache_epoch;
+                                } else if epoch_changed
+                                    || cached_look_key.as_deref() != Some(look_key.as_str())
+                                {
+                                    let session = cached_session
+                                        .as_mut()
+                                        .expect("prepared video preview session");
+                                    if epoch_changed {
+                                        session.clear_render_cache();
+                                        last_cache_epoch = req.cache_epoch;
+                                    }
+                                    session.update_look(
+                                        &req.recipe,
+                                        &req.config,
+                                        &req.engine,
+                                        &req.store,
+                                    )?;
+                                    cached_look_key = Some(look_key);
                                 }
                                 let started = Instant::now();
                                 let rendered = cached_session
@@ -435,7 +477,9 @@ impl SpektrafilmStudioApp {
                 .name("laterna-video-playback".to_string())
                 .spawn(move || {
                     let (lock, cvar) = &*worker_slot;
-                    let mut cached_key: Option<String> = None;
+                    let mut cached_clip_key: Option<String> = None;
+                    let mut cached_look_key: Option<String> = None;
+                    let mut last_cache_epoch: u64 = 0;
                     let mut cached_session: Option<PreparedVideoSession> = None;
                     loop {
                         let req = {
@@ -457,26 +501,32 @@ impl SpektrafilmStudioApp {
                         let generation = req.generation;
                         let outcome = std::panic::catch_unwind(AssertUnwindSafe(
                             || -> anyhow::Result<u64> {
-                                let key = serde_json::to_string(&(
+                                let clip_key = serde_json::to_string(&(
                                     &req.path,
-                                    &req.recipe,
-                                    &req.config.temporal,
+                                    &req.config.ffmpeg_dir,
                                     req.config.range.start_frame,
                                     req.config.range.frame_count,
+                                ))
+                                .unwrap_or_default();
+                                let look_key = serde_json::to_string(&(
+                                    &req.recipe,
+                                    &req.config.temporal,
                                     req.config.max_dim,
+                                    req.config.fast_decode_scale,
                                     format!("{:?}", req.config.backend),
-                                    &req.config.ffmpeg_dir,
                                     req.config
                                         .second_exposure
                                         .as_ref()
                                         .map(|b| (b.width, b.height, Arc::as_ptr(b) as usize)),
                                 ))
                                 .unwrap_or_default();
-                                if cached_key.as_deref() != Some(key.as_str())
+                                let epoch_changed = req.cache_epoch != last_cache_epoch;
+                                if cached_clip_key.as_deref() != Some(clip_key.as_str())
                                     || cached_session.is_none()
                                 {
                                     cached_session = None;
-                                    cached_key = None;
+                                    cached_clip_key = None;
+                                    cached_look_key = None;
                                     let session = PreparedVideoSession::prepare(
                                         &req.path,
                                         &req.recipe,
@@ -485,7 +535,25 @@ impl SpektrafilmStudioApp {
                                         &req.store,
                                     )?;
                                     cached_session = Some(session);
-                                    cached_key = Some(key);
+                                    cached_clip_key = Some(clip_key);
+                                    cached_look_key = Some(look_key);
+                                    last_cache_epoch = req.cache_epoch;
+                                } else if epoch_changed
+                                    || cached_look_key.as_deref() != Some(look_key.as_str())
+                                {
+                                    let session =
+                                        cached_session.as_mut().expect("playback session");
+                                    if epoch_changed {
+                                        session.clear_render_cache();
+                                        last_cache_epoch = req.cache_epoch;
+                                    }
+                                    session.update_look(
+                                        &req.recipe,
+                                        &req.config,
+                                        &req.engine,
+                                        &req.store,
+                                    )?;
+                                    cached_look_key = Some(look_key);
                                 }
                                 let session = cached_session.as_mut().expect("playback session");
                                 let fps = req.fps.max(1.0);
@@ -612,6 +680,7 @@ impl SpektrafilmStudioApp {
             preview_slot,
             active_preview_cancel: Arc::new(AtomicBool::new(false)),
             render_gen: 0,
+            preview_cache_epoch: 0,
             last_dirty_at: None,
             busy_export: false,
             cancel_export: Arc::new(AtomicBool::new(false)),
@@ -651,6 +720,7 @@ impl SpektrafilmStudioApp {
             .list_print_profile_summaries(Some(&overlay))
             .unwrap_or_default();
         self.state.set_catalogs(films, prints);
+        self.preview_cache_epoch = self.preview_cache_epoch.wrapping_add(1);
     }
 
     fn handle_file_path(&mut self, path: &Path, ctx: &egui::Context) {
@@ -662,6 +732,8 @@ impl SpektrafilmStudioApp {
                 if let Err(e) = self.state.import_lut_file(path) {
                     let es = format!("{e:#}");
                     self.state.error_message = Some(self.state.tr_fmt("status.err_lut_import", &[("error", &es)]));
+                } else {
+                    self.preview_cache_epoch = self.preview_cache_epoch.wrapping_add(1);
                 }
             }
             DroppedFileKind::Recipe => {
@@ -806,6 +878,7 @@ impl SpektrafilmStudioApp {
         self.playback.last_frame_ms = None;
         let req = PlaybackRequest {
             generation,
+            cache_epoch: self.preview_cache_epoch,
             path,
             recipe: self.state.recipe.clone(),
             config,
@@ -990,6 +1063,7 @@ impl SpektrafilmStudioApp {
         }
         let req = VideoPreviewRequest {
             generation,
+            cache_epoch: self.preview_cache_epoch,
             path,
             frame: self.state.video.frame,
             recipe: self.state.recipe.clone(),
@@ -1147,6 +1221,7 @@ impl SpektrafilmStudioApp {
         };
         *guard = Some(PreviewRequest {
             generation,
+            cache_epoch: self.preview_cache_epoch,
             input,
             recipe,
             store,
@@ -1210,7 +1285,10 @@ impl SpektrafilmStudioApp {
                                 "status.exported_f64_ok",
                                 &[("cs", recipe.export.output_color_space.display_name()), ("path", &ps)],
                             );
-                            let _ = tx.send(WorkerMsg::JobFinished(msg));
+                            let _ = tx.send(WorkerMsg::JobFinished {
+                                message: msg,
+                                mark_saved: true,
+                            });
                             ctx.request_repaint();
                             return;
                         }
@@ -1286,17 +1364,20 @@ impl SpektrafilmStudioApp {
                     let hs = h.to_string();
                     let mss = ms.to_string();
                     let ps = out_path.display().to_string();
-                    let _ = tx.send(WorkerMsg::JobFinished(tr_fmt(
-                        lang,
-                        "status.exported_ok",
-                        &[
-                            ("w", &ws),
-                            ("h", &hs),
-                            ("cs", recipe.export.output_color_space.display_name()),
-                            ("ms", &mss),
-                            ("path", &ps),
-                        ],
-                    )));
+                    let _ = tx.send(WorkerMsg::JobFinished {
+                        message: tr_fmt(
+                            lang,
+                            "status.exported_ok",
+                            &[
+                                ("w", &ws),
+                                ("h", &hs),
+                                ("cs", recipe.export.output_color_space.display_name()),
+                                ("ms", &mss),
+                                ("path", &ps),
+                            ],
+                        ),
+                        mark_saved: true,
+                    });
                 }
                 Err(e) => {
                     let es = format!("{e:#}");
@@ -1339,7 +1420,10 @@ impl SpektrafilmStudioApp {
                     } else {
                         tr_fmt(lang, "status.batch_done", &[("done", &ds)])
                     };
-                    let _ = tx.send(WorkerMsg::JobFinished(msg));
+                    let _ = tx.send(WorkerMsg::JobFinished {
+                        message: msg,
+                        mark_saved: !cancelled,
+                    });
                 }
                 Err(e) => {
                     let _ = tx.send(WorkerMsg::Error(format!("{e:#}")));
@@ -1365,11 +1449,14 @@ impl SpektrafilmStudioApp {
             match engine.bake_lumix_lut(&recipe, &store, space, size, &out_path) {
                 Ok(()) => {
                     let ps = out_path.display().to_string();
-                    let _ = tx.send(WorkerMsg::JobFinished(tr_fmt(
-                        lang,
-                        "status.s9_done",
-                        &[("size", &sz), ("path", &ps)],
-                    )));
+                    let _ = tx.send(WorkerMsg::JobFinished {
+                        message: tr_fmt(
+                            lang,
+                            "status.s9_done",
+                            &[("size", &sz), ("path", &ps)],
+                        ),
+                        mark_saved: true,
+                    });
                 }
                 Err(e) => {
                     let _ = tx.send(WorkerMsg::Error(format!("{e:#}")));
@@ -1541,11 +1628,15 @@ impl SpektrafilmStudioApp {
                     self.depth_map = None;
                     self.state.reset_to_original_for_import();
                     self.state.reset_view();
-                    self.original_tex = Some(ctx.load_texture(
-                        "original_preview",
-                        original_display,
-                        TextureOptions::LINEAR,
-                    ));
+                    if let Some(tex) = &mut self.original_tex {
+                        tex.set(original_display, TextureOptions::LINEAR);
+                    } else {
+                        self.original_tex = Some(ctx.load_texture(
+                            "original_preview",
+                            original_display,
+                            TextureOptions::LINEAR,
+                        ));
+                    }
                     self.loaded_image = Some(Arc::from(loaded));
                     self.preview_input = Some(preview_input);
                     let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
@@ -1565,11 +1656,15 @@ impl SpektrafilmStudioApp {
                     backend,
                 } => {
                     if generation == self.render_gen {
-                        self.processed_tex = Some(ctx.load_texture(
-                            "processed_preview",
-                            image,
-                            TextureOptions::LINEAR,
-                        ));
+                        if let Some(tex) = &mut self.processed_tex {
+                            tex.set(image, TextureOptions::LINEAR);
+                        } else {
+                            self.processed_tex = Some(ctx.load_texture(
+                                "processed_preview",
+                                image,
+                                TextureOptions::LINEAR,
+                            ));
+                        }
                         self.histogram = Some(histogram);
                         self.state.last_render_ms = Some(elapsed_ms);
                         self.state.last_backend = backend;
@@ -1579,10 +1674,16 @@ impl SpektrafilmStudioApp {
                 WorkerMsg::ExportProgress(p) => {
                     self.state.export_progress = Some(p.clamp(0.0, 1.0));
                 }
-                WorkerMsg::JobFinished(msg) => {
+                WorkerMsg::JobFinished {
+                    message,
+                    mark_saved,
+                } => {
                     self.busy_export = false;
                     self.state.export_progress = None;
-                    self.state.status_message = msg;
+                    if mark_saved {
+                        self.state.mark_project_saved();
+                    }
+                    self.state.status_message = message;
                 }
                 WorkerMsg::GithubReleaseFound(info) => {
                     self.state.updater_busy = false;
@@ -1660,7 +1761,11 @@ impl SpektrafilmStudioApp {
                         let w = info.width;
                         let h = info.height;
                         let fps = info.fps.as_f64();
+                        let had_unsaved = self.state.has_unsaved_changes();
                         self.state.video.set_loaded_clip(path.clone(), *info);
+                        if !had_unsaved {
+                            self.state.mark_project_saved();
+                        }
                         self.state.video.preview_busy = false;
                         self.video_tex = None;
                         self.state.error_message = None;
@@ -1761,6 +1866,7 @@ impl SpektrafilmStudioApp {
                     self.busy_video_export = false;
                     self.state.video.exporting = false;
                     self.state.video.export_progress = None;
+                    self.state.mark_project_saved();
                     let ps = output.display().to_string();
                     let frames = summary.frames_rendered.to_string();
                     let seconds = format!("{:.1}", summary.duration_secs);
@@ -2074,6 +2180,7 @@ impl SpektrafilmStudioApp {
                     match self.state.store.export_preset_bundle(&self.state.recipe, &out) {
                         Ok(()) => {
                             let ps = out.display().to_string();
+                            self.state.mark_project_saved();
                             self.state.status_message =
                                 self.state.tr_fmt("status.bundle_saved", &[("path", &ps)]);
                         }
@@ -2306,6 +2413,15 @@ impl SpektrafilmStudioApp {
 impl eframe::App for SpektrafilmStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
+
+        // Guard window close against unsaved edits or running exports.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.state.allow_close_now
+            && (self.busy_export || self.busy_video_export || self.state.has_unsaved_changes())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.state.show_close_confirm_dialog = true;
+        }
 
         if self.state.theme_dirty {
             theme::apply_studio_theme(ctx, &self.state.theme);
@@ -2729,6 +2845,25 @@ impl eframe::App for SpektrafilmStudioApp {
                     }
                 }
             }
+            DialogAction::SavePresetAndClose => match self.state.save_current_preset() {
+                Ok(()) => {
+                    self.stop_playback(false);
+                    self.state.allow_close_now = true;
+                    self.state.show_close_confirm_dialog = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(e) => {
+                    self.state.error_message = Some(format!("{e:#}"));
+                }
+            },
+            DialogAction::DiscardAndClose => {
+                self.cancel_export.store(true, Ordering::Relaxed);
+                self.cancel_video_export.store(true, Ordering::Relaxed);
+                self.stop_playback(false);
+                self.state.allow_close_now = true;
+                self.state.show_close_confirm_dialog = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
 
         // Commit coalesced Undo snapshot once pointer is released (1 step per click or slider drag)
@@ -2794,14 +2929,7 @@ impl eframe::App for SpektrafilmStudioApp {
 }
 
 fn imagebuf_to_egui_color_image(linear_rec2020: &ImageBuf) -> ColorImage {
-    let encoded = encode_linear_rec2020_to_space(linear_rec2020, WorkingColorSpace::Srgb);
-    let mut pixels = Vec::with_capacity(encoded.len() * 4);
-    for px in encoded {
-        pixels.push((px[0] * 255.0).round().clamp(0.0, 255.0) as u8);
-        pixels.push((px[1] * 255.0).round().clamp(0.0, 255.0) as u8);
-        pixels.push((px[2] * 255.0).round().clamp(0.0, 255.0) as u8);
-        pixels.push(255u8);
-    }
+    let pixels = encode_linear_rec2020_to_u8_rgba(linear_rec2020, WorkingColorSpace::Srgb);
     ColorImage::from_rgba_unmultiplied(
         [linear_rec2020.width as usize, linear_rec2020.height as usize],
         &pixels,

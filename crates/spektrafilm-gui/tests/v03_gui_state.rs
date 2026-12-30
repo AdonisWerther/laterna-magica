@@ -460,3 +460,54 @@ fn test_recipe_analog_video_undo_redo_passthrough_and_presets() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_unsaved_changes_lifecycle_and_crop_passthrough() {
+    use spektrafilm_studio::{CropAspectPreset, CropOrientation, CropParams};
+
+    let tmp = std::env::temp_dir().join(format!("lm_gui_unsaved_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let store = UserStore::new(&tmp);
+    let mut state = StudioAppState::new(store, vec![], vec![]);
+
+    // 1. Fresh state is clean
+    assert!(!state.has_unsaved_changes());
+
+    // 2. Photo edit marks unsaved; undo back to baseline returns clean
+    state.recipe.crop =
+        CropParams::centered_for_aspect(6000, 4000, CropAspectPreset::XPan, CropOrientation::Landscape);
+    assert!(state.recipe.crop.is_active());
+    assert!(!state.recipe.is_pure_passthrough());
+    state.mark_dirty();
+    state.commit_undo_if_pending(false);
+    assert!(state.has_unsaved_changes());
+    assert!(state.undo());
+    assert!(!state.has_unsaved_changes());
+
+    // 3. Preset save marks project clean again
+    state.recipe.name = "XPan Saved".to_string();
+    state.recipe.crop =
+        CropParams::centered_for_aspect(6000, 4000, CropAspectPreset::XPan, CropOrientation::Landscape);
+    assert!(state.has_unsaved_changes());
+    state.save_current_preset().unwrap();
+    assert!(!state.has_unsaved_changes());
+
+    // 4. Video temporal edit marks unsaved until mark_project_saved
+    state.video.temporal.film_breath.enabled = true;
+    assert!(state.has_unsaved_changes());
+    state.mark_project_saved();
+    assert!(!state.has_unsaved_changes());
+
+    // 5. Importing a fresh photo resets crop & marks project clean
+    state.video.trim_in = 5;
+    assert!(state.has_unsaved_changes());
+    state.reset_to_original_for_import();
+    assert!(!state.recipe.crop.is_active());
+    assert!(!state.has_unsaved_changes());
+
+    // 6. Preview config enables fast_decode_scale; export config keeps linear-light false
+    assert!(state.video.preview_config().fast_decode_scale);
+    assert!(!state.video.export_config().fast_decode_scale);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

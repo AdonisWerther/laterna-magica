@@ -449,12 +449,58 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(mut reader: R) -> JoinHandle<St
     })
 }
 
+/// Optional decode-time FFmpeg filter applied before piping raw `rgb48le` frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DecodeFilter {
+    /// Source crop rectangle `(x, y, width, height)` in display-oriented pixels.
+    pub crop: Option<(u32, u32, u32, u32)>,
+    /// Target output `(width, height)` after optional crop.
+    pub scale: Option<(u32, u32)>,
+}
+
+impl DecodeFilter {
+    pub fn is_identity(self) -> bool {
+        self.crop.is_none() && self.scale.is_none()
+    }
+
+    pub fn output_dimensions(self, src_w: u32, src_h: u32) -> (u32, u32) {
+        let (cw, ch) = match self.crop {
+            Some((_, _, w, h)) if w > 0 && h > 0 => (w, h),
+            _ => (src_w, src_h),
+        };
+        match self.scale {
+            Some((dw, dh)) if dw > 0 && dh > 0 => (dw, dh),
+            _ => (cw, ch),
+        }
+    }
+
+    fn build_vf_expr(self, src_w: u32, src_h: u32) -> Option<String> {
+        let mut filters: Vec<String> = Vec::new();
+        let (mut cur_w, mut cur_h) = (src_w, src_h);
+        if let Some((x, y, w, h)) = self.crop {
+            if w > 0 && h > 0 && (x != 0 || y != 0 || w != src_w || h != src_h) {
+                filters.push(format!("crop={w}:{h}:{x}:{y}"));
+                cur_w = w;
+                cur_h = h;
+            }
+        }
+        if let Some((dw, dh)) = self.scale {
+            if dw > 0 && dh > 0 && (dw != cur_w || dh != cur_h) {
+                filters.push(format!("scale={dw}:{dh}:flags=bilinear"));
+            }
+        }
+        (!filters.is_empty()).then(|| filters.join(","))
+    }
+}
+
 /// Sequential FFmpeg raw-frame decoder (`rgb48le` -> linear Rec.2020).
 pub struct FfmpegFrameSource {
     child: Option<Child>,
     stdout: Option<ChildStdout>,
     stderr: Option<JoinHandle<String>>,
     pub info: VideoInfo,
+    decode_width: u32,
+    decode_height: u32,
     frame_bytes: usize,
     frames_read: u64,
 }
@@ -469,6 +515,26 @@ impl FfmpegFrameSource {
         start_frame: u64,
         frame_count: Option<u64>,
     ) -> Result<Self> {
+        Self::open_filtered(
+            input,
+            tools,
+            info,
+            start_frame,
+            frame_count,
+            DecodeFilter::default(),
+        )
+    }
+
+    /// Open a decode stream with optional FFmpeg `-vf crop/scale` so preview
+    /// and scrubbing avoid piping full 4K `rgb48le` frames across the pipe.
+    pub fn open_filtered(
+        input: &Path,
+        tools: &FfmpegTools,
+        info: &VideoInfo,
+        start_frame: u64,
+        frame_count: Option<u64>,
+        filter: DecodeFilter,
+    ) -> Result<Self> {
         if info.is_hdr() {
             bail!(
                 "HDR video (transfer {:?}) is not supported yet; transcode the clip to SDR BT.709 first",
@@ -482,6 +548,21 @@ impl FfmpegFrameSource {
             if start_frame >= total {
                 bail!("start_frame {start_frame} is outside the source clip ({total} frames)");
             }
+        }
+        if let Some((x, y, w, h)) = filter.crop {
+            if w == 0 || h == 0 || x.saturating_add(w) > info.width || y.saturating_add(h) > info.height {
+                bail!(
+                    "decode crop ({x},{y},{w}x{h}) exceeds video bounds ({}x{})",
+                    info.width,
+                    info.height
+                );
+            }
+        }
+
+        let (decode_width, decode_height) = filter.output_dimensions(info.width, info.height);
+        let frame_bytes = rgb48le_frame_len(decode_width, decode_height);
+        if decode_width == 0 || decode_height == 0 || frame_bytes == 0 {
+            bail!("invalid zero-sized video frame dimensions");
         }
 
         let mut cmd = hidden_command(&tools.ffmpeg);
@@ -501,8 +582,11 @@ impl FfmpegFrameSource {
             .arg("0:v:0")
             .arg("-an")
             .arg("-sn")
-            .arg("-dn")
-            .arg("-fps_mode")
+            .arg("-dn");
+        if let Some(vf) = filter.build_vf_expr(info.width, info.height) {
+            cmd.arg("-vf").arg(vf);
+        }
+        cmd.arg("-fps_mode")
             .arg("passthrough")
             .arg("-f")
             .arg("rawvideo")
@@ -525,21 +609,21 @@ impl FfmpegFrameSource {
             .take()
             .context("failed to capture ffmpeg stderr")?;
         let stderr = spawn_stderr_reader(stderr);
-        let frame_bytes = rgb48le_frame_len(info.width, info.height);
-        if frame_bytes == 0 {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stderr.join();
-            bail!("invalid zero-sized video frame dimensions");
-        }
         Ok(Self {
             child: Some(child),
             stdout: Some(stdout),
             stderr: Some(stderr),
             info: info.clone(),
+            decode_width,
+            decode_height,
             frame_bytes,
             frames_read: 0,
         })
+    }
+
+    /// Output dimensions produced by this decoder (after optional crop/scale filter).
+    pub fn decode_dimensions(&self) -> (u32, u32) {
+        (self.decode_width, self.decode_height)
     }
 
     /// Number of frames successfully returned so far.
@@ -570,7 +654,7 @@ impl FfmpegFrameSource {
                 Err(e) => return Err(e).context("failed reading raw frames from ffmpeg stdout"),
             }
         }
-        let img = rgb48le_to_linear_rec2020(&buf, self.info.width, self.info.height)?;
+        let img = rgb48le_to_linear_rec2020(&buf, self.decode_width, self.decode_height)?;
         self.frames_read += 1;
         Ok(Some(img))
     }

@@ -265,22 +265,23 @@ pub fn evaluate_light_leak_at_time(base: &LightLeakParams, time_secs: f64) -> Li
 // 1. Pre-Film Spectral Camera Light Leaks
 // ============================================================================
 
-/// Inject additive spectral camera light leaks in linear `ITU-R BT.2020` space BEFORE film exposure.
-pub fn apply_light_leaks(
-    img: &ImageBuf,
+/// Inject additive spectral camera light leaks in-place in linear `ITU-R BT.2020` space BEFORE film exposure.
+pub fn apply_light_leaks_in_place(
+    img: &mut ImageBuf,
     params: &LightLeakParams,
     coord: FullFrameCoord,
-) -> ImageBuf {
+) {
     if !params.active || img.width == 0 || img.height == 0 {
-        return img.clone();
+        return;
     }
     if params.motion_mode != LightLeakMotionMode::Static {
         let evaluated = evaluate_light_leak_at_time(params, 0.0);
-        return apply_light_leaks(img, &evaluated, coord);
+        apply_light_leaks_in_place(img, &evaluated, coord);
+        return;
     }
     let intensity = params.intensity.clamp(0.0, 2.0) as f64;
     if intensity <= 1e-5 {
-        return img.clone();
+        return;
     }
 
     let drift_u = if params.drift_offset[0].is_finite() {
@@ -332,8 +333,7 @@ pub fn apply_light_leaks(
     let noise_oy = srng.range(0.0, 40.0);
     let tilt = srng.range(-0.14, 0.14);
 
-    let mut out = img.clone();
-    out.par_rows_mut().enumerate().for_each(|(y, row)| {
+    img.par_rows_mut().enumerate().for_each(|(y, row)| {
         let gy = (y as u32 + coord.origin_y) as f32 + 0.5;
         let v = gy * inv_full_h;
 
@@ -420,7 +420,16 @@ pub fn apply_light_leaks(
             }
         }
     });
+}
 
+/// Inject additive spectral camera light leaks in linear `ITU-R BT.2020` space BEFORE film exposure.
+pub fn apply_light_leaks(
+    img: &ImageBuf,
+    params: &LightLeakParams,
+    coord: FullFrameCoord,
+) -> ImageBuf {
+    let mut out = img.clone();
+    apply_light_leaks_in_place(&mut out, params, coord);
     out
 }
 
@@ -743,22 +752,22 @@ fn eval_quad(x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> (f
     (x, y)
 }
 
-/// Apply procedural film scratches, dust specks, and lint/hair fibers in linear `ITU-R BT.2020` space.
-pub fn apply_scratches_and_dust(
-    img: &ImageBuf,
+/// Apply procedural film scratches, dust specks, and lint/hair fibers in-place in linear `ITU-R BT.2020` space.
+pub fn apply_scratches_and_dust_in_place(
+    img: &mut ImageBuf,
     params: &ScratchDustParams,
     film_is_positive: bool,
     film_is_bw: bool,
     coord: FullFrameCoord,
-) -> ImageBuf {
+) {
     if !params.active || img.width == 0 || img.height == 0 {
-        return img.clone();
+        return;
     }
     if params.scratch_density <= 1e-4
         && params.dust_density <= 1e-4
         && params.hair_fibers <= 1e-4
     {
-        return img.clone();
+        return;
     }
 
     let w = img.width;
@@ -771,11 +780,10 @@ pub fn apply_scratches_and_dust(
 
     let field = DefectField::build(params, film_is_positive, film_is_bw, full_w, full_h);
     if field.primitives.is_empty() {
-        return img.clone();
+        return;
     }
 
-    let mut out = img.clone();
-    out.par_rows_mut().enumerate().for_each(|(y, row)| {
+    img.par_rows_mut().enumerate().for_each(|(y, row)| {
         let gy = (y as u32 + coord.origin_y) as f32 + 0.5;
         let v = gy * inv_full_h;
         let cy = ((v * GRID_N as f32).floor() as isize).clamp(0, GRID_N as isize - 1) as usize;
@@ -890,7 +898,18 @@ pub fn apply_scratches_and_dust(
             row[off + 2] = from_f64(rgb[2].max(0.0));
         }
     });
+}
 
+/// Apply procedural film scratches, dust specks, and lint/hair fibers in linear `ITU-R BT.2020` space.
+pub fn apply_scratches_and_dust(
+    img: &ImageBuf,
+    params: &ScratchDustParams,
+    film_is_positive: bool,
+    film_is_bw: bool,
+    coord: FullFrameCoord,
+) -> ImageBuf {
+    let mut out = img.clone();
+    apply_scratches_and_dust_in_place(&mut out, params, film_is_positive, film_is_bw, coord);
     out
 }
 

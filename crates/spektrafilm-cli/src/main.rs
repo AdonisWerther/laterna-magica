@@ -801,6 +801,7 @@ fn main() -> Result<()> {
                 parallel_encode: !sequential_encode,
                 ffmpeg_dir,
                 second_exposure: None,
+                fast_decode_scale: false,
             };
             let summary = render_video_file(
                 &input,

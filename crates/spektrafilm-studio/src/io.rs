@@ -459,27 +459,137 @@ fn dynamic_image_to_linear_rec2020(img: &DynamicImage, space: WorkingColorSpace)
     out
 }
 
+#[inline]
+fn encode_params(space: WorkingColorSpace) -> (&'static [[f64; 3]; 3], fn(f64) -> f64) {
+    match space {
+        WorkingColorSpace::AdobeRgb => (&XYZ_TO_ADOBE_RGB_F64, adobe_rgb_encode),
+        WorkingColorSpace::Srgb => (&XYZ_TO_SRGB_F64, srgb_encode_f64),
+    }
+}
+
+#[inline]
+fn encode_pixel_rec2020(
+    px: &[spektrafilm_math::precision::Scalar],
+    xyz_to_dst: &[[f64; 3]; 3],
+    encode_fn: fn(f64) -> f64,
+) -> [f64; 3] {
+    let lin = [to_f64(px[0]), to_f64(px[1]), to_f64(px[2])];
+    let dst = convert_rgb_linear(lin, &REC2020_TO_XYZ_F64, xyz_to_dst);
+    [
+        encode_fn(dst[0].clamp(0.0, 1.0)).clamp(0.0, 1.0),
+        encode_fn(dst[1].clamp(0.0, 1.0)).clamp(0.0, 1.0),
+        encode_fn(dst[2].clamp(0.0, 1.0)).clamp(0.0, 1.0),
+    ]
+}
+
 /// Convert linear `ITU-R BT.2020` pixels into encoded display RGB (`[0.0, 1.0]`) in `space`.
 pub fn encode_linear_rec2020_to_space(
     linear_rec2020: &ImageBuf,
     space: WorkingColorSpace,
 ) -> Vec<[f64; 3]> {
-    let (xyz_to_dst, encode_fn): (&[[f64; 3]; 3], fn(f64) -> f64) = match space {
-        WorkingColorSpace::AdobeRgb => (&XYZ_TO_ADOBE_RGB_F64, adobe_rgb_encode),
-        WorkingColorSpace::Srgb => (&XYZ_TO_SRGB_F64, srgb_encode_f64),
-    };
+    let (xyz_to_dst, encode_fn) = encode_params(space);
     linear_rec2020
         .par_pixels()
-        .map(|px| {
-            let lin = [to_f64(px[0]), to_f64(px[1]), to_f64(px[2])];
-            let dst = convert_rgb_linear(lin, &REC2020_TO_XYZ_F64, xyz_to_dst);
-            [
-                encode_fn(dst[0].clamp(0.0, 1.0)).clamp(0.0, 1.0),
-                encode_fn(dst[1].clamp(0.0, 1.0)).clamp(0.0, 1.0),
-                encode_fn(dst[2].clamp(0.0, 1.0)).clamp(0.0, 1.0),
-            ]
-        })
+        .map(|px| encode_pixel_rec2020(px, xyz_to_dst, encode_fn))
         .collect()
+}
+
+/// Fused parallel encode of linear `ITU-R BT.2020` directly to packed 8-bit RGB bytes.
+pub fn encode_linear_rec2020_to_u8_rgb(
+    linear_rec2020: &ImageBuf,
+    space: WorkingColorSpace,
+) -> Vec<u8> {
+    let (xyz_to_dst, encode_fn) = encode_params(space);
+    let n_px = linear_rec2020.data.len() / 3;
+    let mut out = vec![0u8; n_px * 3];
+    out.par_chunks_exact_mut(3)
+        .zip(linear_rec2020.data.par_chunks_exact(3))
+        .for_each(|(dst, src)| {
+            let e = encode_pixel_rec2020(src, xyz_to_dst, encode_fn);
+            dst[0] = (e[0] * 255.0).round().clamp(0.0, 255.0) as u8;
+            dst[1] = (e[1] * 255.0).round().clamp(0.0, 255.0) as u8;
+            dst[2] = (e[2] * 255.0).round().clamp(0.0, 255.0) as u8;
+        });
+    out
+}
+
+/// Fused parallel encode of linear `ITU-R BT.2020` directly to packed 8-bit RGBA bytes (alpha = 255).
+pub fn encode_linear_rec2020_to_u8_rgba(
+    linear_rec2020: &ImageBuf,
+    space: WorkingColorSpace,
+) -> Vec<u8> {
+    let (xyz_to_dst, encode_fn) = encode_params(space);
+    let n_px = linear_rec2020.data.len() / 3;
+    let mut out = vec![255u8; n_px * 4];
+    out.par_chunks_exact_mut(4)
+        .zip(linear_rec2020.data.par_chunks_exact(3))
+        .for_each(|(dst, src)| {
+            let e = encode_pixel_rec2020(src, xyz_to_dst, encode_fn);
+            dst[0] = (e[0] * 255.0).round().clamp(0.0, 255.0) as u8;
+            dst[1] = (e[1] * 255.0).round().clamp(0.0, 255.0) as u8;
+            dst[2] = (e[2] * 255.0).round().clamp(0.0, 255.0) as u8;
+            dst[3] = 255;
+        });
+    out
+}
+
+/// Fused parallel encode of linear `ITU-R BT.2020` directly to packed 16-bit RGB samples.
+pub fn encode_linear_rec2020_to_u16_rgb(
+    linear_rec2020: &ImageBuf,
+    space: WorkingColorSpace,
+) -> Vec<u16> {
+    let (xyz_to_dst, encode_fn) = encode_params(space);
+    let n_px = linear_rec2020.data.len() / 3;
+    let mut out = vec![0u16; n_px * 3];
+    out.par_chunks_exact_mut(3)
+        .zip(linear_rec2020.data.par_chunks_exact(3))
+        .for_each(|(dst, src)| {
+            let e = encode_pixel_rec2020(src, xyz_to_dst, encode_fn);
+            dst[0] = (e[0] * 65535.0).round().clamp(0.0, 65535.0) as u16;
+            dst[1] = (e[1] * 65535.0).round().clamp(0.0, 65535.0) as u16;
+            dst[2] = (e[2] * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        });
+    out
+}
+
+/// Fused parallel encode of linear `ITU-R BT.2020` directly to native-endian 16-bit RGB bytes (for `Png16`).
+pub fn encode_linear_rec2020_to_u16_ne_bytes(
+    linear_rec2020: &ImageBuf,
+    space: WorkingColorSpace,
+) -> Vec<u8> {
+    let (xyz_to_dst, encode_fn) = encode_params(space);
+    let n_px = linear_rec2020.data.len() / 3;
+    let mut out = vec![0u8; n_px * 6];
+    out.par_chunks_exact_mut(6)
+        .zip(linear_rec2020.data.par_chunks_exact(3))
+        .for_each(|(dst, src)| {
+            let e = encode_pixel_rec2020(src, xyz_to_dst, encode_fn);
+            for c in 0..3 {
+                let v = (e[c] * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                dst[c * 2..c * 2 + 2].copy_from_slice(&v.to_ne_bytes());
+            }
+        });
+    out
+}
+
+/// Fused parallel encode of linear `ITU-R BT.2020` directly to little-endian 16-bit RGB bytes (`rgb48le`).
+pub fn encode_linear_rec2020_to_u16_le_bytes(
+    linear_rec2020: &ImageBuf,
+    space: WorkingColorSpace,
+) -> Vec<u8> {
+    let (xyz_to_dst, encode_fn) = encode_params(space);
+    let n_px = linear_rec2020.data.len() / 3;
+    let mut out = vec![0u8; n_px * 6];
+    out.par_chunks_exact_mut(6)
+        .zip(linear_rec2020.data.par_chunks_exact(3))
+        .for_each(|(dst, src)| {
+            let e = encode_pixel_rec2020(src, xyz_to_dst, encode_fn);
+            for c in 0..3 {
+                let v = (e[c] * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                dst[c * 2..c * 2 + 2].copy_from_slice(&v.to_le_bytes());
+            }
+        });
+    out
 }
 
 /// Save `linear_rec2020` at 100% original resolution with embedded Adobe RGB or sRGB ICC profile.
@@ -502,13 +612,12 @@ pub fn save_image(
     let icc_bytes = std::fs::read(&icc_path)
         .with_context(|| format!("missing ICC profile at {}", icc_path.display()))?;
 
-    let encoded = encode_linear_rec2020_to_space(linear_rec2020, export.output_color_space);
     let w = linear_rec2020.width;
     let h = linear_rec2020.height;
 
     match export.format {
         ExportFormat::Jpeg => {
-            let rgb8 = to_u8_rgb(&encoded);
+            let rgb8 = encode_linear_rec2020_to_u8_rgb(linear_rec2020, export.output_color_space);
             let mut jpg_buf = Vec::new();
             let mut enc = JpegEncoder::new_with_quality(&mut jpg_buf, export.jpeg_quality);
             enc.encode(&rgb8, w, h, ExtendedColorType::Rgb8)
@@ -531,7 +640,7 @@ pub fn save_image(
                 .with_context(|| format!("failed to write {}", path.display()))?;
         }
         ExportFormat::Png8 => {
-            let rgb8 = to_u8_rgb(&encoded);
+            let rgb8 = encode_linear_rec2020_to_u8_rgb(linear_rec2020, export.output_color_space);
             let mut png_buf = Vec::new();
             let enc = PngEncoder::new_with_quality(
                 &mut png_buf,
@@ -544,7 +653,8 @@ pub fn save_image(
         }
         ExportFormat::Png16 => {
             // `image::codecs::png::PngEncoder` expects native-endian u16 bytes and handles big-endian PNG wire conversion internally.
-            let rgb16_ne = to_u16_ne_rgb(&encoded);
+            let rgb16_ne =
+                encode_linear_rec2020_to_u16_ne_bytes(linear_rec2020, export.output_color_space);
             let mut png_buf = Vec::new();
             let enc = PngEncoder::new_with_quality(
                 &mut png_buf,
@@ -556,7 +666,7 @@ pub fn save_image(
             write_png_with_icc(path, png_buf, icc_bytes)?;
         }
         ExportFormat::Tiff16 => {
-            let rgb16 = to_u16_rgb(&encoded);
+            let rgb16 = encode_linear_rec2020_to_u16_rgb(linear_rec2020, export.output_color_space);
             let file = File::create(path)
                 .with_context(|| format!("failed to create TIFF {}", path.display()))?;
             let mut encoder = TiffEncoder::new(BufWriter::new(file))
@@ -588,33 +698,55 @@ fn write_png_with_icc(path: &Path, png_buf: Vec<u8>, icc_bytes: Vec<u8>) -> Resu
     Ok(())
 }
 
-fn to_u8_rgb(encoded: &[[f64; 3]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(encoded.len() * 3);
-    for px in encoded {
-        out.push((px[0] * 255.0).round().clamp(0.0, 255.0) as u8);
-        out.push((px[1] * 255.0).round().clamp(0.0, 255.0) as u8);
-        out.push((px[2] * 255.0).round().clamp(0.0, 255.0) as u8);
-    }
-    out
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn to_u16_rgb(encoded: &[[f64; 3]]) -> Vec<u16> {
-    let mut out = Vec::with_capacity(encoded.len() * 3);
-    for px in encoded {
-        out.push((px[0] * 65535.0).round().clamp(0.0, 65535.0) as u16);
-        out.push((px[1] * 65535.0).round().clamp(0.0, 65535.0) as u16);
-        out.push((px[2] * 65535.0).round().clamp(0.0, 65535.0) as u16);
-    }
-    out
-}
+    #[test]
+    fn fused_parallel_encoders_match_reference_bit_for_bit() {
+        let mut img = ImageBuf::new(16, 12);
+        for y in 0..12u32 {
+            for x in 0..16u32 {
+                img.set(
+                    x,
+                    y,
+                    [
+                        from_f64((x as f64) / 15.0 * 1.1),
+                        from_f64((y as f64) / 11.0 * 0.9),
+                        from_f64(((x + y) as f64) / 26.0 * 0.8),
+                    ],
+                );
+            }
+        }
+        for space in [WorkingColorSpace::Srgb, WorkingColorSpace::AdobeRgb] {
+            let ref_enc = encode_linear_rec2020_to_space(&img, space);
+            let ref_u8: Vec<u8> = ref_enc
+                .iter()
+                .flat_map(|px| px.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8))
+                .collect();
+            let ref_rgba: Vec<u8> = ref_enc
+                .iter()
+                .flat_map(|px| {
+                    [
+                        (px[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (px[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (px[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                        255u8,
+                    ]
+                })
+                .collect();
+            let ref_u16: Vec<u16> = ref_enc
+                .iter()
+                .flat_map(|px| px.map(|c| (c * 65535.0).round().clamp(0.0, 65535.0) as u16))
+                .collect();
+            let ref_u16_ne: Vec<u8> = ref_u16.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let ref_u16_le: Vec<u8> = ref_u16.iter().flat_map(|v| v.to_le_bytes()).collect();
 
-fn to_u16_ne_rgb(encoded: &[[f64; 3]]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(encoded.len() * 6);
-    for px in encoded {
-        for c in 0..3 {
-            let v = (px[c] * 65535.0).round().clamp(0.0, 65535.0) as u16;
-            out.extend_from_slice(&v.to_ne_bytes());
+            assert_eq!(encode_linear_rec2020_to_u8_rgb(&img, space), ref_u8);
+            assert_eq!(encode_linear_rec2020_to_u8_rgba(&img, space), ref_rgba);
+            assert_eq!(encode_linear_rec2020_to_u16_rgb(&img, space), ref_u16);
+            assert_eq!(encode_linear_rec2020_to_u16_ne_bytes(&img, space), ref_u16_ne);
+            assert_eq!(encode_linear_rec2020_to_u16_le_bytes(&img, space), ref_u16_le);
         }
     }
-    out
 }
