@@ -82,7 +82,7 @@ Grab the latest binaries from the [Releases page](https://github.com/AdonisWerth
 | Platform | Asset | Notes |
 | --- | --- | --- |
 | **Windows 10/11 (x64)** | `LaternaMagica-v1.2.0-win64-portable.zip` | Portable bundle — extract and run `LaternaMagica.exe` (includes `WebView2Loader.dll`, `spektrafilm-f64.exe`, `spektrafilm-cli.exe`, ONNX Runtime + DirectML DLLs, BtbN FFmpeg n9.1 GPL shared, 90 profiles, 5 languages, 3 ICC profiles, and licenses). |
-| **macOS 13+ (Apple Silicon)** | `LaternaMagica-v1.2.0-macos-arm64.dmg` | Built on `macos-14` CI runner; includes `.app` bundle with `spektrafilm-cli`, `spektrafilm-f64`, CoreML ONNX Runtime *(best-effort staged)*, and Prism-Rainbow `.icns`. |
+| **macOS 13+ (Apple Silicon)** | `LaternaMagica-v1.2.0-macos-arm64.dmg` | Built on `macos-15` CI runner; includes `.app` bundle with `spektrafilm-cli`, `spektrafilm-f64`, CoreML ONNX Runtime *(best-effort staged)*, and Prism-Rainbow `.icns`. |
 | **Android 10+ (`arm64-v8a`)** | `LaternaMagica-v1.2.0-android-arm64.apk` | Release-signed APK (`versionCode 120`) — updates cleanly in place over `v1.0.x` and exports full-resolution photos to `Pictures/LaternaMagica/`. |
 | **Checksums** | `SHA256SUMS.txt` | SHA-256 digests for all three release packages. |
 

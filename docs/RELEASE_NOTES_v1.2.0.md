@@ -21,7 +21,7 @@ Major cross-platform release bringing the **Tauri v2 Rainbow Smoked-Glass UI**, 
 | File | Platform | Notes |
 | --- | --- | --- |
 | `LaternaMagica-v1.2.0-win64-portable.zip` | Windows 10/11 (x64) | Portable Tauri v2 bundle — extract and run `LaternaMagica.exe` (includes `WebView2Loader.dll`, `spektrafilm-f64.exe`, `spektrafilm-cli.exe`, ONNX Runtime + DirectML DLLs, BtbN FFmpeg n9.1 GPL shared, 90 profiles, 5 languages, 3 ICC profiles, and all license files) |
-| `LaternaMagica-v1.2.0-macos-arm64.dmg` | macOS 13+ (Apple Silicon) | Ad-hoc signed `.app` bundle built on `macos-14` CI (`spektrafilm-cli`, `spektrafilm-f64`, CoreML ONNX Runtime best-effort staged, Prism-Rainbow `.icns`) |
+| `LaternaMagica-v1.2.0-macos-arm64.dmg` | macOS 13+ (Apple Silicon) | Ad-hoc signed `.app` bundle built on `macos-15` CI (`spektrafilm-cli`, `spektrafilm-f64`, CoreML ONNX Runtime best-effort staged, Prism-Rainbow `.icns`) |
 | `LaternaMagica-v1.2.0-android-arm64.apk` | Android 10+ (`arm64-v8a`) | Release-signed APK (`versionCode 120`, `versionName 1.2.0`) — exports full original resolution to `Pictures/LaternaMagica/` |
 | `SHA256SUMS.txt` | All | SHA-256 checksums for all three release packages |
 
