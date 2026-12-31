@@ -3,6 +3,7 @@
 
 pub mod analog_defects;
 pub mod analog_video;
+pub mod app_updater;
 pub mod catalog;
 pub mod chromatic_aberration;
 pub mod crop;
@@ -31,9 +32,17 @@ pub use catalog::{
     halation_presets, light_leak_presets, prettify_profile_id, scanner_presets, scratch_presets,
     starter_looks, stock_rms_granularity,
 };
+pub use app_updater::{
+    AppReleaseAsset, AppReleaseInfo, CURRENT_APP_VERSION, LATERNA_GITHUB_REPO, SemVer,
+    Sha256, StagedAppUpdate, app_update_root, build_windows_apply_script,
+    check_latest_app_release, current_install_dir, download_and_stage_windows_update,
+    extract_and_validate_portable_zip, fetch_latest_app_release, is_allowed_github_url,
+    is_newer_version, is_portable_windows_install, launch_windows_update_and_exit,
+    load_staged_update, parse_github_release_json, parse_semver, parse_sha256sums, sha256_file,
+};
 pub use crop::{
     CropRect, apply_crop, apply_crop_with_options, compute_crop_rect, crop_depth_map,
-    crop_image_rect, cropped_dimensions,
+    crop_image_rect, cropped_dimensions, rotate_depth_map, rotate_image, transformed_dimensions,
 };
 pub use double_exposure::DoubleExposureContext;
 pub use engine::{FullFrameCoord, PreparedStudioRender, RenderResult, RenderSummary, StudioEngine};
@@ -57,7 +66,7 @@ pub use recipe::{
     FrameColorMode, FrameFitMode, GrainStyleParams, LightLeakEdge, LightLeakMotionMode,
     LightLeakParams, LutPlacement, LutStageParams, OpticalColorFilter, PaperFrameParams,
     PaperSurfaceFinish, PreConditioningParams, RECIPE_SCHEMA_VERSION, ReferenceGradeParams,
-    ScannerFxParams, ScratchDustParams, SplitzerMode, StudioRecipe, VintageBokehParams,
+    Rotation90, ScannerFxParams, ScratchDustParams, SplitzerMode, StudioRecipe, VintageBokehParams,
     WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,
 };
 pub use reference_match::{

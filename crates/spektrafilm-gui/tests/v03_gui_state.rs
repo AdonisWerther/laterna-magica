@@ -511,3 +511,69 @@ fn test_unsaved_changes_lifecycle_and_crop_passthrough() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn test_rotation_undo_redo_crop_transform_and_update_theme_defaults() {
+    use spektrafilm_gui::theme::StudioThemeConfig;
+    use spektrafilm_studio::{CropAspectPreset, CropOrientation, CropParams, Rotation90};
+
+    let tmp = std::env::temp_dir().join(format!("lm_gui_rot_upd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // Legacy ui_theme.json without app-update flags defaults to true for both
+    let legacy_path = tmp.join("ui_theme.json");
+    std::fs::write(&legacy_path, r#"{"preset_name":"Laterna Tactile"}"#).unwrap();
+    let legacy = StudioThemeConfig::load_or_default(&legacy_path);
+    assert!(legacy.auto_check_app_updates);
+    assert!(legacy.auto_download_app_updates);
+
+    let store = UserStore::new(&tmp);
+    let mut state = StudioAppState::new(store, vec![], vec![]);
+    assert_eq!(state.recipe.rotation, Rotation90::Deg0);
+    assert!(state.recipe.is_pure_passthrough());
+
+    // Set non-symmetric crop then rotate CW -> crop rotates & undo restores both
+    state.recipe.crop = CropParams {
+        active: true,
+        x0: 0.1,
+        y0: 0.2,
+        x1: 0.6,
+        y1: 0.8,
+        aspect: CropAspectPreset::Free,
+        orientation: CropOrientation::Landscape,
+    };
+    state.mark_dirty();
+    state.commit_undo_if_pending(false);
+
+    state.rotate_90_cw();
+    state.commit_undo_if_pending(false);
+    assert_eq!(state.recipe.rotation, Rotation90::Deg90);
+    assert!(!state.recipe.is_pure_passthrough());
+    assert!((state.recipe.crop.x0 - 0.2).abs() < 1e-5);
+    assert!((state.recipe.crop.y0 - 0.1).abs() < 1e-5);
+    assert!((state.recipe.crop.x1 - 0.8).abs() < 1e-5);
+    assert!((state.recipe.crop.y1 - 0.6).abs() < 1e-5);
+    assert_eq!(state.recipe.crop.orientation, CropOrientation::Portrait);
+
+    state.rotate_90_ccw();
+    state.commit_undo_if_pending(false);
+    assert_eq!(state.recipe.rotation, Rotation90::Deg0);
+    assert!((state.recipe.crop.x0 - 0.1).abs() < 1e-5);
+    assert!((state.recipe.crop.y0 - 0.2).abs() < 1e-5);
+
+    assert!(state.undo());
+    assert_eq!(state.recipe.rotation, Rotation90::Deg90);
+    assert!(state.undo());
+    assert_eq!(state.recipe.rotation, Rotation90::Deg0);
+
+    // Persisting update flags works
+    state.theme.auto_check_app_updates = false;
+    state.theme.auto_download_app_updates = false;
+    state.theme.save(&state.store.ui_theme_path()).unwrap();
+    let reloaded = StudioThemeConfig::load_or_default(&state.store.ui_theme_path());
+    assert!(!reloaded.auto_check_app_updates);
+    assert!(!reloaded.auto_download_app_updates);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

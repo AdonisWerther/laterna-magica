@@ -493,8 +493,19 @@ fn is_safe_github_repo(repo: &str) -> bool {
         })
 }
 
+fn hidden_curl_command() -> std::process::Command {
+    let mut cmd = std::process::Command::new(curl_bin());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn http_get_text(url: &str) -> Result<String> {
-    let out = std::process::Command::new(curl_bin())
+    let out = hidden_curl_command()
         .args([
             "-fsSL",
             "--max-time",
@@ -518,7 +529,7 @@ fn http_get_text(url: &str) -> Result<String> {
 }
 
 fn http_download_file(url: &str, dest: &Path) -> Result<()> {
-    let status = std::process::Command::new(curl_bin())
+    let status = hidden_curl_command()
         .args([
             "-fsSL",
             "--max-time",

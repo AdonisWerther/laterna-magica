@@ -3,11 +3,11 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{
-    AnalogVideoModel, AppLanguage, LutEntry, OverlayManifest, PresetSummary, ProfileSummary,
-    ReferenceMatchReport, ReferenceTransferControls, RemoteReleaseInfo, ResolvedLanguage,
-    StudioRecipe, UserStore, WorkingColorSpace, WorkflowMode, apply_stock_physical_defaults,
-    compose_matched_recipe, is_raw_extension, prettify_profile_id, read_overlay_manifest, tr,
-    tr_catalog, tr_fmt,
+    AnalogVideoModel, AppLanguage, AppReleaseInfo, LutEntry, OverlayManifest, PresetSummary,
+    ProfileSummary, ReferenceMatchReport, ReferenceTransferControls, RemoteReleaseInfo,
+    ResolvedLanguage, Rotation90, StagedAppUpdate, StudioRecipe, UserStore, WorkingColorSpace,
+    WorkflowMode, apply_stock_physical_defaults, compose_matched_recipe, is_raw_extension,
+    prettify_profile_id, read_overlay_manifest, tr, tr_catalog, tr_fmt,
 };
 use spektrafilm_video::{
     AudioMode, ClipRange, EncodeConfig, TemporalParams, VideoInfo, VideoRenderConfig,
@@ -60,6 +60,17 @@ pub fn classify_dropped_file(path: &Path) -> DroppedFileKind {
 pub enum CompareMode {
     Off,
     Split,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppUpdatePhase {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading(f32),
+    ReadyToInstall,
+    Error(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -383,6 +394,12 @@ pub struct StudioAppState {
     pub updater_remote: Option<RemoteReleaseInfo>,
     pub updater_busy: bool,
     pub updater_status: Option<String>,
+    // Laterna Magica application self-updater state
+    pub app_update_phase: AppUpdatePhase,
+    pub app_update_release: Option<AppReleaseInfo>,
+    pub app_update_staged: Option<StagedAppUpdate>,
+    pub app_update_portable_install: bool,
+    pub show_app_update_dialog: bool,
     pub status_message: String,
     pub error_message: Option<String>,
     undo_stack: Vec<StudioRecipe>,
@@ -475,6 +492,11 @@ impl StudioAppState {
             updater_remote: None,
             updater_busy: false,
             updater_status: None,
+            app_update_phase: AppUpdatePhase::Idle,
+            app_update_release: None,
+            app_update_staged: None,
+            app_update_portable_install: false,
+            show_app_update_dialog: false,
             status_message: tr(initial_lang, "status.ready").to_string(),
             error_message: None,
             undo_stack: Vec::new(),
@@ -678,6 +700,44 @@ impl StudioAppState {
             self.video.preview_dirty = true;
         }
         self.pending_undo_commit = true;
+    }
+
+    pub fn rotate_90_cw(&mut self) {
+        self.recipe.rotation = self.recipe.rotation.rotate_cw();
+        if self.recipe.crop.is_active() {
+            self.recipe.crop = self.recipe.crop.rotate_cw();
+        }
+        let deg = self.recipe.rotation.degrees_cw().to_string();
+        self.status_message = self.tr_fmt("status.rotated", &[("deg", &deg)]);
+        self.mark_dirty();
+        if self.media_mode == MediaMode::Video {
+            self.video.force_preview = true;
+        }
+    }
+
+    pub fn rotate_90_ccw(&mut self) {
+        self.recipe.rotation = self.recipe.rotation.rotate_ccw();
+        if self.recipe.crop.is_active() {
+            self.recipe.crop = self.recipe.crop.rotate_ccw();
+        }
+        let deg = self.recipe.rotation.degrees_cw().to_string();
+        self.status_message = self.tr_fmt("status.rotated", &[("deg", &deg)]);
+        self.mark_dirty();
+        if self.media_mode == MediaMode::Video {
+            self.video.force_preview = true;
+        }
+    }
+
+    pub fn set_rotation(&mut self, rot: Rotation90) {
+        if self.recipe.rotation != rot {
+            self.recipe.rotation = rot;
+            let deg = rot.degrees_cw().to_string();
+            self.status_message = self.tr_fmt("status.rotated", &[("deg", &deg)]);
+            self.mark_dirty();
+            if self.media_mode == MediaMode::Video {
+                self.video.force_preview = true;
+            }
+        }
     }
 
     pub fn can_undo(&self) -> bool {

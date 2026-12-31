@@ -13,7 +13,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
     AnalogVideoParams, CropRect, DoubleExposureContext, FullFrameCoord, PreparedStudioRender,
-    StudioEngine, StudioRecipe, UserStore, WorkflowMode,
+    Rotation90, StudioEngine, StudioRecipe, UserStore, WorkflowMode,
 };
 
 use crate::ffmpeg::{
@@ -193,21 +193,22 @@ fn compute_session_geometry(
     config: &VideoRenderConfig,
 ) -> (CropRect, u32, u32, u32, u32, bool, DecodeFilter) {
     let even_frame_dims = config.encode.pixel_format.starts_with("yuv420");
+    let (rot_w, rot_h) = recipe.rotation.rotated_dimensions(info.width, info.height);
     let crop_active = recipe.crop.is_active();
     let enforce_even_crop = even_frame_dims && !recipe.paper_frame.active && config.max_dim.is_none();
     let crop_rect = spektrafilm_studio::crop::compute_crop_rect(
-        info.width,
-        info.height,
+        rot_w,
+        rot_h,
         &recipe.crop,
         enforce_even_crop,
     );
     let (mut inner_w, mut inner_h) =
         scaled_dimensions(crop_rect.width, crop_rect.height, config.max_dim);
     if crop_active && even_frame_dims && !recipe.paper_frame.active && config.max_dim.is_some() {
-        if info.width >= 2 {
+        if rot_w >= 2 {
             inner_w = (inner_w & !1).max(2);
         }
-        if info.height >= 2 {
+        if rot_h >= 2 {
             inner_h = (inner_h & !1).max(2);
         }
     }
@@ -225,7 +226,11 @@ fn compute_session_geometry(
         let crop = crop_active.then_some((crop_rect.x, crop_rect.y, crop_rect.width, crop_rect.height));
         let scale = ((inner_w, inner_h) != (crop_rect.width, crop_rect.height))
             .then_some((inner_w, inner_h));
-        DecodeFilter { crop, scale }
+        DecodeFilter {
+            rotation: recipe.rotation,
+            crop,
+            scale,
+        }
     } else {
         DecodeFilter::default()
     };
@@ -251,6 +256,7 @@ fn ae_inputs_match(
         && old_cfg.fast_decode_scale == new_cfg.fast_decode_scale
         && old_recipe.film_active == new_recipe.film_active
         && old_recipe.mode == new_recipe.mode
+        && old_recipe.rotation == new_recipe.rotation
         && old_recipe.crop == new_recipe.crop
         && old_recipe.runtime.camera.auto_exposure == new_recipe.runtime.camera.auto_exposure
         && old_recipe.runtime.camera.auto_exposure_method
@@ -619,19 +625,29 @@ impl PreparedVideoSession {
         frame_recipe.paper_frame.active = false;
 
         let filter_applied = already_filtered && !self.decode_filter.is_identity();
+        let rotated_storage;
         let cropped_storage;
         let resized_storage;
         let (render_in, render_max_dim) = if filter_applied {
+            frame_recipe.rotation = Rotation90::Deg0;
             frame_recipe.crop.active = false;
             (input_frame, None)
         } else {
-            let after_crop = if self.render_recipe.crop.is_active() {
-                frame_recipe.crop.active = false;
-                cropped_storage =
-                    spektrafilm_studio::crop::crop_image_rect(input_frame, self.crop_rect);
-                &cropped_storage
+            frame_recipe.rotation = Rotation90::Deg0;
+            frame_recipe.crop.active = false;
+            let after_rot = if !self.render_recipe.rotation.is_identity() {
+                rotated_storage =
+                    spektrafilm_studio::rotate_image(input_frame, self.render_recipe.rotation);
+                &rotated_storage
             } else {
                 input_frame
+            };
+            let after_crop = if self.render_recipe.crop.is_active() {
+                cropped_storage =
+                    spektrafilm_studio::crop::crop_image_rect(after_rot, self.crop_rect);
+                &cropped_storage
+            } else {
+                after_rot
             };
             let (scaled_w, scaled_h) =
                 scaled_dimensions(after_crop.width, after_crop.height, self.config.max_dim);
@@ -1478,14 +1494,23 @@ fn meter_locked_auto_exposure(
     };
 
     let filter_applied = !decode_filter.is_identity();
+    let rotated_storage;
     let cropped_storage;
     let working_src = if filter_applied {
         &first_frame
-    } else if recipe.crop.is_active() {
-        cropped_storage = spektrafilm_studio::crop::apply_crop(&first_frame, &recipe.crop);
-        &cropped_storage
     } else {
-        &first_frame
+        let after_rot = if !recipe.rotation.is_identity() {
+            rotated_storage = spektrafilm_studio::rotate_image(&first_frame, recipe.rotation);
+            &rotated_storage
+        } else {
+            &first_frame
+        };
+        if recipe.crop.is_active() {
+            cropped_storage = spektrafilm_studio::crop::apply_crop(after_rot, &recipe.crop);
+            &cropped_storage
+        } else {
+            after_rot
+        }
     };
 
     let resized = if filter_applied {

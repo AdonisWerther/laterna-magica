@@ -452,21 +452,24 @@ fn spawn_stderr_reader<R: Read + Send + 'static>(mut reader: R) -> JoinHandle<St
 /// Optional decode-time FFmpeg filter applied before piping raw `rgb48le` frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DecodeFilter {
-    /// Source crop rectangle `(x, y, width, height)` in display-oriented pixels.
+    /// Non-destructive right-angle rotation applied first (before crop/scale).
+    pub rotation: spektrafilm_studio::Rotation90,
+    /// Source crop rectangle `(x, y, width, height)` in rotated display-oriented pixels.
     pub crop: Option<(u32, u32, u32, u32)>,
-    /// Target output `(width, height)` after optional crop.
+    /// Target output `(width, height)` after optional rotation and crop.
     pub scale: Option<(u32, u32)>,
 }
 
 impl DecodeFilter {
     pub fn is_identity(self) -> bool {
-        self.crop.is_none() && self.scale.is_none()
+        self.rotation.is_identity() && self.crop.is_none() && self.scale.is_none()
     }
 
     pub fn output_dimensions(self, src_w: u32, src_h: u32) -> (u32, u32) {
+        let (rw, rh) = self.rotation.rotated_dimensions(src_w, src_h);
         let (cw, ch) = match self.crop {
             Some((_, _, w, h)) if w > 0 && h > 0 => (w, h),
-            _ => (src_w, src_h),
+            _ => (rw, rh),
         };
         match self.scale {
             Some((dw, dh)) if dw > 0 && dh > 0 => (dw, dh),
@@ -476,9 +479,15 @@ impl DecodeFilter {
 
     fn build_vf_expr(self, src_w: u32, src_h: u32) -> Option<String> {
         let mut filters: Vec<String> = Vec::new();
-        let (mut cur_w, mut cur_h) = (src_w, src_h);
+        match self.rotation {
+            spektrafilm_studio::Rotation90::Deg0 => {}
+            spektrafilm_studio::Rotation90::Deg90 => filters.push("transpose=1".to_string()),
+            spektrafilm_studio::Rotation90::Deg180 => filters.push("hflip,vflip".to_string()),
+            spektrafilm_studio::Rotation90::Deg270 => filters.push("transpose=2".to_string()),
+        }
+        let (mut cur_w, mut cur_h) = self.rotation.rotated_dimensions(src_w, src_h);
         if let Some((x, y, w, h)) = self.crop {
-            if w > 0 && h > 0 && (x != 0 || y != 0 || w != src_w || h != src_h) {
+            if w > 0 && h > 0 && (x != 0 || y != 0 || w != cur_w || h != cur_h) {
                 filters.push(format!("crop={w}:{h}:{x}:{y}"));
                 cur_w = w;
                 cur_h = h;
@@ -550,11 +559,10 @@ impl FfmpegFrameSource {
             }
         }
         if let Some((x, y, w, h)) = filter.crop {
-            if w == 0 || h == 0 || x.saturating_add(w) > info.width || y.saturating_add(h) > info.height {
+            let (rot_w, rot_h) = filter.rotation.rotated_dimensions(info.width, info.height);
+            if w == 0 || h == 0 || x.saturating_add(w) > rot_w || y.saturating_add(h) > rot_h {
                 bail!(
-                    "decode crop ({x},{y},{w}x{h}) exceeds video bounds ({}x{})",
-                    info.width,
-                    info.height
+                    "decode crop ({x},{y},{w}x{h}) exceeds rotated video bounds ({rot_w}x{rot_h})"
                 );
             }
         }

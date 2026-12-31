@@ -74,6 +74,7 @@ fn make_all_active_test_state() -> StudioAppState {
     state.recipe.film_profile = "kodak_portra_400".to_string();
     state.recipe.print_profile = Some("kodak_endura_premier".to_string());
     state.recipe.scan_film = false;
+    state.recipe.rotation = spektrafilm_studio::Rotation90::Deg90;
     state.recipe.paper_frame.active = true;
     state.recipe.paper_frame.aspect_ratio = spektrafilm_studio::FrameAspectRatio::Ratio4x5;
     state.recipe.vintage_bokeh.active = true;
@@ -196,6 +197,29 @@ fn make_all_active_test_state() -> StudioAppState {
     state.video.temporal.film_damage.enabled = true;
     state.video.temporal.film_damage.polarity = spektrafilm_studio::DefectPolarity::Mixed;
     state.video.temporal.film_damage.transport.enabled = true;
+    state.app_update_portable_install = true;
+    state.app_update_phase = spektrafilm_gui::state::AppUpdatePhase::ReadyToInstall;
+    state.app_update_release = Some(spektrafilm_studio::AppReleaseInfo {
+        repo: spektrafilm_studio::LATERNA_GITHUB_REPO.to_string(),
+        tag_name: "v1.0.4".to_string(),
+        version: "1.0.4".to_string(),
+        name: "Laterna Magica v1.0.4".to_string(),
+        published_at: "2026-12-31T00:00:00Z".to_string(),
+        html_url: "https://github.com/AdonisWerther/laterna-magica/releases/tag/v1.0.4".to_string(),
+        body: "Test release notes".to_string(),
+        win64_zip: None,
+        android_apk: None,
+        sha256sums_url: None,
+    });
+    state.app_update_staged = Some(spektrafilm_studio::StagedAppUpdate {
+        version: "1.0.4".to_string(),
+        tag_name: "v1.0.4".to_string(),
+        staged_dir: tmp.join("staged"),
+        update_root: tmp.join("upd"),
+        sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+        release_url: "https://github.com/AdonisWerther/laterna-magica/releases/tag/v1.0.4".to_string(),
+        release_notes: "Test release notes".to_string(),
+    });
     state
 }
 

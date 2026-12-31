@@ -198,7 +198,7 @@ fn post_film_recipe_fingerprint(recipe: &StudioRecipe) -> u128 {
         recipe.scan_film,
         recipe.direct_negative_scan,
         recipe.force_print_positive,
-        &recipe.crop,
+        (&recipe.rotation, &recipe.crop),
         &recipe.runtime,
         &recipe.preconditioning,
         &recipe.vintage_bokeh,
@@ -1364,22 +1364,40 @@ impl StudioEngine {
         {
             (img, eff_coord, bname)
         } else {
-            // Stage 0: Non-destructive pre-film crop + optional working downscale
+            // Stage 0: Non-destructive right-angle rotation + pre-film crop + optional working downscale
+            let rot_active_full = coord.is_none() && !recipe.rotation.is_identity();
             let crop_active_full = coord.is_none() && recipe.crop.is_active();
-            let cropped_depth_storage = if crop_active_full {
-                depth_map.map(|dm| crop::crop_depth_map(dm, &recipe.crop))
+            let rotated_depth_storage = if rot_active_full {
+                depth_map.map(|dm| crop::rotate_depth_map(dm, recipe.rotation))
             } else {
                 None
             };
-            let active_depth_map = cropped_depth_storage.as_ref().or(depth_map);
+            let post_rot_depth = rotated_depth_storage.as_ref().or(depth_map);
+            let cropped_depth_storage = if crop_active_full {
+                post_rot_depth.map(|dm| crop::crop_depth_map(dm, &recipe.crop))
+            } else {
+                None
+            };
+            let active_depth_map = cropped_depth_storage.as_ref().or(post_rot_depth);
 
-            let mut working = if crop_active_full {
-                let cropped = crop::apply_crop(input_linear_rec2020, &recipe.crop);
+            let mut working = if rot_active_full || crop_active_full {
+                let rotated = if rot_active_full {
+                    Some(crop::rotate_image(input_linear_rec2020, recipe.rotation))
+                } else {
+                    None
+                };
+                let after_rot = rotated.as_ref().unwrap_or(input_linear_rec2020);
+                let cropped = if crop_active_full {
+                    Some(crop::apply_crop(after_rot, &recipe.crop))
+                } else {
+                    None
+                };
+                let after_crop = cropped.as_ref().unwrap_or(after_rot);
                 match max_dim {
-                    Some(m) if m > 0 && cropped.width.max(cropped.height) > m => {
-                        resize_max_dim(&cropped, m)
+                    Some(m) if m > 0 && after_crop.width.max(after_crop.height) > m => {
+                        resize_max_dim(after_crop, m)
                     }
-                    _ => cropped,
+                    _ => cropped.or(rotated).unwrap_or_else(|| input_linear_rec2020.clone()),
                 }
             } else {
                 match max_dim {

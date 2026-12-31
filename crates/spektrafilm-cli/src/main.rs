@@ -124,6 +124,9 @@ enum Commands {
         /// Optional second exposure image (RAW/JPG/PNG/TIFF) for physically accurate Double Exposure.
         #[arg(long)]
         second_exposure: Option<PathBuf>,
+        /// Optional right-angle rotation applied before crop/film (0, 90, 180, 270, or -90).
+        #[arg(long)]
+        rotate: Option<i32>,
         /// Allow overwriting existing output file.
         #[arg(long)]
         overwrite: bool,
@@ -305,6 +308,9 @@ enum Commands {
         /// Optional max long-edge dimension for faster preview exports.
         #[arg(long)]
         max_dim: Option<u32>,
+        /// Optional right-angle rotation applied before crop/film (0, 90, 180, 270, or -90).
+        #[arg(long)]
+        rotate: Option<i32>,
         /// Override compute backend (gpu or cpu-f64).
         #[arg(long)]
         backend: Option<String>,
@@ -489,6 +495,7 @@ fn main() -> Result<()> {
             max_dim,
             depth_map,
             second_exposure,
+            rotate,
             overwrite,
             data_dir,
             user_dir,
@@ -508,6 +515,11 @@ fn main() -> Result<()> {
                 StudioEngine::new(&data_dir)?
             };
             let mut rec = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
+            if let Some(deg) = rotate {
+                rec.rotation = spektrafilm_studio::Rotation90::from_degrees(deg).ok_or_else(|| {
+                    anyhow::anyhow!("invalid --rotate '{deg}' (expected 0, 90, 180, 270, or -90)")
+                })?;
+            }
             if let Some(cs) = color_space {
                 rec.export.output_color_space = parse_working_space(&cs)?;
             }
@@ -730,6 +742,7 @@ fn main() -> Result<()> {
             start_frame,
             frame_count,
             max_dim,
+            rotate,
             backend,
             video_codec,
             hardware_encode,
@@ -758,7 +771,12 @@ fn main() -> Result<()> {
             } else {
                 StudioEngine::new(&data_dir)?
             };
-            let look = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
+            let mut look = load_cli_recipe(recipe.as_deref(), preset.as_deref(), &store)?;
+            if let Some(deg) = rotate {
+                look.rotation = spektrafilm_studio::Rotation90::from_degrees(deg).ok_or_else(|| {
+                    anyhow::anyhow!("invalid --rotate '{deg}' (expected 0, 90, 180, 270, or -90)")
+                })?;
+            }
             let video_codec = if hardware_encode {
                 match video_codec.as_str() {
                     "libx264" => "h264_nvenc".to_string(),

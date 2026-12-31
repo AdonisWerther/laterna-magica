@@ -654,6 +654,87 @@ impl CropAspectPreset {
     }
 }
 
+/// Non-destructive right-angle image/video rotation applied at Stage 0 (before crop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Rotation90 {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl Rotation90 {
+    #[inline]
+    pub fn is_identity(self) -> bool {
+        matches!(self, Self::Deg0)
+    }
+
+    #[inline]
+    pub fn degrees_cw(self) -> u16 {
+        match self {
+            Self::Deg0 => 0,
+            Self::Deg90 => 90,
+            Self::Deg180 => 180,
+            Self::Deg270 => 270,
+        }
+    }
+
+    #[inline]
+    pub fn quarter_turns_cw(self) -> u8 {
+        match self {
+            Self::Deg0 => 0,
+            Self::Deg90 => 1,
+            Self::Deg180 => 2,
+            Self::Deg270 => 3,
+        }
+    }
+
+    #[inline]
+    pub fn rotate_cw(self) -> Self {
+        match self {
+            Self::Deg0 => Self::Deg90,
+            Self::Deg90 => Self::Deg180,
+            Self::Deg180 => Self::Deg270,
+            Self::Deg270 => Self::Deg0,
+        }
+    }
+
+    #[inline]
+    pub fn rotate_ccw(self) -> Self {
+        match self {
+            Self::Deg0 => Self::Deg270,
+            Self::Deg90 => Self::Deg0,
+            Self::Deg180 => Self::Deg90,
+            Self::Deg270 => Self::Deg180,
+        }
+    }
+
+    #[inline]
+    pub fn swaps_axes(self) -> bool {
+        matches!(self, Self::Deg90 | Self::Deg270)
+    }
+
+    #[inline]
+    pub fn rotated_dimensions(self, w: u32, h: u32) -> (u32, u32) {
+        if self.swaps_axes() { (h, w) } else { (w, h) }
+    }
+
+    pub fn from_degrees(deg: i32) -> Option<Self> {
+        if deg % 90 != 0 {
+            return None;
+        }
+        match deg.rem_euclid(360) {
+            0 => Some(Self::Deg0),
+            90 => Some(Self::Deg90),
+            180 => Some(Self::Deg180),
+            270 => Some(Self::Deg270),
+            _ => None,
+        }
+    }
+}
+
 /// Non-destructive normalized pre-film crop rectangle in `[0.0, 1.0]²`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -763,6 +844,42 @@ impl CropParams {
             y1: y1 as f32,
             aspect,
             orientation,
+        }
+        .sanitized()
+    }
+
+    /// Rotate an active normalized crop rectangle 90° clockwise to stay locked to the same subject.
+    pub fn rotate_cw(&self) -> Self {
+        if !self.is_active() {
+            return *self;
+        }
+        let s = self.sanitized();
+        Self {
+            active: s.active,
+            x0: 1.0 - s.y1,
+            y0: s.x0,
+            x1: 1.0 - s.y0,
+            y1: s.x1,
+            aspect: s.aspect,
+            orientation: s.orientation.flipped(),
+        }
+        .sanitized()
+    }
+
+    /// Rotate an active normalized crop rectangle 90° counter-clockwise to stay locked to the same subject.
+    pub fn rotate_ccw(&self) -> Self {
+        if !self.is_active() {
+            return *self;
+        }
+        let s = self.sanitized();
+        Self {
+            active: s.active,
+            x0: s.y0,
+            y0: 1.0 - s.x1,
+            x1: s.y1,
+            y1: 1.0 - s.x0,
+            aspect: s.aspect,
+            orientation: s.orientation.flipped(),
         }
         .sanitized()
     }
@@ -1345,6 +1462,8 @@ pub struct StudioRecipe {
     pub force_print_positive: bool,
     pub runtime: RuntimeParams,
     #[serde(default)]
+    pub rotation: Rotation90,
+    #[serde(default)]
     pub crop: CropParams,
     pub preconditioning: PreConditioningParams,
     pub vintage_bokeh: VintageBokehParams,
@@ -1375,6 +1494,7 @@ impl Default for StudioRecipe {
             direct_negative_scan: false,
             force_print_positive: false,
             runtime: RuntimeParams::default(),
+            rotation: Rotation90::Deg0,
             crop: CropParams::default(),
             preconditioning: PreConditioningParams::default(),
             vintage_bokeh: VintageBokehParams::default(),
@@ -1400,6 +1520,7 @@ impl StudioRecipe {
         r.name = "Original".to_string();
         r.mode = WorkflowMode::Spektrafilm;
         r.film_active = false;
+        r.rotation = Rotation90::Deg0;
         r.crop = CropParams::default();
         r.vintage_bokeh.active = false;
         r.chromatic_aberration.active = false;
@@ -1422,6 +1543,7 @@ impl StudioRecipe {
             WorkflowMode::LutPlusAnalogOptics => false,
         };
         no_film_or_lut
+            && self.rotation.is_identity()
             && !self.crop.is_active()
             && self.preconditioning.softening_sigma <= 0.05
             && self.preconditioning.highlight_headroom <= 0.001

@@ -8,7 +8,7 @@ use crate::chromatic_aberration;
 use crate::crop;
 use crate::double_exposure::{self, DoubleExposureContext};
 use crate::engine::{FullFrameCoord, RenderResult, StudioEngine, apply_preconditioning};
-use crate::recipe::{ExportBackend, StudioRecipe};
+use crate::recipe::{ExportBackend, Rotation90, StudioRecipe};
 use crate::store::UserStore;
 use crate::vintage_bokeh::{self, DepthMapBuf};
 
@@ -105,16 +105,27 @@ pub fn render_image_tiled_with_context(
     cancel: Option<&AtomicBool>,
     progress: Option<&dyn Fn(f32)>,
 ) -> Result<RenderResult> {
+    let rot_active = !recipe.rotation.is_identity();
     let crop_active = recipe.crop.is_active();
-    let cropped_input_storage = crop_active.then(|| crop::apply_crop(input_linear_rec2020, &recipe.crop));
-    let cropped_depth_storage = if crop_active {
-        depth_map.map(|dm| crop::crop_depth_map(dm, &recipe.crop))
+    let rotated_input_storage =
+        rot_active.then(|| crop::rotate_image(input_linear_rec2020, recipe.rotation));
+    let rotated_depth_storage = if rot_active {
+        depth_map.map(|dm| crop::rotate_depth_map(dm, recipe.rotation))
     } else {
         None
     };
-    let active_input = cropped_input_storage.as_ref().unwrap_or(input_linear_rec2020);
-    let active_depth = cropped_depth_storage.as_ref().or(depth_map);
+    let post_rot_input = rotated_input_storage.as_ref().unwrap_or(input_linear_rec2020);
+    let post_rot_depth = rotated_depth_storage.as_ref().or(depth_map);
+    let cropped_input_storage = crop_active.then(|| crop::apply_crop(post_rot_input, &recipe.crop));
+    let cropped_depth_storage = if crop_active {
+        post_rot_depth.map(|dm| crop::crop_depth_map(dm, &recipe.crop))
+    } else {
+        None
+    };
+    let active_input = cropped_input_storage.as_ref().unwrap_or(post_rot_input);
+    let active_depth = cropped_depth_storage.as_ref().or(post_rot_depth);
     let mut tile_recipe = recipe.clone();
+    tile_recipe.rotation = Rotation90::Deg0;
     tile_recipe.crop.active = false;
 
     let w = active_input.width;

@@ -1,9 +1,11 @@
 use egui::{ComboBox, RichText, Slider};
 use spektrafilm_lut::LutColorSpace;
-use spektrafilm_studio::{ExportBackend, ExportFormat, WorkingColorSpace, tr, tr_fmt};
+use spektrafilm_studio::{
+    CURRENT_APP_VERSION, ExportBackend, ExportFormat, WorkingColorSpace, tr, tr_fmt,
+};
 
 use crate::components::ASCII_LOGO_HERO;
-use crate::state::StudioAppState;
+use crate::state::{AppUpdatePhase, StudioAppState};
 use crate::tabs::video as video_tab;
 use crate::theme::{ACCENT_AMBER, TEXT_MUTED};
 
@@ -15,6 +17,10 @@ pub enum DialogAction {
     StartVideoExport,
     SavePresetAndClose,
     DiscardAndClose,
+    DownloadAppUpdate,
+    CancelAppUpdateDownload,
+    ApplyAppUpdateAndRestart,
+    OpenAppReleaseInBrowser,
 }
 
 /// Modal dialogs for 100% Full-Res Export, Batch Folder Export, Lumix S9 .cube Export, About/Licenses,
@@ -34,8 +40,13 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 if let Some((w, h)) = state.image_dims {
-                    let (cw, ch) =
-                        spektrafilm_studio::cropped_dimensions(w, h, &state.recipe.crop, false);
+                    let (cw, ch) = spektrafilm_studio::transformed_dimensions(
+                        w,
+                        h,
+                        state.recipe.rotation,
+                        &state.recipe.crop,
+                        false,
+                    );
                     let (ow, oh) = if state.recipe.paper_frame.active {
                         spektrafilm_studio::paper_frame::framed_dimensions(
                             cw,
@@ -285,12 +296,23 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
                         .to_string_lossy()
                         .to_string();
                     ui.add_space(3.0);
+                    let (eff_w, eff_h) = spektrafilm_studio::transformed_dimensions(
+                        info.width,
+                        info.height,
+                        state.recipe.rotation,
+                        &state.recipe.crop,
+                        true,
+                    );
+                    let dims_info = if (eff_w, eff_h) != (info.width, info.height) {
+                        format!("{}×{} → {}×{} px", info.width, info.height, eff_w, eff_h)
+                    } else {
+                        format!("{}×{} px", info.width, info.height)
+                    };
                     ui.label(
                         RichText::new(format!(
-                            "{} · {}×{} px · {:.3} fps",
+                            "{} · {} · {:.3} fps",
                             fname,
-                            info.width,
-                            info.height,
+                            dims_info,
                             info.fps.as_f64()
                         ))
                         .small()
@@ -373,6 +395,163 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
                 });
             if !open {
                 state.show_close_confirm_dialog = false;
+            }
+        }
+    }
+
+    if state.show_app_update_dialog {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.show_app_update_dialog = false;
+        } else {
+            let mut open = true;
+            egui::Window::new(tr(lang, "dialog.app_update_title"))
+                .id(egui::Id::new("app_update_dialog_window"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_max_width(440.0);
+                    let new_ver = state
+                        .app_update_staged
+                        .as_ref()
+                        .map(|s| s.version.as_str())
+                        .or_else(|| state.app_update_release.as_ref().map(|r| r.version.as_str()))
+                        .unwrap_or(CURRENT_APP_VERSION);
+                    ui.label(
+                        RichText::new(tr_fmt(
+                            lang,
+                            "dialog.app_update_version",
+                            &[("old", CURRENT_APP_VERSION), ("new", new_ver)],
+                        ))
+                        .strong()
+                        .color(ACCENT_AMBER),
+                    );
+
+                    if let Some(ref staged) = state.app_update_staged {
+                        let short_sha = &staged.sha256[..staged.sha256.len().min(16)];
+                        ui.label(
+                            RichText::new(tr_fmt(
+                                lang,
+                                "dialog.app_update_sha_ok",
+                                &[("sha", short_sha)],
+                            ))
+                            .small()
+                            .color(state.theme.c_secondary()),
+                        );
+                    }
+
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr(lang, "dialog.app_update_user_safe"))
+                            .small()
+                            .color(TEXT_MUTED),
+                    );
+
+                    if let AppUpdatePhase::Downloading(p) = state.app_update_phase {
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::ProgressBar::new(p.clamp(0.0, 1.0))
+                                .desired_width(380.0)
+                                .show_percentage(),
+                        );
+                    }
+
+                    let notes = state
+                        .app_update_staged
+                        .as_ref()
+                        .map(|s| s.release_notes.as_str())
+                        .or_else(|| state.app_update_release.as_ref().map(|r| r.body.as_str()))
+                        .unwrap_or("");
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(tr(lang, "dialog.app_update_notes")).small().strong());
+                    egui::ScrollArea::vertical()
+                        .id_salt("app_update_notes_scroll")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            let display_notes = if notes.trim().is_empty() {
+                                tr(lang, "dialog.app_update_no_notes")
+                            } else {
+                                notes.trim()
+                            };
+                            ui.label(RichText::new(display_notes).small());
+                        });
+
+                    if export_running {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(tr(lang, "dialog.app_update_export_busy"))
+                                .small()
+                                .color(egui::Color32::from_rgb(245, 165, 95)),
+                        );
+                    } else if state.has_unsaved_changes() {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(tr(lang, "dialog.app_update_unsaved_warn"))
+                                .small()
+                                .color(egui::Color32::from_rgb(245, 165, 95)),
+                        );
+                    }
+
+                    if !state.app_update_portable_install {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(tr(lang, "setup.app_update_dev_hint"))
+                                .small()
+                                .color(TEXT_MUTED),
+                        );
+                    }
+
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        match state.app_update_phase {
+                            AppUpdatePhase::Downloading(_) => {
+                                if ui.button(tr(lang, "app.cancel")).clicked() {
+                                    action = DialogAction::CancelAppUpdateDownload;
+                                }
+                            }
+                            AppUpdatePhase::ReadyToInstall => {
+                                let lbl = tr_fmt(
+                                    lang,
+                                    "setup.app_update_install_btn",
+                                    &[("ver", new_ver)],
+                                );
+                                if ui
+                                    .add_enabled(
+                                        state.app_update_portable_install && !export_running,
+                                        egui::Button::new(lbl),
+                                    )
+                                    .clicked()
+                                {
+                                    action = DialogAction::ApplyAppUpdateAndRestart;
+                                }
+                            }
+                            AppUpdatePhase::Available => {
+                                if state.app_update_portable_install {
+                                    let lbl = tr_fmt(
+                                        lang,
+                                        "setup.app_update_download_btn",
+                                        &[("ver", new_ver)],
+                                    );
+                                    if ui.button(lbl).clicked() {
+                                        action = DialogAction::DownloadAppUpdate;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        if state.app_update_release.is_some() || state.app_update_staged.is_some() {
+                            if ui.button(tr(lang, "setup.app_update_open_gh")).clicked() {
+                                action = DialogAction::OpenAppReleaseInBrowser;
+                            }
+                        }
+                        if ui.button(tr(lang, "app.close")).clicked() {
+                            state.show_app_update_dialog = false;
+                        }
+                    });
+                });
+            if !open {
+                state.show_app_update_dialog = false;
             }
         }
     }

@@ -73,6 +73,12 @@ pub struct StudioThemeConfig {
     /// Display language preference (`auto` = OS language, or `de`/`en`/`fr`/`es`/`it`).
     #[serde(default)]
     pub language: AppLanguage,
+    /// Automatically check GitHub Releases for newer Laterna Magica versions at startup.
+    #[serde(default = "default_true")]
+    pub auto_check_app_updates: bool,
+    /// Automatically download and SHA-256-verify newer portable Windows releases in the background.
+    #[serde(default = "default_true")]
+    pub auto_download_app_updates: bool,
 }
 
 impl Default for StudioThemeConfig {
@@ -106,6 +112,8 @@ impl StudioThemeConfig {
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
             language: AppLanguage::Auto,
+            auto_check_app_updates: true,
+            auto_download_app_updates: true,
         }
     }
 
@@ -132,6 +140,8 @@ impl StudioThemeConfig {
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
             language: AppLanguage::Auto,
+            auto_check_app_updates: true,
+            auto_download_app_updates: true,
         }
     }
 
@@ -158,6 +168,8 @@ impl StudioThemeConfig {
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
             language: AppLanguage::Auto,
+            auto_check_app_updates: true,
+            auto_download_app_updates: true,
         }
     }
 

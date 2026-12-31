@@ -1,7 +1,7 @@
 use egui::{ComboBox, RichText, Ui};
 use spektrafilm_studio::{
-    FrameAspectRatio, FrameColorMode, FrameFitMode, PaperSurfaceFinish, frame_presets, tr,
-    tr_catalog, tr_fmt,
+    FrameAspectRatio, FrameColorMode, FrameFitMode, PaperSurfaceFinish, Rotation90, frame_presets,
+    tr, tr_catalog, tr_fmt,
 };
 
 use crate::components::{pill_button, section_card, studio_slider_f32};
@@ -47,6 +47,58 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) {
     let theme = state.theme.clone();
     let lang = state.lang();
     let mut changed = false;
+
+    // 0. Non-destructive 90° Rotation (Photo + Video)
+    section_card(
+        ui,
+        &theme,
+        tr(lang, "frame.rotation_title"),
+        Some(tr(lang, "frame.rotation_sub")),
+        |ui| {
+            let deg = state.recipe.rotation.degrees_cw().to_string();
+            ui.label(
+                RichText::new(tr_fmt(lang, "frame.rotation_current", &[("deg", &deg)]))
+                    .small()
+                    .color(theme.c_secondary()),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                if pill_button(ui, &theme, tr(lang, "frame.rotate_ccw"), false)
+                    .on_hover_text(tr(lang, "app.rotate_ccw_tip"))
+                    .clicked()
+                {
+                    state.rotate_90_ccw();
+                }
+                if pill_button(ui, &theme, tr(lang, "frame.rotate_cw"), false)
+                    .on_hover_text(tr(lang, "app.rotate_cw_tip"))
+                    .clicked()
+                {
+                    state.rotate_90_cw();
+                }
+                if pill_button(
+                    ui,
+                    &theme,
+                    tr(lang, "frame.rotate_180"),
+                    state.recipe.rotation == Rotation90::Deg180,
+                )
+                .clicked()
+                {
+                    state.set_rotation(Rotation90::Deg180);
+                }
+                if pill_button(
+                    ui,
+                    &theme,
+                    tr(lang, "frame.rotate_reset"),
+                    state.recipe.rotation == Rotation90::Deg0,
+                )
+                .clicked()
+                {
+                    state.set_rotation(Rotation90::Deg0);
+                }
+            });
+        },
+    );
 
     // 1. Curated Paper Frame & Instant Film Presets
     section_card(

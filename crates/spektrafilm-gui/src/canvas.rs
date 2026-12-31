@@ -300,8 +300,16 @@ pub fn show_canvas(
     let format_mm = state.recipe.runtime.camera.film_format_mm;
     let dims_txt = state
         .image_dims
-        .map(|(w, h)| format!("{w}×{h}"))
+        .map(|(w, h)| {
+            let (rw, rh) = state.recipe.rotation.rotated_dimensions(w, h);
+            format!("{rw}×{rh}")
+        })
         .unwrap_or_default();
+    let rot_suffix = if state.recipe.rotation.is_identity() {
+        String::new()
+    } else {
+        format!(" · {}°", state.recipe.rotation.degrees_cw())
+    };
     let mm_str = format!("{format_mm:.1}");
     let hud = if state.media_mode == MediaMode::Video {
         if state.video.preview_busy {
@@ -318,6 +326,7 @@ pub fn show_canvas(
                 "canvas.video_hud",
                 &[("frame", &frame), ("total", &total), ("stock", &stock_name)],
             );
+            text.push_str(&rot_suffix);
             if let Some(ms) = state.video.last_preview_ms {
                 text.push_str(&format!(" · {ms} ms"));
             }
@@ -334,7 +343,7 @@ pub fn show_canvas(
             .map(|m| format!(" · {m} ms"))
             .unwrap_or_default();
         format!(
-            "{stock_name}  ·  {format_mm:.1} mm  ·  {dims_txt}  ·  {}{ms}",
+            "{stock_name}  ·  {format_mm:.1} mm  ·  {dims_txt}{rot_suffix}  ·  {}{ms}",
             state.recipe.export.output_color_space.display_name()
         )
     };

@@ -21,20 +21,24 @@ use spektrafilm_gui::export_dialog::{self, DialogAction};
 use spektrafilm_gui::histogram::PreviewHistogram;
 use spektrafilm_gui::panels::{self, PanelAction};
 use spektrafilm_gui::state::{
-    CompareMode, DroppedFileKind, MediaMode, StudioAppState, classify_dropped_file,
+    AppUpdatePhase, CompareMode, DroppedFileKind, MediaMode, StudioAppState, classify_dropped_file,
 };
 use spektrafilm_gui::theme::{self, StudioThemeConfig};
 use spektrafilm_gui::video_transport::{self, VideoTransportAction};
 use spektrafilm_lut::sanitize_lumix_filename;
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
-    DepthMapBuf, DepthSource, DoubleExposureContext, ExportBackend, ExportFormat, LoadedImage,
-    ReferenceMatchOptions, ReferenceMatchReport, RemoteReleaseInfo, ResolvedLanguage, StudioEngine,
-    StudioRecipe, UserStore, WorkingColorSpace, analyze_reference_image,
-    check_github_latest_release, download_and_install_release, encode_linear_rec2020_to_u8_rgba,
-    import_profile_json, import_spektrafilm_archive, import_spektrafilm_directory,
-    is_raw_extension, load_image, match_reference_look, render_image_tiled_with_context,
-    reset_overlay, rollback_overlay, save_image, tr, tr_fmt,
+    AppReleaseInfo, CURRENT_APP_VERSION, DepthMapBuf, DepthSource, DoubleExposureContext,
+    ExportBackend, ExportFormat, LATERNA_GITHUB_REPO, LoadedImage, ReferenceMatchOptions,
+    ReferenceMatchReport, RemoteReleaseInfo, ResolvedLanguage, Rotation90, StagedAppUpdate,
+    StudioEngine, StudioRecipe, UserStore, WorkingColorSpace, analyze_reference_image,
+    check_github_latest_release, check_latest_app_release, current_install_dir,
+    download_and_install_release, download_and_stage_windows_update,
+    encode_linear_rec2020_to_u8_rgba, import_profile_json, import_spektrafilm_archive,
+    import_spektrafilm_directory, is_allowed_github_url, is_portable_windows_install,
+    is_raw_extension, launch_windows_update_and_exit, load_image, load_staged_update,
+    match_reference_look, render_image_tiled_with_context, reset_overlay, rollback_overlay,
+    save_image, tr, tr_fmt,
 };
 use spektrafilm_video::{
     ClipRange, PreparedVideoFrame, PreparedVideoSession, VideoInfo, VideoProgress,
@@ -64,6 +68,16 @@ enum WorkerMsg {
     },
     GithubReleaseFound(RemoteReleaseInfo),
     SpektrafilmUpdated(String),
+    AppUpdateCheckDone {
+        manual: bool,
+        result: Result<Option<AppReleaseInfo>, String>,
+    },
+    AppUpdateDownloadProgress(f32),
+    AppUpdateStaged(Box<StagedAppUpdate>),
+    AppUpdateFailed {
+        cancelled: bool,
+        error: String,
+    },
     ReferenceMatchDone {
         path: PathBuf,
         report: Box<ReferenceMatchReport>,
@@ -182,6 +196,7 @@ struct SpektrafilmStudioApp {
     second_exposure_loaded: Option<Arc<LoadedImage>>,
     second_exposure_preview: Option<Arc<ImageBuf>>,
     original_tex: Option<TextureHandle>,
+    original_tex_rotation: Rotation90,
     processed_tex: Option<TextureHandle>,
     histogram: Option<PreviewHistogram>,
     tx: Sender<WorkerMsg>,
@@ -193,6 +208,7 @@ struct SpektrafilmStudioApp {
     last_dirty_at: Option<Instant>,
     busy_export: bool,
     cancel_export: Arc<AtomicBool>,
+    cancel_app_update: Arc<AtomicBool>,
     video_tex: Option<TextureHandle>,
     video_histogram: Option<PreviewHistogram>,
     video_preview_slot: Arc<(Mutex<Option<VideoPreviewRequest>>, Condvar)>,
@@ -673,6 +689,7 @@ impl SpektrafilmStudioApp {
             second_exposure_loaded: None,
             second_exposure_preview: None,
             original_tex: None,
+            original_tex_rotation: Rotation90::Deg0,
             processed_tex: None,
             histogram: None,
             tx,
@@ -684,6 +701,7 @@ impl SpektrafilmStudioApp {
             last_dirty_at: None,
             busy_export: false,
             cancel_export: Arc::new(AtomicBool::new(false)),
+            cancel_app_update: Arc::new(AtomicBool::new(false)),
             video_tex: None,
             video_histogram: None,
             video_preview_slot,
@@ -702,6 +720,18 @@ impl SpektrafilmStudioApp {
             },
             video_transport_height: 84.0,
         };
+
+        app.state.app_update_portable_install =
+            current_install_dir().is_some_and(|d| is_portable_windows_install(&d));
+        if let Some(staged) = load_staged_update(app.state.store.root(), CURRENT_APP_VERSION) {
+            let v = staged.version.clone();
+            app.state.status_message =
+                tr_fmt(app.state.lang(), "status.app_update_ready", &[("ver", &v)]);
+            app.state.app_update_staged = Some(staged);
+            app.state.app_update_phase = AppUpdatePhase::ReadyToInstall;
+        } else if app.state.theme.auto_check_app_updates {
+            app.spawn_app_update_check(cc.egui_ctx.clone(), false);
+        }
 
         if let Some(path) = initial_file {
             app.handle_file_path(&path, &cc.egui_ctx);
@@ -1466,6 +1496,115 @@ impl SpektrafilmStudioApp {
         });
     }
 
+    fn spawn_app_update_check(&mut self, ctx: egui::Context, manual: bool) {
+        if matches!(
+            self.state.app_update_phase,
+            AppUpdatePhase::Checking | AppUpdatePhase::Downloading(_)
+        ) {
+            return;
+        }
+        self.state.app_update_phase = AppUpdatePhase::Checking;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = check_latest_app_release(LATERNA_GITHUB_REPO, CURRENT_APP_VERSION)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(WorkerMsg::AppUpdateCheckDone {
+                manual,
+                result: res,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn spawn_app_update_download(&mut self, ctx: egui::Context) {
+        if matches!(self.state.app_update_phase, AppUpdatePhase::Downloading(_)) {
+            return;
+        }
+        let Some(release) = self.state.app_update_release.clone() else {
+            return;
+        };
+        if !self.state.app_update_portable_install {
+            return;
+        }
+        let user_dir = self.state.store.root().to_path_buf();
+        let cancel = self.cancel_app_update.clone();
+        cancel.store(false, Ordering::Relaxed);
+        let tx = self.tx.clone();
+        self.state.app_update_phase = AppUpdatePhase::Downloading(0.0);
+        std::thread::spawn(move || {
+            let tx_p = tx.clone();
+            let ctx_p = ctx.clone();
+            match download_and_stage_windows_update(&release, &user_dir, Some(&cancel), |p| {
+                let _ = tx_p.send(WorkerMsg::AppUpdateDownloadProgress(p));
+                ctx_p.request_repaint();
+            }) {
+                Ok(staged) => {
+                    let _ = tx.send(WorkerMsg::AppUpdateStaged(Box::new(staged)));
+                }
+                Err(e) => {
+                    let cancelled = cancel.load(Ordering::Relaxed);
+                    let _ = tx.send(WorkerMsg::AppUpdateFailed {
+                        cancelled,
+                        error: format!("{e:#}"),
+                    });
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn apply_app_update_and_restart(&mut self, ctx: &egui::Context) {
+        let lang = self.state.lang();
+        if self.busy_export || self.busy_video_export {
+            self.state.status_message = tr(lang, "status.app_update_export_busy").to_string();
+            return;
+        }
+        let (Some(staged), Some(install_dir)) =
+            (self.state.app_update_staged.clone(), current_install_dir())
+        else {
+            return;
+        };
+        match launch_windows_update_and_exit(&staged, &install_dir, CURRENT_APP_VERSION) {
+            Ok(()) => {
+                self.stop_playback(false);
+                self.state.allow_close_now = true;
+                self.state.show_app_update_dialog = false;
+                self.state.show_close_confirm_dialog = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                self.state.app_update_phase = AppUpdatePhase::Error(msg.clone());
+                self.state.error_message = Some(msg);
+            }
+        }
+    }
+
+    fn open_app_release_in_browser(&self) {
+        let url = self
+            .state
+            .app_update_staged
+            .as_ref()
+            .map(|s| s.release_url.as_str())
+            .or_else(|| self.state.app_update_release.as_ref().map(|r| r.html_url.as_str()))
+            .unwrap_or("");
+        if url.is_empty() || !is_allowed_github_url(url, LATERNA_GITHUB_REPO) {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let _ = Command::new("explorer.exe").arg(url).spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("open").arg(url).spawn();
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let _ = Command::new("xdg-open").arg(url).spawn();
+        }
+    }
+
     fn spawn_github_check(&mut self, ctx: egui::Context) {
         let repo = self.state.updater_repo.clone();
         let lang = self.state.lang();
@@ -1628,6 +1767,7 @@ impl SpektrafilmStudioApp {
                     self.depth_map = None;
                     self.state.reset_to_original_for_import();
                     self.state.reset_view();
+                    self.original_tex_rotation = Rotation90::Deg0;
                     if let Some(tex) = &mut self.original_tex {
                         tex.set(original_display, TextureOptions::LINEAR);
                     } else {
@@ -1699,6 +1839,66 @@ impl SpektrafilmStudioApp {
                     self.state.status_message = msg;
                     self.reload_profile_catalogs();
                     self.state.mark_dirty();
+                }
+                WorkerMsg::AppUpdateCheckDone { manual, result } => match result {
+                    Ok(Some(release)) => {
+                        let v = release.version.clone();
+                        self.state.app_update_release = Some(release);
+                        self.state.app_update_phase = AppUpdatePhase::Available;
+                        if manual || self.state.theme.auto_download_app_updates {
+                            self.state.status_message = self
+                                .state
+                                .tr_fmt("status.app_update_available", &[("ver", &v)]);
+                        }
+                        if self.state.theme.auto_download_app_updates
+                            && self.state.app_update_portable_install
+                        {
+                            self.spawn_app_update_download(ctx.clone());
+                        }
+                    }
+                    Ok(None) => {
+                        self.state.app_update_release = None;
+                        self.state.app_update_phase = AppUpdatePhase::UpToDate;
+                        if manual {
+                            self.state.status_message = self.state.tr_fmt(
+                                "status.app_update_uptodate",
+                                &[("ver", CURRENT_APP_VERSION)],
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        if manual {
+                            self.state.app_update_phase = AppUpdatePhase::Error(err.clone());
+                            self.state.error_message = Some(err);
+                        } else {
+                            self.state.app_update_phase = AppUpdatePhase::Idle;
+                        }
+                    }
+                },
+                WorkerMsg::AppUpdateDownloadProgress(p) => {
+                    if matches!(self.state.app_update_phase, AppUpdatePhase::Downloading(_)) {
+                        self.state.app_update_phase = AppUpdatePhase::Downloading(p.clamp(0.0, 1.0));
+                    }
+                }
+                WorkerMsg::AppUpdateStaged(staged) => {
+                    let v = staged.version.clone();
+                    self.state.app_update_staged = Some(*staged);
+                    self.state.app_update_phase = AppUpdatePhase::ReadyToInstall;
+                    self.state.status_message = self
+                        .state
+                        .tr_fmt("status.app_update_ready", &[("ver", &v)]);
+                }
+                WorkerMsg::AppUpdateFailed { cancelled, error } => {
+                    if cancelled {
+                        self.state.app_update_phase = if self.state.app_update_release.is_some() {
+                            AppUpdatePhase::Available
+                        } else {
+                            AppUpdatePhase::Idle
+                        };
+                    } else {
+                        self.state.app_update_phase = AppUpdatePhase::Error(error.clone());
+                        self.state.error_message = Some(error);
+                    }
                 }
                 WorkerMsg::ReferenceMatchDone {
                     path,
@@ -1953,6 +2153,19 @@ impl SpektrafilmStudioApp {
             {
                 self.state.reset_recipe_keep_export();
             }
+            let has_media = self.loaded_image.is_some() || self.state.video.info.is_some();
+            if pill_button_enabled(ui, theme_cfg, "⟲", false, has_media)
+                .on_hover_text(tr(lang, "app.rotate_ccw_tip"))
+                .clicked()
+            {
+                self.state.rotate_90_ccw();
+            }
+            if pill_button_enabled(ui, theme_cfg, "⟳", false, has_media)
+                .on_hover_text(tr(lang, "app.rotate_cw_tip"))
+                .clicked()
+            {
+                self.state.rotate_90_cw();
+            }
 
             let split_active = self.state.compare_mode == CompareMode::Split;
             if pill_button(ui, theme_cfg, tr(lang, "app.split"), split_active)
@@ -2024,6 +2237,34 @@ impl SpektrafilmStudioApp {
                     self.state.inspector_collapsed = !self.state.inspector_collapsed;
                 }
             }
+            if let Some(badge) = match &self.state.app_update_phase {
+                AppUpdatePhase::Available => self
+                    .state
+                    .app_update_release
+                    .as_ref()
+                    .map(|r| tr_fmt(lang, "app.update_badge_avail", &[("ver", &r.version)])),
+                AppUpdatePhase::Downloading(p) => {
+                    let pct = ((p.clamp(0.0, 1.0) * 100.0).round() as u32).to_string();
+                    Some(tr_fmt(lang, "app.update_badge_dl", &[("pct", &pct)]))
+                }
+                AppUpdatePhase::ReadyToInstall => self
+                    .state
+                    .app_update_staged
+                    .as_ref()
+                    .map(|s| tr_fmt(lang, "app.update_badge_ready", &[("ver", &s.version)])),
+                _ => None,
+            } {
+                let highlight = matches!(
+                    self.state.app_update_phase,
+                    AppUpdatePhase::ReadyToInstall | AppUpdatePhase::Available
+                );
+                if pill_button(ui, theme_cfg, &badge, highlight)
+                    .on_hover_text(tr(lang, "app.update_badge_tip"))
+                    .clicked()
+                {
+                    self.state.show_app_update_dialog = true;
+                }
+            }
             if pill_button(ui, theme_cfg, "?", false)
                 .on_hover_text(tr(lang, "app.about_tip"))
                 .clicked()
@@ -2060,9 +2301,14 @@ impl SpektrafilmStudioApp {
                     );
                 }
                 if let Some(info) = &self.state.video.info {
+                    let (rw, rh) = self
+                        .state
+                        .recipe
+                        .rotation
+                        .rotated_dimensions(info.width, info.height);
                     ui.separator();
                     ui.label(
-                        RichText::new(format!("{}×{} px", info.width, info.height))
+                        RichText::new(format!("{rw}×{rh} px"))
                             .small()
                             .monospace()
                             .color(theme_cfg.c_muted()),
@@ -2085,9 +2331,10 @@ impl SpektrafilmStudioApp {
                     );
                 }
                 if let Some((w, h)) = self.state.image_dims {
+                    let (rw, rh) = self.state.recipe.rotation.rotated_dimensions(w, h);
                     ui.separator();
                     ui.label(
-                        RichText::new(format!("{w}×{h} px"))
+                        RichText::new(format!("{rw}×{rh} px"))
                             .small()
                             .monospace()
                             .color(theme_cfg.c_muted()),
@@ -2297,6 +2544,21 @@ impl SpektrafilmStudioApp {
                     Err(e) => self.state.error_message = Some(format!("{e:#}")),
                 }
             }
+            PanelAction::CheckAppUpdate => {
+                self.spawn_app_update_check(ctx.clone(), true);
+            }
+            PanelAction::DownloadAppUpdate => {
+                self.spawn_app_update_download(ctx.clone());
+            }
+            PanelAction::CancelAppUpdateDownload => {
+                self.cancel_app_update.store(true, Ordering::Relaxed);
+            }
+            PanelAction::ApplyAppUpdateAndRestart => {
+                self.apply_app_update_and_restart(ctx);
+            }
+            PanelAction::OpenAppReleaseInBrowser => {
+                self.open_app_release_in_browser();
+            }
             PanelAction::LoadDepthMapDialog => {
                 if let Some(path) = rfd::FileDialog::new()
                     .add_filter(tr(lang, "dialog.filter_depth_map"), &["png", "jpg", "jpeg", "tif", "tiff"])
@@ -2414,6 +2676,25 @@ impl eframe::App for SpektrafilmStudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker(ctx);
 
+        // Keep `original_tex` aligned with Stage-0 rotation for Split-Wipe & Spacebar-Hold Original.
+        if self.original_tex_rotation != self.state.recipe.rotation {
+            if let Some(preview_in) = self.preview_input.as_ref() {
+                let rotated =
+                    spektrafilm_studio::rotate_image(preview_in, self.state.recipe.rotation);
+                let display = imagebuf_to_egui_color_image(&rotated);
+                if let Some(tex) = &mut self.original_tex {
+                    tex.set(display, TextureOptions::LINEAR);
+                } else {
+                    self.original_tex = Some(ctx.load_texture(
+                        "original_preview",
+                        display,
+                        TextureOptions::LINEAR,
+                    ));
+                }
+                self.original_tex_rotation = self.state.recipe.rotation;
+            }
+        }
+
         // Guard window close against unsaved edits or running exports.
         if ctx.input(|i| i.viewport().close_requested())
             && !self.state.allow_close_now
@@ -2444,25 +2725,47 @@ impl eframe::App for SpektrafilmStudioApp {
         // Global keyboard shortcuts (ignored while typing in text fields).
         if !ctx.wants_keyboard_input() {
             let video_mode = self.state.media_mode == MediaMode::Video;
-            let (do_undo, do_redo, open_file, export_file, space, left, right, set_in, set_out) =
-                ctx.input(|i| {
-                    let cmd = i.modifiers.command || i.modifiers.ctrl;
-                    (
-                        cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
-                        cmd
-                            && (i.key_pressed(egui::Key::Y)
-                                || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
-                        cmd && i.key_pressed(egui::Key::O),
-                        cmd && i.key_pressed(egui::Key::E),
-                        video_mode && i.key_pressed(egui::Key::Space),
-                        video_mode && !cmd && i.key_pressed(egui::Key::ArrowLeft),
-                        video_mode && !cmd && i.key_pressed(egui::Key::ArrowRight),
-                        video_mode && !cmd && i.key_pressed(egui::Key::I),
-                        video_mode && !cmd && i.key_pressed(egui::Key::O),
-                    )
-                });
+            let has_media = self.loaded_image.is_some() || self.state.video.info.is_some();
+            let (
+                do_undo,
+                do_redo,
+                do_rot_cw,
+                do_rot_ccw,
+                open_file,
+                export_file,
+                space,
+                left,
+                right,
+                set_in,
+                set_out,
+            ) = ctx.input(|i| {
+                let cmd = i.modifiers.command || i.modifiers.ctrl;
+                (
+                    cmd && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                    cmd
+                        && (i.key_pressed(egui::Key::Y)
+                            || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
+                    has_media && cmd && !i.modifiers.shift && i.key_pressed(egui::Key::R),
+                    has_media
+                        && cmd
+                        && (i.key_pressed(egui::Key::L)
+                            || (i.modifiers.shift && i.key_pressed(egui::Key::R))),
+                    cmd && i.key_pressed(egui::Key::O),
+                    cmd && i.key_pressed(egui::Key::E),
+                    video_mode && i.key_pressed(egui::Key::Space),
+                    video_mode && !cmd && i.key_pressed(egui::Key::ArrowLeft),
+                    video_mode && !cmd && i.key_pressed(egui::Key::ArrowRight),
+                    video_mode && !cmd && i.key_pressed(egui::Key::I),
+                    video_mode && !cmd && i.key_pressed(egui::Key::O),
+                )
+            });
             if open_file {
                 self.pick_media_file(ctx);
+            }
+            if do_rot_cw {
+                self.state.rotate_90_cw();
+            } else if do_rot_ccw {
+                self.state.rotate_90_ccw();
             }
             if export_file {
                 if video_mode {
@@ -2863,6 +3166,18 @@ impl eframe::App for SpektrafilmStudioApp {
                 self.state.allow_close_now = true;
                 self.state.show_close_confirm_dialog = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            DialogAction::DownloadAppUpdate => {
+                self.spawn_app_update_download(ctx.clone());
+            }
+            DialogAction::CancelAppUpdateDownload => {
+                self.cancel_app_update.store(true, Ordering::Relaxed);
+            }
+            DialogAction::ApplyAppUpdateAndRestart => {
+                self.apply_app_update_and_restart(ctx);
+            }
+            DialogAction::OpenAppReleaseInBrowser => {
+                self.open_app_release_in_browser();
             }
         }
 

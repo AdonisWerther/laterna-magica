@@ -729,12 +729,16 @@ pub fn compose_matched_recipe(
         _ => WorkflowMode::Spektrafilm,
     };
 
-    // Preserve user's export preferences, input color-space override, and unrelated spatial FX
+    // Preserve user's export preferences, input color-space override, geometry, and unrelated spatial FX
     rec.export = current_recipe.export.clone();
     rec.input_color_space_override = current_recipe.input_color_space_override;
+    rec.rotation = current_recipe.rotation;
+    rec.crop = current_recipe.crop;
     rec.vintage_bokeh = current_recipe.vintage_bokeh.clone();
     rec.chromatic_aberration = current_recipe.chromatic_aberration.clone();
     rec.analog_defects = current_recipe.analog_defects.clone();
+    rec.analog_video = current_recipe.analog_video.clone();
+    rec.double_exposure = current_recipe.double_exposure.clone();
     rec.paper_frame = current_recipe.paper_frame.clone();
     rec.scanner_fx = current_recipe.scanner_fx.clone();
 

@@ -1,12 +1,12 @@
 use egui::{ComboBox, RichText, Ui};
 use spektrafilm_studio::{
-    AppLanguage, DEFAULT_UPSTREAM_REPOS, WorkingColorSpace, detect_os_language, starter_looks, tr,
-    tr_catalog, tr_fmt,
+    AppLanguage, CURRENT_APP_VERSION, DEFAULT_UPSTREAM_REPOS, WorkingColorSpace,
+    detect_os_language, starter_looks, tr, tr_catalog, tr_fmt,
 };
 
-use crate::components::{accent_button, pill_button, section_card, studio_slider_f32};
+use crate::components::{accent_button, pill_button, pill_button_enabled, section_card, studio_slider_f32};
 use crate::panels::PanelAction;
-use crate::state::StudioAppState;
+use crate::state::{AppUpdatePhase, StudioAppState};
 use crate::theme::StudioThemeConfig;
 
 pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
@@ -78,9 +78,13 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     {
                         let keep_cs = state.recipe.export.output_color_space;
                         let keep_fmt = state.recipe.export.format;
+                        let keep_rot = state.recipe.rotation;
+                        let keep_crop = state.recipe.crop;
                         state.recipe = look.recipe.clone();
                         state.recipe.export.output_color_space = keep_cs;
                         state.recipe.export.format = keep_fmt;
+                        state.recipe.rotation = keep_rot;
+                        state.recipe.crop = keep_crop;
                         state.recipe.randomize_defect_seeds();
                         state.mark_dirty();
                         state.status_message =
@@ -148,6 +152,155 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                 }
                 if pill_button(ui, &theme, tr(lang, "setup.bundle_import"), false).clicked() {
                     action = PanelAction::ImportPresetBundleDialog;
+                }
+            });
+        },
+    );
+
+    // 2b. Laterna Magica App Auto-Updater (GitHub Releases)
+    section_card(
+        ui,
+        &theme,
+        tr(lang, "setup.app_update_title"),
+        Some(tr(lang, "setup.app_update_sub")),
+        |ui| {
+            ui.label(
+                RichText::new(tr_fmt(
+                    lang,
+                    "setup.app_update_current",
+                    &[("ver", CURRENT_APP_VERSION)],
+                ))
+                .small()
+                .color(theme.c_text()),
+            );
+
+            let phase_text = match &state.app_update_phase {
+                AppUpdatePhase::Idle => tr(lang, "setup.app_update_status_idle").to_string(),
+                AppUpdatePhase::Checking => tr(lang, "setup.app_update_status_checking").to_string(),
+                AppUpdatePhase::UpToDate => tr_fmt(
+                    lang,
+                    "setup.app_update_status_uptodate",
+                    &[("ver", CURRENT_APP_VERSION)],
+                ),
+                AppUpdatePhase::Available => {
+                    let v = state
+                        .app_update_release
+                        .as_ref()
+                        .map(|r| r.version.as_str())
+                        .unwrap_or("?");
+                    tr_fmt(lang, "setup.app_update_status_available", &[("ver", v)])
+                }
+                AppUpdatePhase::Downloading(p) => {
+                    let pct = ((p.clamp(0.0, 1.0) * 100.0).round() as u32).to_string();
+                    tr_fmt(lang, "setup.app_update_status_downloading", &[("pct", &pct)])
+                }
+                AppUpdatePhase::ReadyToInstall => {
+                    let v = state
+                        .app_update_staged
+                        .as_ref()
+                        .map(|s| s.version.as_str())
+                        .or_else(|| state.app_update_release.as_ref().map(|r| r.version.as_str()))
+                        .unwrap_or("?");
+                    tr_fmt(lang, "setup.app_update_status_ready", &[("ver", v)])
+                }
+                AppUpdatePhase::Error(err) => {
+                    tr_fmt(lang, "setup.app_update_status_error", &[("error", err)])
+                }
+            };
+            let phase_color = match &state.app_update_phase {
+                AppUpdatePhase::Available | AppUpdatePhase::ReadyToInstall => theme.c_accent(),
+                AppUpdatePhase::Error(_) => egui::Color32::from_rgb(245, 110, 110),
+                _ => theme.c_secondary(),
+            };
+            ui.label(RichText::new(phase_text).small().color(phase_color));
+
+            if let AppUpdatePhase::Downloading(p) = state.app_update_phase {
+                ui.add_space(3.0);
+                ui.add(
+                    egui::ProgressBar::new(p.clamp(0.0, 1.0))
+                        .desired_width((ui.available_width() - 8.0).max(120.0))
+                        .show_percentage(),
+                );
+            }
+
+            ui.add_space(4.0);
+            if ui
+                .checkbox(
+                    &mut state.theme.auto_check_app_updates,
+                    tr(lang, "setup.app_update_auto_check"),
+                )
+                .changed()
+            {
+                state.theme_dirty = true;
+            }
+            if ui
+                .checkbox(
+                    &mut state.theme.auto_download_app_updates,
+                    tr(lang, "setup.app_update_auto_dl"),
+                )
+                .changed()
+            {
+                state.theme_dirty = true;
+            }
+
+            if !state.app_update_portable_install && state.app_update_release.is_some() {
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(tr(lang, "setup.app_update_dev_hint"))
+                        .small()
+                        .color(theme.c_muted()),
+                );
+            }
+
+            ui.add_space(4.0);
+            let is_checking = matches!(state.app_update_phase, AppUpdatePhase::Checking);
+            let is_downloading = matches!(state.app_update_phase, AppUpdatePhase::Downloading(_));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                if pill_button_enabled(
+                    ui,
+                    &theme,
+                    tr(lang, "setup.app_update_check_btn"),
+                    false,
+                    !is_checking && !is_downloading,
+                )
+                .clicked()
+                {
+                    action = PanelAction::CheckAppUpdate;
+                }
+                if is_downloading {
+                    if pill_button(ui, &theme, tr(lang, "app.cancel"), false).clicked() {
+                        action = PanelAction::CancelAppUpdateDownload;
+                    }
+                } else if matches!(state.app_update_phase, AppUpdatePhase::Available)
+                    && state.app_update_portable_install
+                {
+                    if let Some(ref rel) = state.app_update_release {
+                        let lbl = tr_fmt(
+                            lang,
+                            "setup.app_update_download_btn",
+                            &[("ver", &rel.version)],
+                        );
+                        if accent_button(ui, &theme, &lbl, true).clicked() {
+                            action = PanelAction::DownloadAppUpdate;
+                        }
+                    }
+                } else if matches!(state.app_update_phase, AppUpdatePhase::ReadyToInstall) {
+                    let v = state
+                        .app_update_staged
+                        .as_ref()
+                        .map(|s| s.version.as_str())
+                        .unwrap_or("?");
+                    let lbl = tr_fmt(lang, "setup.app_update_install_btn", &[("ver", v)]);
+                    if accent_button(ui, &theme, &lbl, state.app_update_portable_install).clicked() {
+                        action = PanelAction::ApplyAppUpdateAndRestart;
+                    }
+                }
+                if state.app_update_release.is_some() || state.app_update_staged.is_some() {
+                    if pill_button(ui, &theme, tr(lang, "setup.app_update_open_gh"), false).clicked()
+                    {
+                        action = PanelAction::OpenAppReleaseInBrowser;
+                    }
                 }
             });
         },
@@ -232,9 +385,14 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                 });
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(!state.updater_busy, egui::Button::new(tr(lang, "setup.updater_check_gh")))
-                    .clicked()
+                if pill_button_enabled(
+                    ui,
+                    &theme,
+                    tr(lang, "setup.updater_check_gh"),
+                    false,
+                    !state.updater_busy,
+                )
+                .clicked()
                 {
                     action = PanelAction::CheckGithubRelease;
                 }
@@ -309,12 +467,14 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             ui.label(RichText::new(tr(lang, "setup.theme_label")).small().color(theme.c_muted()));
             ui.horizontal_wrapped(|ui| {
                 let apply_preset = |state: &mut StudioAppState, next: StudioThemeConfig| {
-                    let (keep_sh, keep_cs, keep_gl, keep_go, keep_lang) = (
+                    let (keep_sh, keep_cs, keep_gl, keep_go, keep_lang, keep_uc, keep_ud) = (
                         state.theme.tactile_shadows,
                         state.theme.canvas_card_shadow,
                         state.theme.glass_ui,
                         state.theme.glass_opacity,
                         state.theme.language,
+                        state.theme.auto_check_app_updates,
+                        state.theme.auto_download_app_updates,
                     );
                     state.theme = next;
                     state.theme.tactile_shadows = keep_sh;
@@ -322,6 +482,8 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                     state.theme.glass_ui = keep_gl;
                     state.theme.glass_opacity = keep_go;
                     state.theme.language = keep_lang;
+                    state.theme.auto_check_app_updates = keep_uc;
+                    state.theme.auto_download_app_updates = keep_ud;
                     state.theme_dirty = true;
                 };
                 if pill_button(ui, &theme, "Laterna Tactile", state.theme.preset_name == "Laterna Tactile").clicked() {

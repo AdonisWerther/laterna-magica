@@ -7,8 +7,120 @@
 use rayon::prelude::*;
 use spektrafilm_math::image::ImageBuf;
 
-use crate::recipe::CropParams;
+use crate::recipe::{CropParams, Rotation90};
 use crate::vintage_bokeh::DepthMapBuf;
+
+/// Rotate an `ImageBuf` by a non-destructive right-angle increment (parallelized across rows).
+pub fn rotate_image(src: &ImageBuf, rotation: Rotation90) -> ImageBuf {
+    if rotation.is_identity() || src.width == 0 || src.height == 0 {
+        return src.clone();
+    }
+    let w = src.width;
+    let h = src.height;
+    let src_w = w as usize;
+    let src_h = h as usize;
+    let src_data = &src.data;
+
+    match rotation {
+        Rotation90::Deg0 => src.clone(),
+        Rotation90::Deg90 => {
+            // 90° CW: out is (h x w), top-left (0,0) -> top-right (h-1,0)
+            let mut out = ImageBuf::new(h, w);
+            out.par_rows_mut().enumerate().for_each(|(dy, dst_row)| {
+                let sx = dy;
+                for dx in 0..src_h {
+                    let sy = src_h - 1 - dx;
+                    let src_off = (sy * src_w + sx) * 3;
+                    let dst_off = dx * 3;
+                    dst_row[dst_off..dst_off + 3].copy_from_slice(&src_data[src_off..src_off + 3]);
+                }
+            });
+            out
+        }
+        Rotation90::Deg180 => {
+            let mut out = ImageBuf::new(w, h);
+            out.par_rows_mut().enumerate().for_each(|(dy, dst_row)| {
+                let sy = src_h - 1 - dy;
+                for dx in 0..src_w {
+                    let sx = src_w - 1 - dx;
+                    let src_off = (sy * src_w + sx) * 3;
+                    let dst_off = dx * 3;
+                    dst_row[dst_off..dst_off + 3].copy_from_slice(&src_data[src_off..src_off + 3]);
+                }
+            });
+            out
+        }
+        Rotation90::Deg270 => {
+            // 90° CCW (270° CW): out is (h x w), top-left (0,0) -> bottom-left (0,w-1)
+            let mut out = ImageBuf::new(h, w);
+            out.par_rows_mut().enumerate().for_each(|(dy, dst_row)| {
+                let sx = src_w - 1 - dy;
+                for dx in 0..src_h {
+                    let sy = dx;
+                    let src_off = (sy * src_w + sx) * 3;
+                    let dst_off = dx * 3;
+                    dst_row[dst_off..dst_off + 3].copy_from_slice(&src_data[src_off..src_off + 3]);
+                }
+            });
+            out
+        }
+    }
+}
+
+/// Rotate an external `DepthMapBuf` with the exact same coordinate transform as `rotate_image`.
+pub fn rotate_depth_map(dm: &DepthMapBuf, rotation: Rotation90) -> DepthMapBuf {
+    if rotation.is_identity() || dm.width == 0 || dm.height == 0 {
+        return dm.clone();
+    }
+    let w = dm.width as usize;
+    let h = dm.height as usize;
+    let (out_w, out_h) = rotation.rotated_dimensions(dm.width, dm.height);
+    let mut data = vec![0.0_f32; (out_w as usize) * (out_h as usize)];
+    match rotation {
+        Rotation90::Deg0 => return dm.clone(),
+        Rotation90::Deg90 => {
+            for dy in 0..w {
+                for dx in 0..h {
+                    let sy = h - 1 - dx;
+                    data[dy * h + dx] = dm.data[sy * w + dy];
+                }
+            }
+        }
+        Rotation90::Deg180 => {
+            for dy in 0..h {
+                let sy = h - 1 - dy;
+                for dx in 0..w {
+                    data[dy * w + dx] = dm.data[sy * w + (w - 1 - dx)];
+                }
+            }
+        }
+        Rotation90::Deg270 => {
+            for dy in 0..w {
+                let sx = w - 1 - dy;
+                for dx in 0..h {
+                    data[dy * h + dx] = dm.data[dx * w + sx];
+                }
+            }
+        }
+    }
+    DepthMapBuf {
+        width: out_w,
+        height: out_h,
+        data,
+    }
+}
+
+/// Return output `(width, height)` after applying Stage-0 rotation and crop.
+pub fn transformed_dimensions(
+    src_w: u32,
+    src_h: u32,
+    rotation: Rotation90,
+    crop: &CropParams,
+    even_dims: bool,
+) -> (u32, u32) {
+    let (rw, rh) = rotation.rotated_dimensions(src_w, src_h);
+    cropped_dimensions(rw, rh, crop, even_dims)
+}
 
 /// Computed pixel rectangle clamped strictly inside source bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,6 +470,171 @@ mod tests {
             std::fs::read_to_string(&lut_a).unwrap(),
             std::fs::read_to_string(&lut_b).unwrap(),
             "LUT baking must ignore crop.active"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rotate_image_and_depth_map_exact_corners_and_crop_commutation() {
+        // 5x3 asymmetric image encoding exact source coordinates into (R, G, B).
+        let (w, h) = (5u32, 3u32);
+        let mut img = ImageBuf::new(w, h);
+        let mut dm_data = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                img.set(
+                    x,
+                    y,
+                    [
+                        from_f64(x as f64 / 10.0),
+                        from_f64(y as f64 / 10.0),
+                        from_f64((y * w + x) as f64 / 20.0),
+                    ],
+                );
+                dm_data.push((y * w + x) as f32 / 20.0);
+            }
+        }
+        let dm = DepthMapBuf::new(w, h, dm_data).unwrap();
+
+        let r0 = rotate_image(&img, Rotation90::Deg0);
+        assert_eq!(r0.data, img.data);
+
+        // 90° CW: (5x3) -> (3x5), TL(0,0)->TR(2,0), TR(4,0)->BR(2,4), BL(0,2)->TL(0,0), BR(4,2)->BL(0,4)
+        let r90 = rotate_image(&img, Rotation90::Deg90);
+        assert_eq!((r90.width, r90.height), (3, 5));
+        assert_eq!(r90.get(2, 0), img.get(0, 0));
+        assert_eq!(r90.get(2, 4), img.get(4, 0));
+        assert_eq!(r90.get(0, 0), img.get(0, 2));
+        assert_eq!(r90.get(0, 4), img.get(4, 2));
+
+        let r180 = rotate_image(&img, Rotation90::Deg180);
+        assert_eq!((r180.width, r180.height), (5, 3));
+        assert_eq!(r180.get(4, 2), img.get(0, 0));
+        assert_eq!(r180.get(0, 0), img.get(4, 2));
+
+        let r270 = rotate_image(&img, Rotation90::Deg270);
+        assert_eq!((r270.width, r270.height), (3, 5));
+        assert_eq!(r270.get(0, 4), img.get(0, 0));
+        assert_eq!(r270.get(0, 0), img.get(4, 0));
+        assert_eq!(r270.get(2, 4), img.get(0, 2));
+        assert_eq!(r270.get(2, 0), img.get(4, 2));
+
+        // 4x CW == identity, CW then CCW == identity
+        let roundtrip = rotate_image(
+            &rotate_image(&rotate_image(&r90, Rotation90::Deg90), Rotation90::Deg90),
+            Rotation90::Deg90,
+        );
+        assert_eq!((roundtrip.width, roundtrip.height), (w, h));
+        assert_eq!(roundtrip.data, img.data);
+        assert_eq!(rotate_image(&r90, Rotation90::Deg270).data, img.data);
+
+        // Depth map mirrors image rotation exactly
+        let dm90 = rotate_depth_map(&dm, Rotation90::Deg90);
+        assert_eq!((dm90.width, dm90.height), (3, 5));
+        assert_eq!(dm90.data[0 * 3 + 2], dm.data[0]);
+        assert_eq!(dm90.data[0 * 3 + 0], dm.data[2 * 5 + 0]);
+
+        let dm270 = rotate_depth_map(&dm, Rotation90::Deg270);
+        assert_eq!((dm270.width, dm270.height), (3, 5));
+        assert_eq!(dm270.data[4 * 3 + 0], dm.data[0]);
+        assert_eq!(dm270.data[0 * 3 + 2], dm.data[2 * 5 + 4]);
+
+        // Crop rotation commutes with image rotation
+        let mut big = ImageBuf::new(20, 10);
+        for y in 0..10u32 {
+            for x in 0..20u32 {
+                big.set(
+                    x,
+                    y,
+                    [from_f64(x as f64 / 20.0), from_f64(y as f64 / 10.0), from_f64(0.25)],
+                );
+            }
+        }
+        let c = CropParams {
+            active: true,
+            x0: 0.1,
+            y0: 0.2,
+            x1: 0.6,
+            y1: 0.8,
+            aspect: CropAspectPreset::Free,
+            orientation: CropOrientation::Landscape,
+        };
+        let cw_a = rotate_image(&apply_crop(&big, &c), Rotation90::Deg90);
+        let cw_b = apply_crop(&rotate_image(&big, Rotation90::Deg90), &c.rotate_cw());
+        assert_eq!((cw_a.width, cw_a.height), (cw_b.width, cw_b.height));
+        assert_eq!(cw_a.data, cw_b.data);
+
+        let ccw_a = rotate_image(&apply_crop(&big, &c), Rotation90::Deg270);
+        let ccw_b = apply_crop(&rotate_image(&big, Rotation90::Deg270), &c.rotate_ccw());
+        assert_eq!((ccw_a.width, ccw_a.height), (ccw_b.width, ccw_b.height));
+        assert_eq!(ccw_a.data, ccw_b.data);
+    }
+
+    #[test]
+    fn tiled_rotation_plus_crop_matches_full_frame_and_lut_bake_ignores_rotation() {
+        let engine = StudioEngine::new_cpu_only(repo_data_dir()).unwrap();
+        let tmp = std::env::temp_dir().join(format!("sf_rot_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let store = UserStore::new(&tmp);
+
+        let w = 160u32;
+        let h = 120u32;
+        let mut img = ImageBuf::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                img.set(
+                    x,
+                    y,
+                    [
+                        from_f64((x as f64 / w as f64) * 0.8 + 0.05),
+                        from_f64((y as f64 / h as f64) * 0.8 + 0.05),
+                        from_f64(0.35),
+                    ],
+                );
+            }
+        }
+
+        let mut recipe = StudioRecipe::neutral_original();
+        recipe.rotation = Rotation90::Deg90;
+        let (rw, rh) = recipe.rotation.rotated_dimensions(w, h);
+        recipe.crop = CropParams::centered_for_aspect(
+            rw,
+            rh,
+            CropAspectPreset::XPan,
+            CropOrientation::Landscape,
+        );
+        let expected_dims = transformed_dimensions(w, h, recipe.rotation, &recipe.crop, false);
+        let full = engine
+            .render_image(&img, &recipe, &store, None, Some(ExportBackend::CpuF64))
+            .unwrap();
+        let tiled = render_image_tiled_with_context(
+            &engine,
+            &img,
+            &recipe,
+            &store,
+            64,
+            16,
+            Some(ExportBackend::CpuF64),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!((full.linear_rec2020.width, full.linear_rec2020.height), expected_dims);
+        assert_eq!((tiled.linear_rec2020.width, tiled.linear_rec2020.height), expected_dims);
+        assert_eq!(full.linear_rec2020.data, tiled.linear_rec2020.data);
+
+        let mut unrotated = recipe.clone();
+        unrotated.rotation = Rotation90::Deg0;
+        let lut_a = tmp.join("rot_a.cube");
+        let lut_b = tmp.join("rot_b.cube");
+        bake_lumix_lut(&engine, &recipe, &store, LutColorSpace::Srgb, 9, &lut_a).unwrap();
+        bake_lumix_lut(&engine, &unrotated, &store, LutColorSpace::Srgb, 9, &lut_b).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&lut_a).unwrap(),
+            std::fs::read_to_string(&lut_b).unwrap(),
+            "LUT baking must ignore recipe.rotation"
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }

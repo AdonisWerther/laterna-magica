@@ -747,6 +747,7 @@ fn filtered_decode_update_look_and_xpan_crop_export() {
     let info = probe_video(&input, &tools).expect("probe input");
     // 1. Direct FfmpegFrameSource::open_filtered with crop + scale
     let filter = spektrafilm_video::DecodeFilter {
+        rotation: spektrafilm_studio::Rotation90::Deg0,
         crop: Some((20, 40, 260, 100)),
         scale: Some((130, 50)),
     };
@@ -840,6 +841,171 @@ fn filtered_decode_update_look_and_xpan_crop_export() {
         summary.output_width,
         summary.output_height
     );
+    assert_eq!(decode_all(&tools, &out_mp4).len(), 3);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rotation_90_180_270_video_parity_and_crop_export() {
+    use spektrafilm_studio::{CropAspectPreset, CropOrientation, CropParams, Rotation90};
+    let Some(tools) = tools_or_skip() else {
+        return;
+    };
+    let dir = temp_dir("rot-parity");
+    let input = dir.join("quadrants.mp4");
+    // Build a 160x100 clip with 4 distinct quadrant colors:
+    // TL = red, TR = green, BL = blue, BR = yellow.
+    let status = std::process::Command::new(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=80x50:r=24:d=0.25",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=lime:s=80x50:r=24:d=0.25",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=80x50:r=24:d=0.25",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=yellow:s=80x50:r=24:d=0.25",
+            "-filter_complex",
+            "[0:v][1:v]hstack=inputs=2[top];[2:v][3:v]hstack=inputs=2[bot];[top][bot]vstack=inputs=2[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(&input)
+        .status()
+        .expect("spawn ffmpeg quadrant clip");
+    assert!(status.success(), "failed to build quadrant test clip");
+
+    let engine = StudioEngine::new_cpu_only(data_dir()).unwrap();
+    let store = UserStore::new(dir.join("user"));
+
+    // Sample the 4 reference quadrant colors directly from the unrotated Deg0 frame
+    // so color-matrix differences (BT.601/BT.709/BT.2020) never cause false mismatches.
+    let base_cfg = VideoRenderConfig {
+        range: ClipRange::new(0, Some(3)),
+        max_dim: None,
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        fast_decode_scale: false,
+        ..VideoRenderConfig::default()
+    };
+    let mut sess_ref =
+        PreparedVideoSession::prepare(&input, &neutral_recipe(), &base_cfg, &engine, &store)
+            .expect("prepare unrotated reference session");
+    let f_ref = sess_ref.render_source_frame(1, None).unwrap().unwrap().image;
+    let (rw0, rh0) = (f_ref.width, f_ref.height);
+    let (rx0, ry0) = (rw0 / 5, rh0 / 5);
+    let ref_tl = f_ref.get(rx0, ry0);
+    let ref_tr = f_ref.get(rw0 - 1 - rx0, ry0);
+    let ref_bl = f_ref.get(rx0, rh0 - 1 - ry0);
+    let ref_br = f_ref.get(rw0 - 1 - rx0, rh0 - 1 - ry0);
+    let l2_dist = |a: [f32; 3], b: [f32; 3]| -> f32 {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    let assert_quadrant = |px: [f32; 3], expect: [f32; 3], label: &str| {
+        let d_expect = l2_dist(px, expect);
+        assert!(d_expect < 0.05, "{label}: expected {expect:?}, got {px:?} (d={d_expect:.4})");
+        for other in [ref_tl, ref_tr, ref_bl, ref_br] {
+            if l2_dist(other, expect) > 0.1 {
+                let d_other = l2_dist(px, other);
+                assert!(
+                    d_other > 0.3,
+                    "{label}: too close to wrong quadrant {other:?} (got {px:?}, d={d_other:.4})"
+                );
+            }
+        }
+    };
+
+    for (rot, expect_dims, expect_tl, expect_tr, expect_bl, expect_br) in [
+        (Rotation90::Deg90, (100u32, 160u32), ref_bl, ref_tl, ref_br, ref_tr),
+        (Rotation90::Deg180, (160u32, 100u32), ref_br, ref_bl, ref_tr, ref_tl),
+        (Rotation90::Deg270, (100u32, 160u32), ref_tr, ref_br, ref_tl, ref_bl),
+    ] {
+        let mut recipe = neutral_recipe();
+        recipe.rotation = rot;
+
+        let cfg_fast = VideoRenderConfig {
+            range: ClipRange::new(0, Some(3)),
+            max_dim: None,
+            backend: Some(ExportBackend::CpuF64),
+            audio: AudioMode::None,
+            overwrite: true,
+            fast_decode_scale: true,
+            ..VideoRenderConfig::default()
+        };
+        let cfg_rust = VideoRenderConfig {
+            fast_decode_scale: false,
+            ..cfg_fast.clone()
+        };
+
+        let mut sess_fast =
+            PreparedVideoSession::prepare(&input, &recipe, &cfg_fast, &engine, &store)
+                .expect("prepare fast rotated session");
+        let mut sess_rust =
+            PreparedVideoSession::prepare(&input, &recipe, &cfg_rust, &engine, &store)
+                .expect("prepare rust rotated session");
+        assert_eq!(sess_fast.output_dimensions(), expect_dims);
+        assert_eq!(sess_rust.output_dimensions(), expect_dims);
+
+        let f_fast = sess_fast.render_source_frame(1, None).unwrap().unwrap().image;
+        let f_rust = sess_rust.render_source_frame(1, None).unwrap().unwrap().image;
+        assert_eq!((f_fast.width, f_fast.height), expect_dims);
+        assert_eq!((f_rust.width, f_rust.height), expect_dims);
+        assert!(
+            max_abs_diff(&f_fast, &f_rust) < 1e-5,
+            "FFmpeg vs Rust rotation mismatch for {rot:?}: max_diff={}",
+            max_abs_diff(&f_fast, &f_rust)
+        );
+
+        let (w, h) = expect_dims;
+        let (mx, my) = (w / 5, h / 5);
+        assert_quadrant(f_fast.get(mx, my), expect_tl, &format!("{rot:?} TL"));
+        assert_quadrant(f_fast.get(w - 1 - mx, my), expect_tr, &format!("{rot:?} TR"));
+        assert_quadrant(f_fast.get(mx, h - 1 - my), expect_bl, &format!("{rot:?} BL"));
+        assert_quadrant(f_fast.get(w - 1 - mx, h - 1 - my), expect_br, &format!("{rot:?} BR"));
+    }
+
+    // Export Deg90 + XPan crop to yuv420p MP4
+    let mut recipe = neutral_recipe();
+    recipe.rotation = Rotation90::Deg90;
+    recipe.crop = CropParams::centered_for_aspect(
+        100,
+        160,
+        CropAspectPreset::XPan,
+        CropOrientation::Landscape,
+    );
+    let export_cfg = VideoRenderConfig {
+        range: ClipRange::new(0, Some(3)),
+        max_dim: None,
+        backend: Some(ExportBackend::CpuF64),
+        audio: AudioMode::None,
+        overwrite: true,
+        fast_decode_scale: false,
+        ..VideoRenderConfig::default()
+    };
+    let out_mp4 = dir.join("rot90_xpan.mp4");
+    let summary = render_video_file(&input, &out_mp4, &recipe, &export_cfg, &engine, &store, None, |_| {})
+        .expect("rot90 xpan video export");
+    assert_eq!(summary.frames_rendered, 3);
+    assert_eq!(summary.output_width, 100);
+    assert_eq!(summary.output_height % 2, 0);
     assert_eq!(decode_all(&tools, &out_mp4).len(), 3);
 
     let _ = std::fs::remove_dir_all(&dir);
