@@ -5,11 +5,13 @@ import type {
   CropOrientation,
   HistogramData,
   LutColorSpace,
+  LutFileFormat,
   ModuleId,
   ReferenceTransferControls,
   StudioRecipe,
   TemporalParams,
   UiSnapshot,
+  WorkingColorSpace,
 } from "../types";
 import { Histogram } from "./Histogram";
 import { DoubleModule } from "./modules/DoubleModule";
@@ -30,6 +32,7 @@ interface RightInspectorProps {
   onToggleModule: (m: ModuleId) => void;
   onSelectFilm: (id: string) => void;
   onCategoryPriority: (cat: string) => void;
+  onRequestPresetThumbs: (kind: "paper" | "scanner" | "leak" | "scratch" | "texture") => void;
   onRecipeChange: (next: StudioRecipe, commit?: boolean) => void;
   onTemporalChange: (next: TemporalParams) => void;
   onResetModule: (m: ModuleId) => void;
@@ -37,7 +40,11 @@ interface RightInspectorProps {
   onLoadPreset: (id: string) => void;
   onSavePreset: (name: string) => void;
   onLoadDepthMap: () => void;
+  onEstimateAutoDepth: () => void;
   onClearDepthMap: () => void;
+  showDepthOverlay: boolean;
+  onToggleDepthOverlay: (v: boolean) => void;
+  onFocusPick: (x: number, y: number) => void;
   onLoadRef: () => void;
   onRerunMatch: () => void;
   onClearMatch: () => void;
@@ -52,7 +59,7 @@ interface RightInspectorProps {
   cropOrientation: CropOrientation;
   onFlipCropOrientation: () => void;
   onImportLut: () => void;
-  onExportS9: (space: LutColorSpace, size: number) => void;
+  onExportLut: (space: LutColorSpace, outputSpace: WorkingColorSpace, size: number, format: LutFileFormat) => void;
   t: Translator;
 }
 
@@ -70,8 +77,10 @@ export function RightInspector(props: RightInspectorProps) {
           snapshot={snapshot}
           filmFormats={boot.filmFormats}
           starterLooks={boot.starterLooks}
+          toningPresets={boot.toningPresets}
           onSelectFilm={props.onSelectFilm}
           onCategoryPriority={props.onCategoryPriority}
+          onRequestPresetThumbs={props.onRequestPresetThumbs}
           onRecipeChange={props.onRecipeChange}
           onReset={() => props.onResetModule("film")}
           onApplyStarterLook={props.onApplyStarterLook}
@@ -89,7 +98,11 @@ export function RightInspector(props: RightInspectorProps) {
           onRecipeChange={props.onRecipeChange}
           onReset={() => props.onResetModule("optics")}
           onLoadDepthMap={props.onLoadDepthMap}
+          onEstimateAutoDepth={props.onEstimateAutoDepth}
           onClearDepthMap={props.onClearDepthMap}
+          showDepthOverlay={props.showDepthOverlay}
+          onToggleDepthOverlay={props.onToggleDepthOverlay}
+          onFocusPick={props.onFocusPick}
           t={t}
         />
 
@@ -159,10 +172,12 @@ export function RightInspector(props: RightInspectorProps) {
         <ScanDefectsModule
           expanded={expandedModule === "scan_defects"}
           onToggleExpand={() => onToggleModule("scan_defects")}
-          recipe={snapshot.recipe}
+          snapshot={snapshot}
           scannerPresets={boot.scannerPresets}
           lightLeakPresets={boot.lightLeakPresets}
           scratchPresets={boot.scratchPresets}
+          texturePresets={boot.texturePresets}
+          onRequestPresetThumbs={props.onRequestPresetThumbs}
           onRecipeChange={props.onRecipeChange}
           onReset={() => props.onResetModule("scan_defects")}
           t={t}
@@ -174,7 +189,7 @@ export function RightInspector(props: RightInspectorProps) {
           snapshot={snapshot}
           onRecipeChange={props.onRecipeChange}
           onImportLut={props.onImportLut}
-          onExportS9={props.onExportS9}
+          onExportLut={props.onExportLut}
           onReset={() => props.onResetModule("lut")}
           t={t}
         />

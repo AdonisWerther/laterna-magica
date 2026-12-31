@@ -91,9 +91,82 @@ fn f32_to_scalars(v: Vec<f32>) -> Vec<spektrafilm_math::precision::Scalar> {
 }
 
 #[cfg(feature = "wgpu-backend")]
+#[derive(Default)]
+struct BufferPoolInner {
+    buckets: std::collections::HashMap<(u64, u32), Vec<wgpu::Buffer>>,
+    total_buffers: usize,
+    total_bytes: u64,
+}
+
+#[cfg(feature = "wgpu-backend")]
+struct BufferPool {
+    inner: std::sync::Mutex<BufferPoolInner>,
+}
+
+#[cfg(feature = "wgpu-backend")]
+impl BufferPool {
+    const MAX_BUFFERS: usize = 16;
+    const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+    fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(BufferPoolInner::default()),
+        }
+    }
+
+    fn acquire(
+        &self,
+        device: &wgpu::Device,
+        size: u64,
+        usage: wgpu::BufferUsages,
+        label: &str,
+    ) -> wgpu::Buffer {
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(vec) = inner.buckets.get_mut(&(size, usage.bits())) {
+                if let Some(buf) = vec.pop() {
+                    inner.total_buffers = inner.total_buffers.saturating_sub(1);
+                    inner.total_bytes = inner.total_bytes.saturating_sub(size);
+                    return buf;
+                }
+            }
+        }
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn release(&self, buf: wgpu::Buffer, size: u64, usage: wgpu::BufferUsages) {
+        if size == 0 || size > Self::MAX_BYTES {
+            return;
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            if inner.total_buffers >= Self::MAX_BUFFERS
+                || inner.total_bytes.saturating_add(size) > Self::MAX_BYTES
+            {
+                inner.buckets.clear();
+                inner.total_buffers = 0;
+                inner.total_bytes = 0;
+            }
+            inner
+                .buckets
+                .entry((size, usage.bits()))
+                .or_default()
+                .push(buf);
+            inner.total_buffers += 1;
+            inner.total_bytes = inner.total_bytes.saturating_add(size);
+        }
+    }
+}
+
+#[cfg(feature = "wgpu-backend")]
 pub struct WgpuBackend {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    adapter_summary: String,
+    buffer_pool: BufferPool,
     /// Cache compiled compute pipelines keyed by shader source pointer.
     /// `&'static str` is fine because all our shader sources come from `include_str!`.
     pipeline_cache: std::sync::Mutex<std::collections::HashMap<usize, CachedPipeline>>,
@@ -108,8 +181,19 @@ struct CachedPipeline {
 #[cfg(feature = "wgpu-backend")]
 impl WgpuBackend {
     pub fn new() -> Option<Self> {
+        Self::with_preference(crate::GpuBackendPreference::Auto)
+    }
+
+    pub fn with_preference(pref: crate::GpuBackendPreference) -> Option<Self> {
+        let backends = match pref {
+            crate::GpuBackendPreference::Auto => wgpu::Backends::PRIMARY,
+            crate::GpuBackendPreference::Vulkan => wgpu::Backends::VULKAN,
+            crate::GpuBackendPreference::Dx12 => wgpu::Backends::DX12,
+            crate::GpuBackendPreference::Metal => wgpu::Backends::METAL,
+            crate::GpuBackendPreference::CpuOnly => return None,
+        };
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY,
+            backends,
             ..Default::default()
         });
 
@@ -173,6 +257,7 @@ impl WgpuBackend {
         ))
         .ok()?;
 
+        let adapter_summary = format!("{} ({:?})", adapter_info.name, adapter_info.backend);
         tracing::info!(
             adapter = adapter_info.name,
             backend = ?adapter_info.backend,
@@ -182,8 +267,197 @@ impl WgpuBackend {
         Some(Self {
             device,
             queue,
+            adapter_summary,
+            buffer_pool: BufferPool::new(),
             pipeline_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
+    }
+
+    pub fn adapter_summary(&self) -> &str {
+        &self.adapter_summary
+    }
+
+    /// Fused 2D GPU pre-film pass: 7-tap spectral lateral CA + off-center creative vignette.
+    pub fn pre_film_spatial_gpu(
+        &self,
+        img: &ImageBuf,
+        p: &crate::PreFilmSpatialGpuParams,
+    ) -> ImageBuf {
+        use wgpu::util::DeviceExt;
+        const SHADER: &str = include_str!("../../spektrafilm-shaders/wgsl/pre_film_spatial.wgsl");
+
+        #[repr(C)]
+        #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+        struct Uniforms {
+            width: u32,
+            height: u32,
+            full_width: u32,
+            full_height: u32,
+            origin_x: u32,
+            origin_y: u32,
+            ca_active: u32,
+            vig_active: u32,
+            ca_cx: f32,
+            ca_cy: f32,
+            ca_half_diag: f32,
+            ca_max_disp: f32,
+            ca_red_cyan: f32,
+            ca_blue_yellow: f32,
+            ca_rad_pow: f32,
+            vig_amount: f32,
+            vig_r0: f32,
+            vig_r1: f32,
+            vig_cx: f32,
+            vig_cy: f32,
+            vig_aspect_x: f32,
+            vig_aspect_y: f32,
+            _pad0: f32,
+            _pad1: f32,
+            taps: [[f32; 4]; 7],
+        }
+
+        let u = Uniforms {
+            width: img.width,
+            height: img.height,
+            full_width: p.full_width,
+            full_height: p.full_height,
+            origin_x: p.origin_x,
+            origin_y: p.origin_y,
+            ca_active: u32::from(p.ca_active),
+            vig_active: u32::from(p.vig_active),
+            ca_cx: p.ca_cx,
+            ca_cy: p.ca_cy,
+            ca_half_diag: p.ca_half_diag,
+            ca_max_disp: p.ca_max_disp,
+            ca_red_cyan: p.ca_red_cyan,
+            ca_blue_yellow: p.ca_blue_yellow,
+            ca_rad_pow: p.ca_rad_pow,
+            vig_amount: p.vig_amount,
+            vig_r0: p.vig_r0,
+            vig_r1: p.vig_r1,
+            vig_cx: p.vig_cx,
+            vig_cy: p.vig_cy,
+            vig_aspect_x: p.vig_aspect_x,
+            vig_aspect_y: p.vig_aspect_y,
+            _pad0: 0.0,
+            _pad1: 0.0,
+            taps: p.taps,
+        };
+
+        let cache = self.get_or_compile_pipeline(SHADER, || {
+            vec![
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ]
+        });
+        let key = SHADER.as_ptr() as usize;
+        let cached = cache.get(&key).expect("pipeline just inserted");
+
+        let img_bytes = (img.width as u64) * (img.height as u64) * 3 * 4;
+        let src_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let dst_usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+        let rb_usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+
+        let u_buf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("pre_film_spatial_u"),
+                contents: bytemuck::bytes_of(&u),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let src_buf = self
+            .buffer_pool
+            .acquire(&self.device, img_bytes, src_usage, "pre_film_src");
+        let dst_buf = self
+            .buffer_pool
+            .acquire(&self.device, img_bytes, dst_usage, "pre_film_dst");
+        let readback = self
+            .buffer_pool
+            .acquire(&self.device, img_bytes, rb_usage, "pre_film_rb");
+
+        let input_f32 = scalars_to_f32(&img.data);
+        self.queue
+            .write_buffer(&src_buf, 0, bytemuck::cast_slice(&input_f32));
+
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pre_film_spatial_bg"),
+            layout: &cached.bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: u_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: src_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: dst_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let wg_x = (img.width + 15) / 16;
+        let wg_y = (img.height + 15) / 16;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("pre_film_spatial_pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&cached.pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(wg_x, wg_y, 1);
+        }
+        encoder.copy_buffer_to_buffer(&dst_buf, 0, &readback, 0, img_bytes);
+        self.queue.submit(Some(encoder.finish()));
+
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range();
+        let out_f32: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        readback.unmap();
+
+        self.buffer_pool.release(src_buf, img_bytes, src_usage);
+        self.buffer_pool.release(dst_buf, img_bytes, dst_usage);
+        self.buffer_pool.release(readback, img_bytes, rb_usage);
+
+        ImageBuf::from_data(img.width, img.height, f32_to_scalars(out_f32))
     }
 
     /// Get or compile + cache a pipeline keyed by shader source pointer.
@@ -303,14 +577,12 @@ impl WgpuBackend {
             entries: &bind_entries,
         });
 
-        // Readback buffer
+        // Readback buffer (pooled to avoid repeated alloc/free across interactive frames)
         let output_size = bindings[output_idx].data.len() as u64;
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: output_size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let rb_usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        let readback = self
+            .buffer_pool
+            .acquire(&self.device, output_size, rb_usage, "readback");
 
         // Dispatch
         let workgroup_size = 1024u32;
@@ -342,6 +614,7 @@ impl WgpuBackend {
         let result: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
         drop(data);
         readback.unmap();
+        self.buffer_pool.release(readback, output_size, rb_usage);
         let _t_total = t_start.elapsed();
         let _ = t_compile;
         result
@@ -2130,6 +2403,18 @@ impl ComputeBackend for WgpuBackend {
 
     fn resident_chain_applies_post_scan(&self) -> bool {
         true
+    }
+
+    fn try_pre_film_spatial(
+        &self,
+        img: &ImageBuf,
+        params: &crate::PreFilmSpatialGpuParams,
+    ) -> Option<ImageBuf> {
+        Some(self.pre_film_spatial_gpu(img, params))
+    }
+
+    fn adapter_summary(&self) -> &str {
+        &self.adapter_summary
     }
 
     fn is_gpu(&self) -> bool {

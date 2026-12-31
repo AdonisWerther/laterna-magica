@@ -11,17 +11,18 @@ use spektrafilm_lut::{LutColorSpace, sanitize_lumix_filename};
 use spektrafilm_studio::{
     BokehPreset, CaPreset, CURRENT_APP_VERSION, CropAspectInfo, CropAspectPreset,
     CropOrientation, CropParams, DepthMapBuf, DepthSource,
-    DoubleExposurePreset, ExportBackend, ExportFormat, FilmFormatPreset,
+    DoubleExposurePreset, ExportBackend, FilmFormatPreset,
     HalationPreset, LATERNA_GITHUB_REPO, LightLeakPreset, PaperFramePreset, ReferenceMatchOptions,
     ReferenceTransferControls, ScannerPreset, ScratchPreset, StarterLook, StudioRecipe,
-    WorkingColorSpace, WorkflowMode, analyze_reference_image, bokeh_presets, ca_presets,
-    check_github_latest_release, check_latest_app_release, crop_aspect_presets,
-    double_exposure_presets, download_and_install_release, download_and_stage_windows_update,
-    encode_linear_rec2020_to_u8_rgba, film_format_presets, frame_presets, halation_presets,
-    import_profile_json, import_spektrafilm_archive, import_spektrafilm_directory,
-    is_allowed_github_url, launch_windows_update_and_exit, light_leak_presets, load_image,
-    match_reference_look, render_image_tiled_with_context, reset_overlay, rollback_overlay,
-    rotate_image, save_image, scanner_presets, scratch_presets, starter_looks, tr, tr_fmt,
+    TexturePreset, ToningPreset, WorkingColorSpace, WorkflowMode, analyze_reference_image,
+    bokeh_presets, ca_presets, check_github_latest_release, check_latest_app_release,
+    crop_aspect_presets, double_exposure_presets, download_and_install_release,
+    download_and_stage_windows_update, encode_linear_rec2020_to_u8_rgba, film_format_presets,
+    frame_presets, halation_presets, import_profile_json, import_spektrafilm_archive,
+    import_spektrafilm_directory, is_allowed_github_url, launch_windows_update_and_exit,
+    light_leak_presets, load_image, match_reference_look, render_image_tiled_with_context,
+    reset_overlay, rollback_overlay, rotate_image, save_image, scanner_presets, scratch_presets,
+    starter_looks, texture_presets, toning_presets, tr, tr_fmt,
 };
 use spektrafilm_video::{probe_video_file, render_video_file};
 use tauri::ipc::Response;
@@ -47,6 +48,8 @@ pub struct BootstrapPayload {
     pub scanner_presets: Vec<ScannerPreset>,
     pub light_leak_presets: Vec<LightLeakPreset>,
     pub scratch_presets: Vec<ScratchPreset>,
+    pub texture_presets: Vec<TexturePreset>,
+    pub toning_presets: Vec<ToningPreset>,
     pub frame_presets: Vec<PaperFramePreset>,
     pub crop_aspects: Vec<CropAspectInfo>,
     pub starter_looks: Vec<StarterLook>,
@@ -62,6 +65,54 @@ fn snap(backend: &AppBackend) -> Result<UiSnapshot, String> {
 fn emit_state(app: &AppHandle, backend: &AppBackend) {
     if let Ok(s) = snap(backend) {
         let _ = app.emit("state-snapshot", s);
+    }
+}
+
+fn transform_depth_map(
+    dm: &DepthMapBuf,
+    rotation: spektrafilm_studio::Rotation90,
+    crop: &CropParams,
+) -> DepthMapBuf {
+    let rotated = if !rotation.is_identity() {
+        Some(spektrafilm_studio::crop::rotate_depth_map(dm, rotation))
+    } else {
+        None
+    };
+    let after_rot = rotated.as_ref().unwrap_or(dm);
+    if crop.is_active() {
+        spektrafilm_studio::crop::crop_depth_map(after_rot, crop)
+    } else {
+        after_rot.clone()
+    }
+}
+
+fn sync_depth_preview_bmp(backend: &AppBackend) {
+    let dm_opt = {
+        let Ok(c) = backend.core.lock() else {
+            return;
+        };
+        let Some(s) = c.active_session() else {
+            return;
+        };
+        s.depth_map
+            .as_ref()
+            .map(|dm| transform_depth_map(dm, s.recipe.rotation, &s.recipe.crop))
+    };
+    if let Some(dm) = dm_opt {
+        let rgba = spektrafilm_studio::auto_depth::depth_map_to_preview_rgba(&dm);
+        let bmp = rgba_to_bmp(dm.width, dm.height, &rgba);
+        if let Ok(mut c) = backend.core.lock() {
+            c.depth_preview_gen = c.depth_preview_gen.wrapping_add(1).max(1);
+            let dg = c.depth_preview_gen;
+            if let Ok(mut blobs) = backend.blobs.write() {
+                blobs.depth_preview_bmp = Some((dg, bmp));
+            }
+        }
+    } else if let Ok(mut c) = backend.core.lock() {
+        c.depth_preview_gen = 0;
+        if let Ok(mut blobs) = backend.blobs.write() {
+            blobs.depth_preview_bmp = None;
+        }
     }
 }
 
@@ -433,6 +484,8 @@ pub fn bootstrap_state(backend: State<'_, AppBackend>) -> Result<BootstrapPayloa
         scanner_presets: scanner_presets(),
         light_leak_presets: light_leak_presets(),
         scratch_presets: scratch_presets(),
+        texture_presets: texture_presets(),
+        toning_presets: toning_presets(),
         frame_presets: frame_presets(),
         crop_aspects: crop_aspect_presets(),
         starter_looks: starter_looks(),
@@ -507,10 +560,16 @@ pub async fn open_media_dialog(
             .add_filter(
                 &filter_label,
                 &[
-                    "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3", "nef",
-                    "orf", "mp4", "mov", "mkv", "webm", "m4v", "avi",
+                    "jpg", "jpeg", "png", "tif", "tiff", "webp", "avif", "heic", "heif", "jxl",
+                    "exr", "hdr", "bmp", "gif", "tga", "qoi", "psd", "jp2", "j2k", "dpx", "pnm",
+                    "ppm", "pgm", "rw2", "dng", "arw", "srf", "sr2", "cr2", "cr3", "crw", "nef",
+                    "nrw", "orf", "ori", "raf", "pef", "ptx", "srw", "iiq", "3fr", "fff", "erf",
+                    "mef", "mrw", "rwl", "x3f", "gpr", "kdc", "dcr", "mos", "raw", "ari", "mp4",
+                    "mov", "mkv", "webm", "m4v", "avi", "mts", "m2ts", "ts", "mpg", "mpeg", "wmv",
+                    "flv", "ogv", "3gp", "mxf", "vob", "y4m", "apng",
                 ],
             )
+            .add_filter("Alle Dateien (*.*)", &["*"])
             .pick_files()
     })
     .await
@@ -558,6 +617,16 @@ pub fn activate_session(
         };
         c.active_session_id = Some(session_id);
         c.crop_mode = false;
+        c.depth_preview_gen = 0;
+        c.depth_provider = None;
+        c.preset_thumb_session_id = None;
+        c.preset_thumb_gens.clear();
+        c.cancel_preset_thumbs.store(true, Ordering::Relaxed);
+        c.cancel_preset_thumbs = Arc::new(AtomicBool::new(false));
+        if let Ok(mut blobs) = backend.blobs.write() {
+            blobs.preset_thumbs_bmp.clear();
+            blobs.depth_preview_bmp = None;
+        }
         let lru_hit = c
             .photo_lru
             .iter()
@@ -570,6 +639,7 @@ pub fn activate_session(
             .is_some_and(|s| s.video.info.is_some());
         (path, kind, rot, lru_hit, has_video_info)
     };
+    sync_depth_preview_bmp(&backend);
     let (path, kind, rot, lru_hit, has_video_info) = action;
     match kind {
         MediaKind::Photo => {
@@ -634,12 +704,20 @@ pub fn close_session(
             c.active_session_id = None;
             c.loaded_image = None;
             c.preview_input = None;
+            c.depth_preview_gen = 0;
+            c.depth_provider = None;
+            c.preset_thumb_session_id = None;
+            c.preset_thumb_gens.clear();
+            c.cancel_preset_thumbs.store(true, Ordering::Relaxed);
+            c.thumb_base = None;
             if let Ok(mut blobs) = backend.blobs.write() {
                 blobs.processed_rgba = None;
                 blobs.original_rgba = None;
                 blobs.ambient_bmp = None;
                 blobs.film_thumbs_bmp.clear();
                 blobs.film_thumb_orig_bmp = None;
+                blobs.preset_thumbs_bmp.clear();
+                blobs.depth_preview_bmp = None;
             }
             c.processed_gen = 0;
             c.original_gen = 0;
@@ -839,6 +917,7 @@ pub fn undo(
     if let (Some(rot), Some(pi)) = (rot_sync, pi) {
         sync_original_and_ambient(&backend, &pi, rot);
     }
+    sync_depth_preview_bmp(&backend);
     if is_video {
         workers.enqueue_video_preview(&backend);
     } else {
@@ -873,6 +952,7 @@ pub fn redo(
     if let (Some(rot), Some(pi)) = (rot_sync, pi) {
         sync_original_and_ambient(&backend, &pi, rot);
     }
+    sync_depth_preview_bmp(&backend);
     if is_video {
         workers.enqueue_video_preview(&backend);
     } else {
@@ -944,6 +1024,7 @@ pub fn rotate_90(
     if let Some(pi) = pi {
         sync_original_and_ambient(&backend, &pi, rot);
     }
+    sync_depth_preview_bmp(&backend);
     if is_video {
         workers.enqueue_video_preview(&backend);
     } else {
@@ -1046,6 +1127,7 @@ pub fn apply_crop(
         c.push_undo_snapshot(prev);
         c.active_session().is_some_and(|s| s.media_kind == MediaKind::Video)
     };
+    sync_depth_preview_bmp(&backend);
     if is_video {
         workers.enqueue_video_preview(&backend);
     } else {
@@ -1166,7 +1248,7 @@ pub async fn import_lut_dialog(
     let w = workers.inner().clone();
     let picked = tauri::async_runtime::spawn_blocking(|| {
         rfd::FileDialog::new()
-            .add_filter("LUT", &["cube", "vlt"])
+            .add_filter("LUT", &["cube", "vlt", "3dl", "csp", "look", "clf"])
             .pick_file()
     })
     .await
@@ -1178,9 +1260,11 @@ pub async fn import_lut_dialog(
 }
 
 #[tauri::command]
-pub async fn export_s9_lut_dialog(
+pub async fn export_lut_dialog(
     space: LutColorSpace,
+    output_space: Option<WorkingColorSpace>,
     size: usize,
+    format: Option<spektrafilm_lut::LutFileFormat>,
     app: AppHandle,
     backend: State<'_, AppBackend>,
 ) -> Result<(), String> {
@@ -1188,11 +1272,14 @@ pub async fn export_s9_lut_dialog(
         let c = backend.core.lock().map_err(|e| e.to_string())?;
         (c.engine.clone(), c.current_recipe().clone(), c.store.clone())
     };
-    let fname = format!("{}.cube", sanitize_lumix_filename(&recipe.name));
+    let fmt = format.unwrap_or(spektrafilm_lut::LutFileFormat::Cube);
+    let out_cs = output_space.unwrap_or(WorkingColorSpace::Srgb);
+    let ext = fmt.extension();
+    let fname = format!("{}.{ext}", sanitize_lumix_filename(&recipe.name));
     let Some(out) = tauri::async_runtime::spawn_blocking(move || {
         rfd::FileDialog::new()
             .set_file_name(&fname)
-            .add_filter("Lumix .cube LUT", &["cube"])
+            .add_filter(&format!(".{ext} LUT"), &[ext])
             .save_file()
     })
     .await
@@ -1202,16 +1289,34 @@ pub async fn export_s9_lut_dialog(
     };
     let b = backend.inner().clone();
     std::thread::spawn(move || {
-        let res = engine.bake_lumix_lut(&recipe, &store, space, size.clamp(17, 33), &out);
+        let res = engine.bake_universal_lut(&recipe, &store, space, out_cs, size.clamp(17, 65), fmt, &out);
         if let Ok(mut c) = b.core.lock() {
             match res {
-                Ok(()) => c.status_message = format!("LUT saved: {}", out.display()),
+                Ok(()) => c.status_message = format!("LUT gespeichert: {}", out.display()),
                 Err(e) => c.error_message = Some(format!("{e:#}")),
             }
         }
         emit_state(&app, &b);
     });
     Ok(())
+}
+
+#[tauri::command]
+pub async fn export_s9_lut_dialog(
+    space: LutColorSpace,
+    size: usize,
+    app: AppHandle,
+    backend: State<'_, AppBackend>,
+) -> Result<(), String> {
+    export_lut_dialog(
+        space,
+        Some(WorkingColorSpace::Srgb),
+        size.clamp(17, 33),
+        Some(spektrafilm_lut::LutFileFormat::Cube),
+        app,
+        backend,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1233,6 +1338,7 @@ pub async fn load_depth_map_dialog(
     let dm = DepthMapBuf::from_image_file(&path).map_err(|e| format!("{e:#}"))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
     if let Ok(mut c) = backend.core.lock() {
+        c.depth_provider = Some("External Map".into());
         if let Some(s) = c.active_session_mut() {
             s.depth_map_path = Some(path);
             s.depth_map_name = Some(name);
@@ -1241,8 +1347,121 @@ pub async fn load_depth_map_dialog(
             s.recipe.vintage_bokeh.active = true;
         }
     }
+    sync_depth_preview_bmp(&backend);
     workers.enqueue_preview(&backend);
     emit_state(&app, &backend);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn estimate_auto_depth(
+    app: AppHandle,
+    backend: State<'_, AppBackend>,
+    workers: State<'_, WorkerHub>,
+) -> Result<(), String> {
+    let (img_opt, user_dir, session_id) = {
+        let mut c = backend.core.lock().map_err(|e| e.to_string())?;
+        if c.depth_estimating {
+            return Ok(());
+        }
+        let img = c
+            .preview_input
+            .clone()
+            .or_else(|| c.loaded_image.as_ref().map(|l| Arc::new(l.linear_rec2020.clone())));
+        let sid = c.active_session_id;
+        if img.is_none() || sid.is_none() {
+            return Err("Kein Foto geladen.".into());
+        }
+        c.depth_estimating = true;
+        c.error_message = None;
+        c.status_message = "KI-Tiefenkarte wird berechnet…".into();
+        (img, c.store.root().to_path_buf(), sid.unwrap())
+    };
+    emit_state(&app, &backend);
+    let b = backend.inner().clone();
+    let w = workers.inner().clone();
+    std::thread::spawn(move || {
+        let res = spektrafilm_studio::auto_depth::estimate_auto_depth_with_onnx(
+            &user_dir,
+            &img_opt.unwrap(),
+        );
+        match res {
+            Ok((dm, provider)) => {
+                if let Ok(mut c) = b.core.lock() {
+                    c.depth_estimating = false;
+                    c.depth_provider = Some(provider.clone());
+                    if let Some(s) = c.sessions.iter_mut().find(|s| s.id == session_id) {
+                        let transformed = transform_depth_map(&dm, s.recipe.rotation, &s.recipe.crop);
+                        let sampled = transformed.sample_bilinear(0.5, 0.5);
+                        s.depth_map_name = Some(format!("KI ({provider})"));
+                        s.depth_map_path = None;
+                        s.depth_map = Some(Arc::new(dm));
+                        s.recipe.vintage_bokeh.depth_source = DepthSource::AutoAi;
+                        s.recipe.vintage_bokeh.invert_depth = true;
+                        s.recipe.vintage_bokeh.focus_depth = 1.0 - sampled;
+                        s.recipe.vintage_bokeh.active = true;
+                    }
+                    c.status_message = format!("KI-Tiefenkarte fertig ({provider})");
+                }
+                sync_depth_preview_bmp(&b);
+                w.enqueue_preview(&b);
+            }
+            Err(e) => {
+                if let Ok(mut c) = b.core.lock() {
+                    c.depth_estimating = false;
+                    c.error_message = Some(format!("{e:#}"));
+                }
+            }
+        }
+        emit_state(&app, &b);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn pick_focus_point(
+    x: f32,
+    y: f32,
+    app: AppHandle,
+    backend: State<'_, AppBackend>,
+    workers: State<'_, WorkerHub>,
+) -> Result<(), String> {
+    let cx = x.clamp(0.0, 1.0);
+    let cy = y.clamp(0.0, 1.0);
+    if let Ok(mut c) = backend.core.lock() {
+        let prev = c.current_recipe().clone();
+        if let Some(s) = c.active_session_mut() {
+            s.recipe.vintage_bokeh.focus_x = cx;
+            s.recipe.vintage_bokeh.focus_y = cy;
+            s.recipe.vintage_bokeh.active = true;
+            if s.recipe.vintage_bokeh.depth_source != DepthSource::RadialZone {
+                if let Some(ref dm) = s.depth_map {
+                    let transformed = transform_depth_map(dm, s.recipe.rotation, &s.recipe.crop);
+                    let raw = transformed.sample_bilinear(cx, cy);
+                    s.recipe.vintage_bokeh.focus_depth = if s.recipe.vintage_bokeh.invert_depth {
+                        1.0 - raw
+                    } else {
+                        raw
+                    };
+                }
+            }
+        }
+        c.push_undo_snapshot(prev);
+    }
+    workers.enqueue_preview(&backend);
+    emit_state(&app, &backend);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn request_preset_thumbs(
+    kind: String,
+    backend: State<'_, AppBackend>,
+    workers: State<'_, WorkerHub>,
+) -> Result<(), String> {
+    if matches!(kind.as_str(), "paper" | "scanner" | "leak" | "scratch" | "texture") {
+        workers.enqueue_preset_thumbs(&backend, &kind);
+    }
     Ok(())
 }
 
@@ -1253,6 +1472,11 @@ pub fn clear_depth_map(
     workers: State<'_, WorkerHub>,
 ) -> Result<(), String> {
     if let Ok(mut c) = backend.core.lock() {
+        c.depth_preview_gen = 0;
+        c.depth_provider = None;
+        if let Ok(mut blobs) = backend.blobs.write() {
+            blobs.depth_preview_bmp = None;
+        }
         if let Some(s) = c.active_session_mut() {
             s.depth_map_path = None;
             s.depth_map_name = None;
@@ -1530,6 +1754,7 @@ pub fn update_video_state(
     encoder_preset: Option<String>,
     audio_copy: Option<bool>,
     parallel_encode: Option<bool>,
+    use_hardware_encoder: Option<bool>,
     loop_enabled: Option<bool>,
     app: AppHandle,
     backend: State<'_, AppBackend>,
@@ -1565,6 +1790,9 @@ pub fn update_video_state(
             }
             if let Some(p) = parallel_encode {
                 s.video.parallel_encode = p;
+            }
+            if let Some(hw) = use_hardware_encoder {
+                s.video.use_hardware_encoder = hw;
             }
             if let Some(l) = loop_enabled {
                 s.video.loop_enabled = l;
@@ -1699,21 +1927,56 @@ pub async fn export_photo_dialog(
         let res: anyhow::Result<()> = (|| -> anyhow::Result<()> {
             if rec.export.backend == ExportBackend::CpuF64 {
                 if let Some(f64_bin) = locate_f64_cli() {
-                    run_f64_subprocess(
+                    let tmp_ai_depth = if depth_path.is_none() {
+                        if let Some(ref dm) = depth_buf {
+                            let tp = std::env::temp_dir()
+                                .join(format!("lm_ai_depth_{}.png", std::process::id()));
+                            let u16_pixels: Vec<u16> = dm
+                                .data
+                                .iter()
+                                .map(|&v| {
+                                    let clamped = if v.is_finite() {
+                                        v.clamp(0.0, 1.0)
+                                    } else {
+                                        0.0
+                                    };
+                                    (clamped * 65535.0).round() as u16
+                                })
+                                .collect();
+                            let img_buf = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_raw(
+                                dm.width,
+                                dm.height,
+                                u16_pixels,
+                            )
+                            .ok_or_else(|| anyhow::anyhow!("failed packing AI depth PNG"))?;
+                            img_buf.save(&tp)?;
+                            Some(tp)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let eff_depth_path = depth_path.as_deref().or(tmp_ai_depth.as_deref());
+                    let sub_res = run_f64_subprocess(
                         &f64_bin,
                         &src_path,
                         &out_path,
                         &rec,
                         &data_dir,
                         store.root(),
-                        depth_path.as_deref(),
+                        eff_depth_path,
                         if rec.double_exposure.active {
                             exp2_path.as_deref()
                         } else {
                             None
                         },
                         &cancel,
-                    )
+                    );
+                    if let Some(tp) = tmp_ai_depth {
+                        let _ = std::fs::remove_file(tp);
+                    }
+                    sub_res
                 } else {
                     let exp2 = if rec.double_exposure.active {
                         exp2_buf.as_ref().map(|l| &l.linear_rec2020)
@@ -1797,12 +2060,7 @@ fn run_f64_subprocess(
         s.push(p.as_os_str());
         s
     };
-    let fmt_arg = match recipe.export.format {
-        ExportFormat::Jpeg => "jpeg",
-        ExportFormat::Png8 => "png8",
-        ExportFormat::Png16 => "png16",
-        ExportFormat::Tiff16 => "tiff16",
-    };
+    let fmt_arg = recipe.export.format.cli_name();
     let mut cmd = Command::new(f64_bin);
     cmd.arg("render")
         .arg(flag("--input", input))
@@ -1884,11 +2142,9 @@ pub async fn export_video_dialog(
         )
     };
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("clip").to_string();
-    let ext = if config.encode.video_codec == "prores_ks" {
-        "mov"
-    } else {
-        "mp4"
-    };
+    let ext = spektrafilm_video::VideoCodecPreset::from_codec_name(&config.encode.video_codec)
+        .map(|p| p.extension())
+        .unwrap_or("mp4");
     let Some(out) = tauri::async_runtime::spawn_blocking(move || {
         rfd::FileDialog::new()
             .set_directory(default_video_export_dir())
@@ -2099,13 +2355,26 @@ pub fn apply_app_update_and_restart(backend: State<'_, AppBackend>) -> Result<()
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     if is_allowed_github_url(&url, LATERNA_GITHUB_REPO) {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", "", &url]);
         #[cfg(windows)]
-        {
+        let mut cmd = {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
+            let mut c = Command::new("cmd");
+            c.args(["/C", "start", "", &url]);
+            c.creation_flags(0x0800_0000);
+            c
+        };
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = Command::new("open");
+            c.arg(&url);
+            c
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let mut cmd = {
+            let mut c = Command::new("xdg-open");
+            c.arg(&url);
+            c
+        };
         let _ = cmd.spawn();
     }
     Ok(())

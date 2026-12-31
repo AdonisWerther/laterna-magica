@@ -56,6 +56,7 @@ pub enum WorkingColorSpace {
     #[default]
     AdobeRgb,
     Srgb,
+    DisplayP3,
 }
 
 impl WorkingColorSpace {
@@ -63,6 +64,7 @@ impl WorkingColorSpace {
         match self {
             Self::AdobeRgb => "Adobe RGB (1998)",
             Self::Srgb => "sRGB",
+            Self::DisplayP3 => "Display P3",
         }
     }
 
@@ -70,6 +72,7 @@ impl WorkingColorSpace {
         match self {
             Self::AdobeRgb => "AdobeCompat-v4.icc",
             Self::Srgb => "sRGB-v4.icc",
+            Self::DisplayP3 => "DisplayP3-v4.icc",
         }
     }
 }
@@ -89,15 +92,90 @@ pub enum ExportFormat {
     Jpeg,
     Png8,
     Png16,
+    Tiff8,
     Tiff16,
+    Webp,
+    WebpLossless,
+    Avif,
+    Jxl,
+    Exr,
+    Bmp,
 }
 
 impl ExportFormat {
+    pub const ALL: &'static [ExportFormat] = &[
+        Self::Jpeg,
+        Self::Png8,
+        Self::Png16,
+        Self::Tiff8,
+        Self::Tiff16,
+        Self::Webp,
+        Self::WebpLossless,
+        Self::Avif,
+        Self::Jxl,
+        Self::Exr,
+        Self::Bmp,
+    ];
+
     pub fn extension(self) -> &'static str {
         match self {
             Self::Jpeg => "jpg",
             Self::Png8 | Self::Png16 => "png",
-            Self::Tiff16 => "tif",
+            Self::Tiff8 | Self::Tiff16 => "tif",
+            Self::Webp | Self::WebpLossless => "webp",
+            Self::Avif => "avif",
+            Self::Jxl => "jxl",
+            Self::Exr => "exr",
+            Self::Bmp => "bmp",
+        }
+    }
+
+    pub fn cli_name(self) -> &'static str {
+        match self {
+            Self::Jpeg => "jpeg",
+            Self::Png8 => "png8",
+            Self::Png16 => "png16",
+            Self::Tiff8 => "tiff8",
+            Self::Tiff16 => "tiff16",
+            Self::Webp => "webp",
+            Self::WebpLossless => "webp_lossless",
+            Self::Avif => "avif",
+            Self::Jxl => "jxl",
+            Self::Exr => "exr",
+            Self::Bmp => "bmp",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Jpeg => "JPEG (.jpg)",
+            Self::Png8 => "PNG 8-Bit (.png)",
+            Self::Png16 => "PNG 16-Bit (.png)",
+            Self::Tiff8 => "TIFF 8-Bit (.tif)",
+            Self::Tiff16 => "TIFF 16-Bit (.tif)",
+            Self::Webp => "WebP (.webp)",
+            Self::WebpLossless => "WebP Lossless (.webp)",
+            Self::Avif => "AVIF (.avif)",
+            Self::Jxl => "JPEG XL (.jxl)",
+            Self::Exr => "OpenEXR 32-Bit (.exr)",
+            Self::Bmp => "BMP (.bmp)",
+        }
+    }
+
+    pub fn from_cli_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" => Some(Self::Jpeg),
+            "png" | "png8" => Some(Self::Png8),
+            "png16" => Some(Self::Png16),
+            "tif8" | "tiff8" => Some(Self::Tiff8),
+            "tif" | "tiff" | "tiff16" => Some(Self::Tiff16),
+            "webp" => Some(Self::Webp),
+            "webp_lossless" | "webp-lossless" | "webplossless" => Some(Self::WebpLossless),
+            "avif" => Some(Self::Avif),
+            "jxl" | "jpegxl" | "jpeg_xl" => Some(Self::Jxl),
+            "exr" | "openexr" => Some(Self::Exr),
+            "bmp" => Some(Self::Bmp),
+            _ => None,
         }
     }
 }
@@ -335,12 +413,26 @@ fn default_leak_motion_amount() -> f32 {
     0.75
 }
 
+/// Optical/spectral style of a pre-film camera light leak (DxO FilmPack-inspired).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LightLeakStyle {
+    #[default]
+    ClassicWarm,
+    WhiteOverexposure,
+    SprocketHoles,
+    PrismSpectrum,
+    SoftHaze,
+}
+
 /// Pre-film additive spectral camera light leak parameters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LightLeakParams {
     pub active: bool,
     pub preset_id: String,
+    #[serde(default)]
+    pub style: LightLeakStyle,
     pub edge: LightLeakEdge,
     /// Additive linear exposure boost (`0.0..=2.0`).
     pub intensity: f32,
@@ -381,6 +473,7 @@ impl Default for LightLeakParams {
         Self {
             active: false,
             preset_id: "off".to_string(),
+            style: LightLeakStyle::ClassicWarm,
             edge: LightLeakEdge::Right,
             intensity: 0.55,
             position: 0.5,
@@ -454,12 +547,121 @@ impl Default for ScratchDustParams {
     }
 }
 
-/// Combined analog physical defects (pre-film light leaks + post-film scratches & dust).
+/// Procedural physical textures & environmental aging (water rings, chemical drag, creases, paper grain).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnalogTextureParams {
+    pub active: bool,
+    pub preset_id: String,
+    /// Dried mineral water droplet rings (`0.0..=1.0`).
+    pub water_stains: f32,
+    /// Uneven chemical development blotches / bromide drag (`0.0..=1.0`).
+    pub chemical_stains: f32,
+    /// Folded/creased darkroom paper lines (`0.0..=1.0`).
+    pub paper_creases: f32,
+    /// Fibrous baryta/cotton & wet-plate edge wear (`0.0..=1.0`).
+    pub paper_grain: f32,
+    pub seed: u64,
+    #[serde(default = "default_true")]
+    pub auto_randomize_seed: bool,
+}
+
+impl Default for AnalogTextureParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            preset_id: "off".to_string(),
+            water_stains: 0.0,
+            chemical_stains: 0.0,
+            paper_creases: 0.0,
+            paper_grain: 0.0,
+            seed: 7319,
+            auto_randomize_seed: true,
+        }
+    }
+}
+
+/// Creative lens effects: off-center vignetting, Orton/Pro-Mist soft focus, and Holga blur vignetting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CreativeOpticsParams {
+    pub active: bool,
+    /// `-1.0` dark corner falloff .. `0.0` off .. `+1.0` bright frosted vignette.
+    pub vignette_amount: f32,
+    pub vignette_midpoint: f32,
+    pub vignette_feather: f32,
+    pub vignette_center_x: f32,
+    pub vignette_center_y: f32,
+    /// Orton / Pro-Mist dream highlight glow (`0.0..=1.0`).
+    pub soft_focus_amount: f32,
+    pub soft_focus_radius: f32,
+    /// Holga / meniscus edge blur keeping center sharp (`0.0..=1.0`).
+    pub blur_vignette_amount: f32,
+}
+
+impl Default for CreativeOpticsParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            vignette_amount: 0.0,
+            vignette_midpoint: 0.55,
+            vignette_feather: 0.65,
+            vignette_center_x: 0.5,
+            vignette_center_y: 0.5,
+            soft_focus_amount: 0.0,
+            soft_focus_radius: 0.015,
+            blur_vignette_amount: 0.0,
+        }
+    }
+}
+
+impl CreativeOpticsParams {
+    pub fn is_effective(&self) -> bool {
+        self.active
+            && (self.vignette_amount.abs() > 1e-3
+                || self.soft_focus_amount > 1e-3
+                || self.blur_vignette_amount > 1e-3)
+    }
+}
+
+/// Pointwise darkroom chemical toning / split-toning (sepia, selenium, cyanotype, platinum, warm/cool).
+/// Purely pointwise color math — kept active when baking LUTs!
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DarkroomToningParams {
+    pub active: bool,
+    pub preset_id: String,
+    pub strength: f32,
+    pub shadow_tint: [f32; 3],
+    pub highlight_tint: [f32; 3],
+}
+
+impl Default for DarkroomToningParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            preset_id: "off".to_string(),
+            strength: 0.65,
+            shadow_tint: [1.0, 1.0, 1.0],
+            highlight_tint: [1.0, 1.0, 1.0],
+        }
+    }
+}
+
+impl DarkroomToningParams {
+    pub fn is_effective(&self) -> bool {
+        self.active && self.strength.is_finite() && self.strength > 1e-3
+    }
+}
+
+/// Combined analog physical defects (pre-film light leaks + post-film scratches, dust & textures).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AnalogDefectsParams {
     pub light_leaks: LightLeakParams,
     pub scratches: ScratchDustParams,
+    #[serde(default)]
+    pub textures: AnalogTextureParams,
 }
 
 /// Target frame aspect ratio (standard gallery, real photography, cinema, and instant-film prints).
@@ -915,12 +1117,25 @@ pub enum PaperSurfaceFinish {
     MatteCotton,
 }
 
+/// Structural style of the simulated photographic border.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PaperFrameStyle {
+    #[default]
+    Classic,
+    NegativeCarrier,
+    FilmStrip35mm,
+    SlideMount,
+}
+
 /// Physical photo-paper frame/border configuration (applied once after final scan/stitch).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PaperFrameParams {
     pub active: bool,
     pub preset_id: String,
+    #[serde(default)]
+    pub style: PaperFrameStyle,
     pub aspect_ratio: FrameAspectRatio,
     pub fit_mode: FrameFitMode,
     /// Uniform side/top border margin as a fraction of photo short edge (`0.0..=0.35`).
@@ -944,6 +1159,7 @@ impl Default for PaperFrameParams {
         Self {
             active: false,
             preset_id: "off".to_string(),
+            style: PaperFrameStyle::Classic,
             aspect_ratio: FrameAspectRatio::Original,
             fit_mode: FrameFitMode::Contain,
             border_thickness: 0.055,
@@ -1467,10 +1683,14 @@ pub struct StudioRecipe {
     pub crop: CropParams,
     pub preconditioning: PreConditioningParams,
     pub vintage_bokeh: VintageBokehParams,
+    #[serde(default)]
+    pub creative_optics: CreativeOpticsParams,
     pub chromatic_aberration: ChromaticAberrationParams,
     pub analog_defects: AnalogDefectsParams,
     #[serde(default)]
     pub analog_video: AnalogVideoParams,
+    #[serde(default)]
+    pub darkroom_toning: DarkroomToningParams,
     pub paper_frame: PaperFrameParams,
     pub grain_style: GrainStyleParams,
     pub scanner_fx: ScannerFxParams,
@@ -1498,9 +1718,11 @@ impl Default for StudioRecipe {
             crop: CropParams::default(),
             preconditioning: PreConditioningParams::default(),
             vintage_bokeh: VintageBokehParams::default(),
+            creative_optics: CreativeOpticsParams::default(),
             chromatic_aberration: ChromaticAberrationParams::default(),
             analog_defects: AnalogDefectsParams::default(),
             analog_video: AnalogVideoParams::default(),
+            darkroom_toning: DarkroomToningParams::default(),
             paper_frame: PaperFrameParams::default(),
             grain_style: GrainStyleParams::default(),
             scanner_fx: ScannerFxParams::default(),
@@ -1523,10 +1745,13 @@ impl StudioRecipe {
         r.rotation = Rotation90::Deg0;
         r.crop = CropParams::default();
         r.vintage_bokeh.active = false;
+        r.creative_optics = CreativeOpticsParams::default();
         r.chromatic_aberration.active = false;
         r.analog_defects.light_leaks.active = false;
         r.analog_defects.scratches.active = false;
+        r.analog_defects.textures = AnalogTextureParams::default();
         r.analog_video.enabled = false;
+        r.darkroom_toning = DarkroomToningParams::default();
         r.paper_frame.active = false;
         r.preconditioning = PreConditioningParams::default();
         r.scanner_fx = ScannerFxParams::default();
@@ -1548,10 +1773,13 @@ impl StudioRecipe {
             && self.preconditioning.softening_sigma <= 0.05
             && self.preconditioning.highlight_headroom <= 0.001
             && !self.vintage_bokeh.active
+            && !self.creative_optics.is_effective()
             && !self.chromatic_aberration.active
             && !self.analog_defects.light_leaks.active
             && !self.analog_defects.scratches.active
+            && !self.analog_defects.textures.active
             && !self.analog_video.is_active()
+            && !self.darkroom_toning.is_effective()
             && !self.paper_frame.active
             && self.scanner_fx.light_noise_amount <= 0.0005
             && self.scanner_fx.shadow_noise_amount <= 0.0005
@@ -1567,6 +1795,9 @@ impl StudioRecipe {
         if self.analog_defects.light_leaks.auto_randomize_seed {
             self.analog_defects.light_leaks.seed = fresh_random_seed();
         }
+        if self.analog_defects.textures.auto_randomize_seed {
+            self.analog_defects.textures.seed = fresh_random_seed();
+        }
         self.scanner_fx.seed = fresh_random_seed();
     }
 
@@ -1581,6 +1812,10 @@ impl StudioRecipe {
         if out.analog_defects.light_leaks.auto_randomize_seed {
             out.analog_defects.light_leaks.seed =
                 derive_batch_seed(out.analog_defects.light_leaks.seed, file_key);
+        }
+        if out.analog_defects.textures.auto_randomize_seed {
+            out.analog_defects.textures.seed =
+                derive_batch_seed(out.analog_defects.textures.seed, file_key);
         }
         out
     }

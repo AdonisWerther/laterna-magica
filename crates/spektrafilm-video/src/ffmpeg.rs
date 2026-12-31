@@ -160,6 +160,7 @@ impl FfmpegTools {
                     dir.to_path_buf(),
                     dir.join("ffmpeg"),
                     dir.join("ffmpeg").join("bin"),
+                    dir.join("..").join("Resources").join("ffmpeg"),
                 ] {
                     if let Some(tools) =
                         Self::from_dir_if_present(&candidate, ffmpeg_name, ffprobe_name)
@@ -180,6 +181,14 @@ impl FfmpegTools {
                         break;
                     }
                 }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        for candidate in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            if let Some(tools) =
+                Self::from_dir_if_present(Path::new(candidate), ffmpeg_name, ffprobe_name)
+            {
+                return Ok(tools);
             }
         }
 
@@ -717,11 +726,141 @@ pub enum AudioMode {
     None,
 }
 
+/// High-level video export codec presets mapped onto FFmpeg encoders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoCodecPreset {
+    #[default]
+    H264,
+    H265,
+    Av1,
+    ProRes422Hq,
+    ProRes4444,
+    DnxhR,
+    Vp9Webm,
+    Gif,
+    AnimatedWebp,
+}
+
+impl VideoCodecPreset {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::H264 | Self::H265 | Self::Av1 => "mp4",
+            Self::ProRes422Hq | Self::ProRes4444 | Self::DnxhR => "mov",
+            Self::Vp9Webm => "webm",
+            Self::Gif => "gif",
+            Self::AnimatedWebp => "webp",
+        }
+    }
+
+    pub fn software_encoder(self) -> &'static str {
+        match self {
+            Self::H264 => "libx264",
+            Self::H265 => "libx265",
+            Self::Av1 => "libsvtav1",
+            Self::ProRes422Hq | Self::ProRes4444 => "prores_ks",
+            Self::DnxhR => "dnxhd",
+            Self::Vp9Webm => "libvpx-vp9",
+            Self::Gif => "gif",
+            Self::AnimatedWebp => "libwebp_anim",
+        }
+    }
+
+    pub fn default_pixel_format(self) -> &'static str {
+        match self {
+            Self::H264 | Self::H265 | Self::Av1 | Self::Vp9Webm | Self::AnimatedWebp => "yuv420p",
+            Self::ProRes422Hq | Self::DnxhR => "yuv422p10le",
+            Self::ProRes4444 => "yuva444p10le",
+            Self::Gif => "rgb8",
+        }
+    }
+
+    pub fn from_codec_name(codec: &str) -> Option<Self> {
+        match codec.trim().to_ascii_lowercase().as_str() {
+            "h264" | "libx264" | "h264_nvenc" | "h264_amf" | "h264_qsv" | "h264_videotoolbox" => {
+                Some(Self::H264)
+            }
+            "h265" | "hevc" | "libx265" | "hevc_nvenc" | "hevc_amf" | "hevc_qsv"
+            | "hevc_videotoolbox" => Some(Self::H265),
+            "av1" | "libsvtav1" | "libaom-av1" | "av1_nvenc" | "av1_amf" | "av1_qsv" => {
+                Some(Self::Av1)
+            }
+            "prores_422_hq" | "prores422hq" | "prores_ks" | "prores" => Some(Self::ProRes422Hq),
+            "prores_4444" | "prores4444" => Some(Self::ProRes4444),
+            "dnxhr" | "dnxhd" => Some(Self::DnxhR),
+            "vp9" | "vp9_webm" | "libvpx-vp9" | "webm" => Some(Self::Vp9Webm),
+            "gif" => Some(Self::Gif),
+            "webp" | "animated_webp" | "libwebp_anim" => Some(Self::AnimatedWebp),
+            _ => None,
+        }
+    }
+}
+
+/// Discovered hardware encoders available in the active FFmpeg binary (probed once per process).
+#[derive(Debug, Clone, Default)]
+pub struct AvailableHwEncoders {
+    pub h264: Option<&'static str>,
+    pub h265: Option<&'static str>,
+    pub av1: Option<&'static str>,
+}
+
+/// Probe once per process which hardware video encoders are actually present and runnable.
+pub fn probe_hw_encoders(tools: &FfmpegTools) -> AvailableHwEncoders {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<AvailableHwEncoders> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            let Ok(out) = hidden_command(&tools.ffmpeg)
+                .args(["-hide_banner", "-encoders"])
+                .output()
+            else {
+                return AvailableHwEncoders::default();
+            };
+            let list = String::from_utf8_lossy(&out.stdout);
+            let can_use = |enc: &str| -> bool {
+                if !list.contains(enc) {
+                    return false;
+                }
+                let ok = hidden_command(&tools.ffmpeg)
+                    .args([
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "nullsrc=size=256x256:rate=30:duration=0.05",
+                        "-frames:v",
+                        "1",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:v",
+                        enc,
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                ok
+            };
+            let first = |cands: &[&'static str]| -> Option<&'static str> {
+                cands.iter().copied().find(|c| can_use(c))
+            };
+            AvailableHwEncoders {
+                h264: first(&["h264_nvenc", "h264_videotoolbox", "h264_amf", "h264_qsv"]),
+                h265: first(&["hevc_nvenc", "hevc_videotoolbox", "hevc_amf", "hevc_qsv"]),
+                av1: first(&["av1_nvenc", "av1_amf", "av1_qsv"]),
+            }
+        })
+        .clone()
+}
+
 /// Video encoder settings for the FFmpeg CLI backend.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EncodeConfig {
-    /// FFmpeg video encoder name (`libx264`, `libx265`, `prores_ks`, ...).
+    /// FFmpeg video encoder name (`libx264`, `libx265`, `prores_ks`, `dnxhd`, `libvpx-vp9`, `gif`, `libwebp_anim`, ...).
     pub video_codec: String,
     /// Constant-rate-factor quality for codecs that support `-crf`.
     pub crf: Option<u32>,
@@ -729,6 +868,9 @@ pub struct EncodeConfig {
     pub preset: Option<String>,
     /// Output pixel format (`yuv420p` for maximum player compatibility).
     pub pixel_format: String,
+    /// Automatically prefer a probed hardware encoder (NVENC / VideoToolbox / AMF / QSV) when available.
+    #[serde(default)]
+    pub use_hardware_encoder: bool,
     /// Additional raw FFmpeg output arguments for advanced users.
     pub extra_args: Vec<String>,
 }
@@ -740,8 +882,22 @@ impl Default for EncodeConfig {
             crf: Some(18),
             preset: Some("medium".to_string()),
             pixel_format: "yuv420p".to_string(),
+            use_hardware_encoder: false,
             extra_args: Vec::new(),
         }
+    }
+}
+
+fn resolve_encoder_name(tools: &FfmpegTools, config: &EncodeConfig) -> String {
+    if !config.use_hardware_encoder {
+        return config.video_codec.clone();
+    }
+    let hw = probe_hw_encoders(tools);
+    match config.video_codec.as_str() {
+        "libx264" => hw.h264.unwrap_or("libx264").to_string(),
+        "libx265" => hw.h265.unwrap_or("libx265").to_string(),
+        "libsvtav1" | "libaom-av1" => hw.av1.unwrap_or(config.video_codec.as_str()).to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -758,6 +914,19 @@ fn codec_supports_preset(codec: &str) -> bool {
 
 fn codec_is_nvenc(codec: &str) -> bool {
     matches!(codec, "h264_nvenc" | "hevc_nvenc" | "av1_nvenc")
+}
+
+fn codec_is_qsv_or_amf(codec: &str) -> bool {
+    codec.ends_with("_qsv") || codec.ends_with("_amf") || codec.ends_with("_videotoolbox")
+}
+
+fn codec_supports_audio(codec: &str, output: &Path) -> bool {
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    !matches!(codec, "gif" | "libwebp_anim" | "libwebp") && !matches!(ext.as_str(), "gif" | "webp")
 }
 
 fn nvenc_preset(preset: &str) -> &str {
@@ -818,7 +987,20 @@ impl FfmpegFrameEncoder {
                 })?;
             }
         }
-        let pixel_format = config.pixel_format.trim();
+        let effective_codec = resolve_encoder_name(tools, config);
+        let is_gif = effective_codec == "gif";
+        let is_webp_anim = matches!(effective_codec.as_str(), "libwebp_anim" | "libwebp");
+        let is_prores = effective_codec == "prores_ks";
+        let is_dnxhr = effective_codec == "dnxhd";
+        let pixel_format = if is_gif {
+            "rgb8"
+        } else if is_prores && config.pixel_format == "yuv420p" {
+            "yuv422p10le"
+        } else if is_dnxhr && config.pixel_format == "yuv420p" {
+            "yuv422p10le"
+        } else {
+            config.pixel_format.trim()
+        };
         if pixel_format.is_empty() {
             bail!("encoder pixel_format must not be empty");
         }
@@ -829,7 +1011,9 @@ impl FfmpegFrameEncoder {
             );
         }
 
-        let copy_audio = matches!(audio, AudioMode::Copy) && start_secs >= 0.0;
+        let copy_audio = matches!(audio, AudioMode::Copy)
+            && start_secs >= 0.0
+            && codec_supports_audio(&effective_codec, output);
         let mut cmd = hidden_command(&tools.ffmpeg);
         cmd.arg("-hide_banner").arg("-loglevel").arg("error");
         cmd.arg(if overwrite { "-y" } else { "-n" });
@@ -855,17 +1039,27 @@ impl FfmpegFrameEncoder {
         if copy_audio {
             cmd.arg("-map").arg("1:a:0?");
         }
-        cmd.arg("-c:v").arg(&config.video_codec);
-        if codec_supports_preset(&config.video_codec) {
+        cmd.arg("-c:v").arg(&effective_codec);
+        if is_prores {
+            let profile = if pixel_format.contains("444") { "4" } else { "3" };
+            cmd.args(["-profile:v", profile, "-vendor", "apl0"]);
+        } else if is_dnxhr {
+            cmd.args(["-profile:v", "dnxhr_hqx"]);
+        } else if effective_codec == "libvpx-vp9" {
+            cmd.args(["-b:v", "0", "-row-mt", "1"]);
+        } else if effective_codec == "libsvtav1" {
+            cmd.args(["-preset", "6"]);
+        }
+        if codec_supports_preset(&effective_codec) {
             if let Some(preset) = config.preset.as_deref().filter(|p| !p.is_empty()) {
                 cmd.arg("-preset").arg(preset);
             }
         }
-        if codec_supports_crf(&config.video_codec) {
+        if codec_supports_crf(&effective_codec) {
             if let Some(crf) = config.crf {
                 cmd.arg("-crf").arg(crf.to_string());
             }
-        } else if codec_is_nvenc(&config.video_codec) {
+        } else if codec_is_nvenc(&effective_codec) {
             let preset = config
                 .preset
                 .as_deref()
@@ -876,27 +1070,50 @@ impl FfmpegFrameEncoder {
             if let Some(crf) = config.crf {
                 cmd.arg("-rc").arg("vbr").arg("-cq").arg(crf.to_string()).arg("-b:v").arg("0");
             }
+        } else if codec_is_qsv_or_amf(&effective_codec) {
+            if let Some(crf) = config.crf {
+                let flag = if effective_codec.ends_with("_videotoolbox") { "-q:v" } else { "-global_quality" };
+                cmd.arg(flag).arg(crf.to_string());
+            }
+        } else if is_webp_anim {
+            cmd.args(["-loop", "0", "-lossless", "0"]);
+            if let Some(crf) = config.crf {
+                let q = (100u32.saturating_sub(crf * 2)).clamp(30, 98);
+                cmd.arg("-quality").arg(q.to_string());
+            }
         }
         if copy_audio {
-            cmd.arg("-c:a").arg("copy");
+            // Re-encode audio to opus for webm containers so stream copy doesn't fail
+            let out_ext = output.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if out_ext == "webm" {
+                cmd.args(["-c:a", "libopus", "-b:a", "192k"]);
+            } else {
+                cmd.args(["-c:a", "copy"]);
+            }
         } else {
             cmd.arg("-an");
         }
 
-        if pixel_format.starts_with("yuv") {
-            cmd.arg("-vf").arg(format!(
-                "scale=out_color_matrix=bt709:out_range=tv,format={pixel_format},setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
-            ));
+        if is_gif {
+            cmd.args(["-vf", "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3", "-loop", "0"]);
+        } else {
+            if pixel_format.starts_with("yuv") {
+                cmd.arg("-vf").arg(format!(
+                    "scale=out_color_matrix=bt709:out_range=tv,format={pixel_format},setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+                ));
+            }
+            cmd.arg("-pix_fmt").arg(pixel_format);
+            if !is_webp_anim {
+                cmd.arg("-colorspace")
+                    .arg("bt709")
+                    .arg("-color_primaries")
+                    .arg("bt709")
+                    .arg("-color_trc")
+                    .arg("bt709")
+                    .arg("-color_range")
+                    .arg("tv");
+            }
         }
-        cmd.arg("-pix_fmt").arg(pixel_format);
-        cmd.arg("-colorspace")
-            .arg("bt709")
-            .arg("-color_primaries")
-            .arg("bt709")
-            .arg("-color_trc")
-            .arg("bt709")
-            .arg("-color_range")
-            .arg("tv");
 
         if copy_audio {
             if let Some(duration) = duration_secs.filter(|d| d.is_finite() && *d > 0.0) {
@@ -904,7 +1121,10 @@ impl FfmpegFrameEncoder {
             }
         }
         if let Some(ext) = output.extension().and_then(|e| e.to_str()) {
-            if matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "m4v") {
+            if matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "m4v")
+                && !is_gif
+                && !is_webp_anim
+            {
                 cmd.arg("-movflags").arg("+faststart");
             }
         }

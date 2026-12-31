@@ -46,6 +46,7 @@ export function TopBar({
   onOpenUpdate,
 }: TopBarProps) {
   const win = getCurrentWindow();
+  const isMac = typeof navigator !== "undefined" && navigator.userAgent.includes("Mac");
   const hasUpdate = snapshot.appUpdate.phase === "available" || snapshot.appUpdate.phase === "ready";
   const batchCount = snapshot.batchSelectedCount;
   const hasMedia = snapshot.activeSessionId !== null;
@@ -67,7 +68,11 @@ export function TopBar({
   };
 
   return (
-    <header className="topbar" data-tauri-drag-region>
+    <header
+      className="topbar"
+      style={isMac ? { paddingLeft: 78 } : undefined}
+      data-tauri-drag-region
+    >
       <div className="topbar-left" data-tauri-drag-region>
         <img
           src={protocolUrl("/app-icon")}
@@ -140,17 +145,19 @@ export function TopBar({
           <Settings size={15} strokeWidth={1.75} />
         </button>
 
-        <div className="win-controls">
-          <button type="button" className="win-btn" onClick={() => win.minimize()} title="Minimieren">
-            <Minus size={13.5} strokeWidth={1.75} />
-          </button>
-          <button type="button" className="win-btn" onClick={() => win.toggleMaximize()} title="Maximieren">
-            <Square size={10.5} strokeWidth={1.75} />
-          </button>
-          <button type="button" className="win-btn close" onClick={() => win.close()} title="Schließen">
-            <X size={14} strokeWidth={1.75} />
-          </button>
-        </div>
+        {!isMac && (
+          <div className="win-controls">
+            <button type="button" className="win-btn" onClick={() => win.minimize()} title="Minimieren">
+              <Minus size={13.5} strokeWidth={1.75} />
+            </button>
+            <button type="button" className="win-btn" onClick={() => win.toggleMaximize()} title="Maximieren">
+              <Square size={10.5} strokeWidth={1.75} />
+            </button>
+            <button type="button" className="win-btn close" onClick={() => win.close()} title="Schließen">
+              <X size={14} strokeWidth={1.75} />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

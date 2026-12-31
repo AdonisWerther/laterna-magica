@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::{Result, bail};
 
 use crate::{LumixPhotoStyle, Lut3D};
@@ -96,4 +98,42 @@ pub fn parse_vlt_str(text: &str) -> Result<Lut3D> {
     };
     lut.validate()?;
     Ok(lut)
+}
+
+/// Write a `Lut3D` as a Panasonic `.vlt` 3D LUT file (12-bit integer entries `[0..4095]`).
+pub fn write_vlt(lut: &Lut3D, path: &Path) -> Result<()> {
+    use std::fmt::Write as _;
+    lut.validate()?;
+    if lut.is_1d {
+        bail!("cannot write a 1D LUT in .vlt format");
+    }
+    let mut buf = String::with_capacity(lut.table.len() * 18 + 256);
+    let _ = writeln!(buf, "VLT");
+    if let Some(title) = &lut.title {
+        let _ = writeln!(buf, "TITLE \"{}\"", title.replace('"', "'"));
+    }
+    let _ = writeln!(buf, "LUT_3D_SIZE {}", lut.size);
+    let _ = writeln!(
+        buf,
+        "LUT_3D_INPUT_RANGE {:.6} {:.6}",
+        lut.domain_min[0], lut.domain_max[0]
+    );
+    buf.push('\n');
+    for &[r, g, b] in &lut.table {
+        let _ = writeln!(
+            buf,
+            "{} {} {}",
+            (r.clamp(0.0, 1.0) * 4095.0).round() as u32,
+            (g.clamp(0.0, 1.0) * 4095.0).round() as u32,
+            (b.clamp(0.0, 1.0) * 4095.0).round() as u32,
+        );
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    std::fs::write(path, buf)
+        .map_err(|e| anyhow::anyhow!("failed to write .vlt file {}: {e}", path.display()))?;
+    Ok(())
 }

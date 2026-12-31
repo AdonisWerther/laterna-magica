@@ -432,6 +432,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             let input_label = match state.recipe.input_color_space_override {
                 None => tr(lang, "setup.input_cs_auto"),
                 Some(WorkingColorSpace::AdobeRgb) => tr(lang, "setup.input_cs_adobe"),
+                Some(WorkingColorSpace::DisplayP3) => "Display P3",
                 Some(WorkingColorSpace::Srgb) => tr(lang, "setup.input_cs_srgb"),
             };
             let mut cs_changed = false;
@@ -449,6 +450,13 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                             &mut state.recipe.input_color_space_override,
                             Some(WorkingColorSpace::AdobeRgb),
                             tr(lang, "setup.input_cs_adobe"),
+                        )
+                        .changed();
+                    cs_changed |= ui
+                        .selectable_value(
+                            &mut state.recipe.input_color_space_override,
+                            Some(WorkingColorSpace::DisplayP3),
+                            "Display P3",
                         )
                         .changed();
                     cs_changed |= ui

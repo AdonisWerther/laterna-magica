@@ -9,15 +9,23 @@ import type {
   FrameRgba,
   HistogramData,
   LutColorSpace,
+  LutFileFormat,
   ReferenceTransferControls,
   StudioRecipe,
   TemporalParams,
   UiPrefs,
   UiSnapshot,
+  WorkingColorSpace,
 } from "../types";
 
+const IS_WINDOWS =
+  typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+
 export const protocolUrl = (path: string, gen?: number): string => {
-  const base = `http://laterna.localhost${path.startsWith("/") ? path : `/${path}`}`;
+  const clean = path.startsWith("/") ? path : `/${path}`;
+  const base = IS_WINDOWS
+    ? `http://laterna.localhost${clean}`
+    : `laterna://localhost${clean}`;
   return gen !== undefined ? `${base}?g=${gen}` : base;
 };
 
@@ -63,9 +71,19 @@ export const api = {
   savePreset: (name: string) => invoke<void>("save_preset", { name }),
   loadPreset: (presetId: string) => invoke<void>("load_preset", { presetId }),
   importLutDialog: () => invoke<void>("import_lut_dialog"),
+  exportLutDialog: (
+    space: LutColorSpace,
+    outputSpace: WorkingColorSpace,
+    size: number,
+    format: LutFileFormat
+  ) => invoke<void>("export_lut_dialog", { space, outputSpace, size, format }),
   exportS9LutDialog: (space: LutColorSpace, size: number) =>
     invoke<void>("export_s9_lut_dialog", { space, size }),
   loadDepthMapDialog: () => invoke<void>("load_depth_map_dialog"),
+  estimateAutoDepth: () => invoke<void>("estimate_auto_depth"),
+  pickFocusPoint: (x: number, y: number) => invoke<void>("pick_focus_point", { x, y }),
+  requestPresetThumbs: (kind: "paper" | "scanner" | "leak" | "scratch" | "texture") =>
+    invoke<void>("request_preset_thumbs", { kind }),
   clearDepthMap: () => invoke<void>("clear_depth_map"),
   loadReferenceImageDialog: () => invoke<void>("load_reference_image_dialog"),
   rerunReferenceMatch: () => invoke<void>("rerun_reference_match"),
@@ -86,6 +104,7 @@ export const api = {
     encoderPreset?: string;
     audioCopy?: boolean;
     parallelEncode?: boolean;
+    useHardwareEncoder?: boolean;
     loopEnabled?: boolean;
   }) => invoke<void>("update_video_state", payload),
   videoTogglePlayback: () => invoke<void>("video_toggle_playback"),
@@ -134,6 +153,12 @@ export interface FilmThumbReadyPayload {
   profileId: string;
 }
 
+export interface PresetThumbReadyPayload {
+  kind: string;
+  id: string;
+  gen: number;
+}
+
 export interface StripThumbReadyPayload {
   sessionId: number;
   gen: number;
@@ -150,6 +175,8 @@ export const events = {
     listen<VideoFrameReadyPayload>("video-frame-ready", (e) => cb(e.payload)),
   onFilmThumbReady: (cb: (p: FilmThumbReadyPayload) => void): Promise<UnlistenFn> =>
     listen<FilmThumbReadyPayload>("film-thumb-ready", (e) => cb(e.payload)),
+  onPresetThumbReady: (cb: (p: PresetThumbReadyPayload) => void): Promise<UnlistenFn> =>
+    listen<PresetThumbReadyPayload>("preset-thumb-ready", (e) => cb(e.payload)),
   onStripThumbReady: (cb: (p: StripThumbReadyPayload) => void): Promise<UnlistenFn> =>
     listen<StripThumbReadyPayload>("strip-thumb-ready", (e) => cb(e.payload)),
   onPlaybackState: (cb: (p: { playing: boolean }) => void): Promise<UnlistenFn> =>

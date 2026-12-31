@@ -668,6 +668,7 @@ fn parse_color_space_opt(val: Option<&Value>) -> Option<WorkingColorSpace> {
     match val.and_then(|v| v.as_str()) {
         Some("srgb") => Some(WorkingColorSpace::Srgb),
         Some("adobe_rgb") | Some("adobe-rgb") => Some(WorkingColorSpace::AdobeRgb),
+        Some("display_p3") | Some("display-p3") | Some("p3") => Some(WorkingColorSpace::DisplayP3),
         _ => None,
     }
 }

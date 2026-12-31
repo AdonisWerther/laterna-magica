@@ -12,7 +12,8 @@ use spektrafilm_math::precision::{from_f64, to_f64};
 
 use crate::engine::FullFrameCoord;
 use crate::recipe::{
-    DefectPolarity, LightLeakEdge, LightLeakMotionMode, LightLeakParams, ScratchDustParams,
+    AnalogTextureParams, CreativeOpticsParams, DarkroomToningParams, DefectPolarity,
+    LightLeakEdge, LightLeakMotionMode, LightLeakParams, LightLeakStyle, ScratchDustParams,
 };
 
 // ============================================================================
@@ -411,15 +412,306 @@ pub fn apply_light_leaks_in_place(
 
             let c_amt = (core_env as f64) * intensity * 1.45;
             let s_amt = (skirt_env as f64) * intensity * spread * 0.55;
+            let (style_core, style_skirt, style_mul): ([f64; 3], [f64; 3], f64) = match params.style {
+                LightLeakStyle::ClassicWarm => (core_rgb, skirt_rgb, 1.0),
+                LightLeakStyle::WhiteOverexposure => ([1.0, 0.96, 0.88], [1.0, 0.88, 0.72], 1.25),
+                LightLeakStyle::SprocketHoles => {
+                    let s_wave = ((u * std::f32::consts::TAU * 8.0 + pos * 6.28).cos() * 0.5 + 0.5)
+                        .powf(3.0) as f64;
+                    let edge_band = (1.0 - smoothstep(0.0, (width * 0.65).max(0.04), (v.min(1.0 - v)).max(0.0))) as f64;
+                    let extra = (0.3 + 0.9 * s_wave) * (0.4 + 0.6 * edge_band);
+                    (core_rgb, [1.0, 0.65, 0.25], extra)
+                }
+                LightLeakStyle::PrismSpectrum => {
+                    // 6-band analog spectral prism palette (Crimson -> Coral -> Orange -> Yellow -> Rose -> Cobalt)
+                    let diag = ((u * 0.78 + v * 0.42 - pos * 0.4 + warp * 0.4) * 5.2).clamp(0.0, 5.0);
+                    const BANDS: [[f64; 3]; 6] = [
+                        [0.91, 0.11, 0.31],
+                        [0.94, 0.36, 0.27],
+                        [0.96, 0.55, 0.22],
+                        [0.96, 0.85, 0.38],
+                        [0.91, 0.66, 0.75],
+                        [0.25, 0.34, 0.85],
+                    ];
+                    let i0 = (diag.floor() as usize).min(4);
+                    let f = (diag - i0 as f32) as f64;
+                    let a = BANDS[i0];
+                    let b = BANDS[i0 + 1];
+                    let spec = [
+                        a[0] + (b[0] - a[0]) * f,
+                        a[1] + (b[1] - a[1]) * f,
+                        a[2] + (b[2] - a[2]) * f,
+                    ];
+                    (spec, [spec[0] * 0.8 + 0.2, spec[1] * 0.8 + 0.2, spec[2] * 0.8 + 0.2], 0.95)
+                }
+                LightLeakStyle::SoftHaze => ([0.98, 0.82, 0.68], [0.85, 0.72, 0.78], 0.52),
+            };
             let off = (x as usize) * 3;
             for c in 0..3 {
                 let raw = to_f64(row[off + c]);
                 let v_lin = if raw.is_finite() { raw.clamp(0.0, 1e6) } else { 0.0 };
-                let leaked = v_lin + c_amt * core_rgb[c] + s_amt * skirt_rgb[c];
+                let leaked = v_lin
+                    + c_amt * style_mul * style_core[c]
+                    + s_amt * style_mul * style_skirt[c];
                 row[off + c] = from_f64(leaked.max(0.0));
             }
         }
     });
+}
+
+/// Apply procedural DxO-inspired physical textures & environmental aging in-place.
+/// Seam-free across tiles via `FullFrameCoord` and B&W-safe when `is_bw == true`.
+pub fn apply_analog_textures_in_place(
+    img: &mut ImageBuf,
+    params: &AnalogTextureParams,
+    coord: FullFrameCoord,
+    is_bw: bool,
+) {
+    if !params.active || img.width == 0 || img.height == 0 {
+        return;
+    }
+    let water = sanitize_f32(params.water_stains, 0.0, 0.0, 1.0);
+    let chem = sanitize_f32(params.chemical_stains, 0.0, 0.0, 1.0);
+    let creases = sanitize_f32(params.paper_creases, 0.0, 0.0, 1.0);
+    let grain = sanitize_f32(params.paper_grain, 0.0, 0.0, 1.0);
+    if water <= 1e-4 && chem <= 1e-4 && creases <= 1e-4 && grain <= 1e-4 {
+        return;
+    }
+
+    let w = img.width;
+    let full_w = coord.full_width.max(w) as f32;
+    let full_h = coord.full_height.max(img.height) as f32;
+    let aspect = (full_w / full_h.max(1.0)).max(0.1);
+    let seed = params.seed;
+
+    // Pre-generate deterministic water droplet ring centers (6 rings)
+    let mut rng = DetRng::new(seed ^ 0x5741_5452);
+    let rings: [(f32, f32, f32, f32); 6] = std::array::from_fn(|_| {
+        (
+            rng.range(0.06, 0.94),
+            rng.range(0.06, 0.94),
+            rng.range(0.035, 0.12),
+            rng.range(0.55, 1.0),
+        )
+    });
+    // Pre-generate deterministic paper crease lines (4 angled folds)
+    let folds: [(f32, f32, f32, f32); 4] = std::array::from_fn(|_| {
+        let ang = rng.range(-1.4, 1.4);
+        (rng.range(0.12, 0.88), rng.range(0.12, 0.88), ang.cos(), ang.sin())
+    });
+
+    img.par_rows_mut().enumerate().for_each(|(y, row)| {
+        let v = ((y as u32 + coord.origin_y) as f32 + 0.5) / full_h;
+        for x in 0..w {
+            let u = ((x as u32 + coord.origin_x) as f32 + 0.5) / full_w;
+            let off = (x as usize) * 3;
+            let mut r = to_f64(row[off]);
+            let mut g = to_f64(row[off + 1]);
+            let mut b = to_f64(row[off + 2]);
+            if !r.is_finite() { r = 0.0; }
+            if !g.is_finite() { g = 0.0; }
+            if !b.is_finite() { b = 0.0; }
+
+            // 1. Dried mineral water droplet rings
+            if water > 1e-4 {
+                let mut ring_acc = 0.0f32;
+                let warp = (fbm_4oct(u * 14.0, v * 14.0, seed ^ 0x331) - 0.5) * 0.015;
+                for &(cx, cy, rad, wt) in &rings {
+                    let dx = (u - cx) * aspect;
+                    let dy = v - cy;
+                    let d = (dx * dx + dy * dy).sqrt() + warp;
+                    let rim = (-(d - rad).powi(2) / (0.0045_f32 * 0.0045_f32).max(1e-6)).exp();
+                    let interior = if d < rad { 0.08 * (1.0 - d / rad) } else { 0.0 };
+                    ring_acc += (rim * 0.72 + interior) * wt;
+                }
+                let boost = 1.0 + (ring_acc * water * 0.24).clamp(0.0, 0.45) as f64;
+                r *= boost;
+                g *= boost * if is_bw { 1.0 } else { 0.99 };
+                b *= boost * if is_bw { 1.0 } else { 0.96 };
+            }
+
+            // 2. Chemical development stains / bromide drag streaks
+            if chem > 1e-4 {
+                let blotch = fbm_4oct(u * 5.2, v * 5.2, seed ^ 0x882);
+                let drag = fbm_4oct(u * 2.1, v * 18.0, seed ^ 0x993);
+                let stain = ((blotch - 0.48).max(0.0) * 1.45 + (drag - 0.56).max(0.0) * 0.85) * chem;
+                let edge_mask = 1.0 - (smoothstep(0.0, 0.35, u.min(1.0 - u)) * smoothstep(0.0, 0.35, v.min(1.0 - v))) * 0.45;
+                let amt = (stain * edge_mask * 0.55).clamp(0.0, 0.55) as f64;
+                if is_bw {
+                    let att = 1.0 - amt * 0.45;
+                    r *= att;
+                    g *= att;
+                    b *= att;
+                } else {
+                    r *= 1.0 - amt * 0.22;
+                    g *= 1.0 - amt * 0.36;
+                    b *= 1.0 - amt * 0.50;
+                }
+            }
+
+            // 3. Crumpled / folded darkroom paper creases
+            if creases > 1e-4 {
+                let jitter = (fbm_4oct(u * 22.0, v * 22.0, seed ^ 0x44A) - 0.5) * 0.008;
+                let mut fold_light = 0.0f32;
+                for &(fx, fy, nx, ny) in &folds {
+                    let d = ((u - fx) * nx + (v - fy) * ny).abs() + jitter;
+                    if d < 0.012 {
+                        let line = 1.0 - d / 0.012;
+                        fold_light += line * line;
+                    }
+                }
+                let lift = (fold_light * creases * 0.22).clamp(0.0, 0.35) as f64;
+                r = r + lift * (1.0 - r * 0.4);
+                g = g + lift * (1.0 - g * 0.4);
+                b = b + lift * (1.0 - b * 0.4);
+            }
+
+            // 4. Fibrous baryta / cotton paper grain & wet-plate edge wear
+            if grain > 1e-4 {
+                let f1 = value_noise_2d(u * 140.0 * aspect, v * 28.0, seed ^ 0xF1B);
+                let f2 = value_noise_2d(u * 28.0 * aspect, v * 140.0, seed ^ 0xF2B);
+                let fiber = ((f1 + f2) * 0.5 - 0.5) * 0.20 * grain;
+                let ex = u.min(1.0 - u);
+                let ey = v.min(1.0 - v);
+                let edge_dist = ex.min(ey);
+                let wear_n = fbm_4oct(u * 9.0, v * 9.0, seed ^ 0xED6);
+                let wet_edge = (1.0 - smoothstep(0.0, 0.08 + 0.05 * wear_n, edge_dist)) * grain * 0.42;
+                let mul = (1.0 + fiber - wet_edge).clamp(0.35, 1.25) as f64;
+                r *= mul;
+                g *= mul * if is_bw { 1.0 } else { 1.0 - wet_edge as f64 * 0.08 };
+                b *= mul * if is_bw { 1.0 } else { 1.0 - wet_edge as f64 * 0.16 };
+            }
+
+            row[off] = from_f64(r.max(0.0));
+            row[off + 1] = from_f64(g.max(0.0));
+            row[off + 2] = from_f64(b.max(0.0));
+        }
+    });
+}
+
+/// Apply pointwise darkroom chemical toning / split-toning in-place (`Sepia`, `Selenium`, `Cyanotype`, etc.).
+pub fn apply_darkroom_toning_in_place(img: &mut ImageBuf, params: &DarkroomToningParams) {
+    if !params.is_effective() || img.width == 0 || img.height == 0 {
+        return;
+    }
+    let s = sanitize_f32(params.strength, 0.65, 0.0, 1.0) as f64;
+    let sh = params.shadow_tint.map(|v| sanitize_f32(v, 1.0, 0.1, 2.0) as f64);
+    let hi = params.highlight_tint.map(|v| sanitize_f32(v, 1.0, 0.1, 2.0) as f64);
+
+    img.par_pixels_mut().for_each(|px| {
+        let r = to_f64(px[0]).max(0.0);
+        let g = to_f64(px[1]).max(0.0);
+        let b = to_f64(px[2]).max(0.0);
+        let luma = (0.2627 * r + 0.6780 * g + 0.0593 * b).clamp(0.0, 1.0);
+        let t = luma.powf(0.55);
+        let tint = [
+            sh[0] + (hi[0] - sh[0]) * t,
+            sh[1] + (hi[1] - sh[1]) * t,
+            sh[2] + (hi[2] - sh[2]) * t,
+        ];
+        // Blend monochromatic toned print with original channels by strength
+        let tr = (luma * tint[0]).max(0.0);
+        let tg = (luma * tint[1]).max(0.0);
+        let tb = (luma * tint[2]).max(0.0);
+        px[0] = from_f64(r + (tr - r) * s);
+        px[1] = from_f64(g + (tg - g) * s);
+        px[2] = from_f64(b + (tb - b) * s);
+    });
+}
+
+/// Apply creative vignetting (dark or frosted bright, off-center), soft-focus Orton/Pro-Mist glow,
+/// and Holga/meniscus blur vignetting. Seam-free across tiles via `FullFrameCoord`.
+pub fn apply_creative_optics_in_place(
+    img: &mut ImageBuf,
+    params: &CreativeOpticsParams,
+    coord: FullFrameCoord,
+) {
+    if !params.is_effective() || img.width == 0 || img.height == 0 {
+        return;
+    }
+    let w = img.width;
+    let h = img.height;
+    let full_w = coord.full_width.max(w) as f32;
+    let full_h = coord.full_height.max(h) as f32;
+    let full_long = full_w.max(full_h);
+    let aspect = full_w / full_h.max(1.0);
+
+    let vig = sanitize_f32(params.vignette_amount, 0.0, -1.0, 1.0);
+    let mid = sanitize_f32(params.vignette_midpoint, 0.55, 0.05, 1.0);
+    let feather = sanitize_f32(params.vignette_feather, 0.65, 0.08, 1.0);
+    let cx = sanitize_f32(params.vignette_center_x, 0.5, 0.0, 1.0);
+    let cy = sanitize_f32(params.vignette_center_y, 0.5, 0.0, 1.0);
+    let soft = sanitize_f32(params.soft_focus_amount, 0.0, 0.0, 1.0);
+    let soft_r = sanitize_f32(params.soft_focus_radius, 0.015, 0.002, 0.04);
+    let blur_vig = sanitize_f32(params.blur_vignette_amount, 0.0, 0.0, 1.0);
+
+    // Optional separable Gaussian blur copy for Orton / Pro-Mist soft focus or Holga edge blur
+    let blurred_opt = if soft > 1e-3 || blur_vig > 1e-3 {
+        let sigma = (soft_r * full_long).clamp(1.0, 28.0);
+        Some(spektrafilm_math::gaussian::gaussian_blur(img, sigma))
+    } else {
+        None
+    };
+
+    if let Some(ref blurred) = blurred_opt {
+        img.par_rows_mut().enumerate().for_each(|(y, row)| {
+            let v = ((y as u32 + coord.origin_y) as f32 + 0.5) / full_h;
+            let row_off = y * (w as usize) * 3;
+            for x in 0..w {
+                let u = ((x as u32 + coord.origin_x) as f32 + 0.5) / full_w;
+                let dx = (u - cx) * aspect.max(1.0);
+                let dy = (v - cy) * (1.0 / aspect).max(1.0);
+                let dist = (dx * dx + dy * dy).sqrt() * 1.414;
+                let edge_t = smoothstep(0.28, 1.15, dist);
+                let off = (x as usize) * 3;
+                for c in 0..3 {
+                    let orig = to_f64(row[off + c]).max(0.0);
+                    let blr = to_f64(blurred.data[row_off + off + c]).max(0.0);
+                    let mut val = orig;
+                    if blur_vig > 1e-3 {
+                        let k = (edge_t * blur_vig).clamp(0.0, 1.0) as f64;
+                        val = val + (blr - val) * k;
+                    }
+                    if soft > 1e-3 {
+                        // Pro-Mist / Orton highlight-weighted screen glow
+                        let k = (soft * 0.62) as f64;
+                        let screen = 1.0 - (1.0 - val.clamp(0.0, 1.0)) * (1.0 - blr.clamp(0.0, 1.0));
+                        val = val * (1.0 - k) + screen.max(val) * k;
+                    }
+                    row[off + c] = from_f64(val.max(0.0));
+                }
+            }
+        });
+    }
+
+    if vig.abs() > 1e-3 {
+        let half_f = (feather * 0.55).max(0.06);
+        let r0 = (mid - half_f).max(0.0);
+        let r1 = (mid + half_f).max(r0 + 0.04);
+        img.par_rows_mut().enumerate().for_each(|(y, row)| {
+            let v = ((y as u32 + coord.origin_y) as f32 + 0.5) / full_h;
+            for x in 0..w {
+                let u = ((x as u32 + coord.origin_x) as f32 + 0.5) / full_w;
+                let dx = (u - cx) * aspect.max(1.0);
+                let dy = (v - cy) * (1.0 / aspect).max(1.0);
+                let dist = (dx * dx + dy * dy).sqrt() * 1.414;
+                let mask = smoothstep(r0, r1, dist) as f64;
+                let off = (x as usize) * 3;
+                if vig < 0.0 {
+                    let gain = (1.0 + vig as f64 * mask * 0.88).clamp(0.08, 1.0);
+                    row[off] = from_f64(to_f64(row[off]).max(0.0) * gain);
+                    row[off + 1] = from_f64(to_f64(row[off + 1]).max(0.0) * gain);
+                    row[off + 2] = from_f64(to_f64(row[off + 2]).max(0.0) * gain);
+                } else {
+                    let lift = (vig as f64 * mask * 0.58).clamp(0.0, 0.72);
+                    for c in 0..3 {
+                        let o = to_f64(row[off + c]).max(0.0);
+                        row[off + c] = from_f64(o + lift * (1.0 - o.min(1.0)));
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// Inject additive spectral camera light leaks in linear `ITU-R BT.2020` space BEFORE film exposure.

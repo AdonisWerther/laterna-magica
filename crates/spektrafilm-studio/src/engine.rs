@@ -14,8 +14,10 @@ use spektrafilm_gpu::cpu_backend::CpuBackend;
 use spektrafilm_lut::{Lut3D, LutColorSpace};
 use spektrafilm_math::colorspace::{
     ADOBE_RGB_TO_XYZ_F64, REC2020_TO_XYZ_F64, SRGB_TO_XYZ_F64, XYZ_TO_ADOBE_RGB_F64,
-    XYZ_TO_REC2020_F64, XYZ_TO_SRGB_F64, XYZ_TO_VGAMUT_F64, adobe_rgb_decode, adobe_rgb_encode,
-    convert_rgb_linear, srgb_decode_f64, srgb_encode_f64, vlog_encode,
+    XYZ_TO_CANON_CINEMA_GAMUT_F64, XYZ_TO_DISPLAY_P3_F64, XYZ_TO_FGAMUT_F64, XYZ_TO_REC2020_F64,
+    XYZ_TO_SGAMUT3_CINE_F64, XYZ_TO_SRGB_F64, XYZ_TO_VGAMUT_F64, DISPLAY_P3_TO_XYZ_F64,
+    adobe_rgb_decode, adobe_rgb_encode, apple_log_encode, clog3_encode, convert_rgb_linear,
+    flog2_encode, nlog_encode, slog3_encode, srgb_decode_f64, srgb_encode_f64, vlog_encode,
 };
 use spektrafilm_math::gaussian;
 use spektrafilm_math::image::ImageBuf;
@@ -201,7 +203,7 @@ fn post_film_recipe_fingerprint(recipe: &StudioRecipe) -> u128 {
         (&recipe.rotation, &recipe.crop),
         &recipe.runtime,
         &recipe.preconditioning,
-        &recipe.vintage_bokeh,
+        (&recipe.vintage_bokeh, &recipe.creative_optics),
         &recipe.chromatic_aberration,
         &recipe.analog_defects.light_leaks,
         &recipe.grain_style,
@@ -900,6 +902,13 @@ impl PreparedStudioRender {
 
 impl StudioEngine {
     pub fn new(data_dir: impl Into<PathBuf>) -> Result<Self> {
+        Self::new_with_gpu_pref(data_dir, spektrafilm_gpu::GpuBackendPreference::Auto)
+    }
+
+    pub fn new_with_gpu_pref(
+        data_dir: impl Into<PathBuf>,
+        pref: spektrafilm_gpu::GpuBackendPreference,
+    ) -> Result<Self> {
         let data_dir = data_dir.into();
         if !data_dir.join("profiles").is_dir() {
             bail!(
@@ -908,7 +917,7 @@ impl StudioEngine {
             );
         }
         let cpu_backend: Arc<dyn ComputeBackend> = Arc::new(CpuBackend);
-        let selected = spektrafilm_gpu::select_backend();
+        let selected = spektrafilm_gpu::select_backend_with_preference(pref);
         let gpu_backend: Option<Arc<dyn ComputeBackend>> = if selected.name().contains("cpu") {
             None
         } else {
@@ -919,6 +928,13 @@ impl StudioEngine {
             gpu_backend,
             cpu_backend,
         })
+    }
+
+    pub fn active_adapter_summary(&self) -> String {
+        self.gpu_backend
+            .as_ref()
+            .map(|g| g.adapter_summary().to_string())
+            .unwrap_or_else(|| self.cpu_backend.adapter_summary().to_string())
     }
 
     /// Construct a CPU-only engine without probing/initializing a GPU (`wgpu`) adapter.
@@ -1534,20 +1550,75 @@ impl StudioEngine {
                 conditioned
             };
 
-            // 3. Pre-film Spectral Lateral + Longitudinal CA (linear BT.2020) — zero-clone when inactive
-            let ca_effective = effective_recipe.chromatic_aberration.active
-                && (effective_recipe.chromatic_aberration.lateral_strength > 1e-5
-                    || effective_recipe.chromatic_aberration.axial_strength > 1e-5);
-            let mut pre_film_exp1 = if ca_effective {
-                chromatic_aberration::apply_chromatic_aberration(
-                    &after_bokeh,
-                    &effective_recipe.chromatic_aberration,
-                    &effective_recipe.vintage_bokeh,
-                    active_depth_map,
-                    eff_coord,
-                )
+            // 3. Pre-film Spectral Lateral + Longitudinal CA + Creative Vignette/Soft-Focus
+            //    On GPU backends, fuse 7-tap lateral CA + off-center Creative Vignette into one WGSL dispatch.
+            let ca_lat_active = effective_recipe.chromatic_aberration.active
+                && effective_recipe.chromatic_aberration.lateral_strength > 1e-5;
+            let ca_ax_active = effective_recipe.chromatic_aberration.active
+                && effective_recipe.chromatic_aberration.axial_strength > 1e-5;
+            let vig_amount = if effective_recipe.creative_optics.vignette_amount.is_finite() {
+                effective_recipe.creative_optics.vignette_amount.clamp(-1.0, 1.0)
             } else {
-                after_bokeh
+                0.0
+            };
+            let vig_active = effective_recipe.creative_optics.active && vig_amount.abs() > 1e-3;
+
+            let gpu_fused = if backend.is_gpu() && (ca_lat_active || vig_active) {
+                let p = build_pre_film_spatial_gpu_params(
+                    after_bokeh.width,
+                    after_bokeh.height,
+                    eff_coord,
+                    &effective_recipe.chromatic_aberration,
+                    &effective_recipe.creative_optics,
+                    ca_lat_active,
+                    vig_active,
+                );
+                backend.try_pre_film_spatial(&after_bokeh, &p)
+            } else {
+                None
+            };
+
+            let mut pre_film_exp1 = if let Some(fused) = gpu_fused {
+                let mut img = if ca_ax_active {
+                    let mut ax_only = effective_recipe.chromatic_aberration.clone();
+                    ax_only.lateral_strength = 0.0;
+                    chromatic_aberration::apply_chromatic_aberration(
+                        &fused,
+                        &ax_only,
+                        &effective_recipe.vintage_bokeh,
+                        active_depth_map,
+                        eff_coord,
+                    )
+                } else {
+                    fused
+                };
+                if effective_recipe.creative_optics.active
+                    && (effective_recipe.creative_optics.soft_focus_amount > 1e-3
+                        || effective_recipe.creative_optics.blur_vignette_amount > 1e-3)
+                {
+                    let mut blur_only = effective_recipe.creative_optics.clone();
+                    blur_only.vignette_amount = 0.0;
+                    analog_defects::apply_creative_optics_in_place(&mut img, &blur_only, eff_coord);
+                }
+                img
+            } else {
+                let mut img = if ca_lat_active || ca_ax_active {
+                    chromatic_aberration::apply_chromatic_aberration(
+                        &after_bokeh,
+                        &effective_recipe.chromatic_aberration,
+                        &effective_recipe.vintage_bokeh,
+                        active_depth_map,
+                        eff_coord,
+                    )
+                } else {
+                    after_bokeh
+                };
+                analog_defects::apply_creative_optics_in_place(
+                    &mut img,
+                    &effective_recipe.creative_optics,
+                    eff_coord,
+                );
+                img
             };
             if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                 return Ok(None);
@@ -1801,6 +1872,9 @@ impl StudioEngine {
         // 5b. Pointwise OKLab residual reference color grade (in-place)
         reference_match::apply_reference_grade_in_place(&mut result_img, &recipe.reference_grade);
 
+        // 5c. Pointwise darkroom chemical toning / split-toning (in-place)
+        analog_defects::apply_darkroom_toning_in_place(&mut result_img, &recipe.darkroom_toning);
+
         // 6. Post-scan photonic scanner light noise & shadow read noise (in-place)
         scanner_fx::apply_scanner_light_noise_in_place(
             &mut result_img,
@@ -1816,6 +1890,14 @@ impl StudioEngine {
             film_is_positive,
             film_is_bw,
             eff_coord,
+        );
+
+        // 7a. Post-film physical textures & environmental aging (B&W-safe, seam-free via FullFrameCoord)
+        analog_defects::apply_analog_textures_in_place(
+            &mut result_img,
+            &recipe.analog_defects.textures,
+            eff_coord,
+            film_is_bw,
         );
 
         // 7b. Whole-frame analog electronic video (VHS-Phys / ntsc-rs + CRT).
@@ -2044,6 +2126,29 @@ impl StudioEngine {
     }
 
     /// Bake the color transform of `recipe` into a Lumix S9 / LUMIX Lab-compatible 3D `.cube` LUT.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bake_universal_lut(
+        &self,
+        recipe: &StudioRecipe,
+        store: &UserStore,
+        input_space: LutColorSpace,
+        output_space: WorkingColorSpace,
+        size: usize,
+        format: spektrafilm_lut::LutFileFormat,
+        output: &Path,
+    ) -> Result<()> {
+        lut_bake::bake_universal_lut(
+            self,
+            recipe,
+            store,
+            input_space,
+            output_space,
+            size,
+            format,
+            output,
+        )
+    }
+
     pub fn bake_lumix_lut(
         &self,
         recipe: &StudioRecipe,
@@ -2514,9 +2619,45 @@ pub fn apply_lut_to_linear_rec2020_in_place(
             &ADOBE_RGB_TO_XYZ_F64,
             adobe_rgb_decode,
         ),
+        LutColorSpace::DisplayP3 => (
+            &XYZ_TO_DISPLAY_P3_F64,
+            srgb_encode_f64,
+            &DISPLAY_P3_TO_XYZ_F64,
+            srgb_decode_f64,
+        ),
         LutColorSpace::VLog => (
             &XYZ_TO_VGAMUT_F64,
             vlog_encode,
+            &SRGB_TO_XYZ_F64,
+            srgb_decode_f64,
+        ),
+        LutColorSpace::SLog3 => (
+            &XYZ_TO_SGAMUT3_CINE_F64,
+            slog3_encode,
+            &SRGB_TO_XYZ_F64,
+            srgb_decode_f64,
+        ),
+        LutColorSpace::CLog3 => (
+            &XYZ_TO_CANON_CINEMA_GAMUT_F64,
+            clog3_encode,
+            &SRGB_TO_XYZ_F64,
+            srgb_decode_f64,
+        ),
+        LutColorSpace::NLog => (
+            &XYZ_TO_REC2020_F64,
+            nlog_encode,
+            &SRGB_TO_XYZ_F64,
+            srgb_decode_f64,
+        ),
+        LutColorSpace::FLog2 => (
+            &XYZ_TO_FGAMUT_F64,
+            flog2_encode,
+            &SRGB_TO_XYZ_F64,
+            srgb_decode_f64,
+        ),
+        LutColorSpace::AppleLog => (
+            &XYZ_TO_REC2020_F64,
+            apple_log_encode,
             &SRGB_TO_XYZ_F64,
             srgb_decode_f64,
         ),
@@ -2553,6 +2694,50 @@ pub fn apply_lut_to_linear_rec2020(
     let mut out = img.clone();
     apply_lut_to_linear_rec2020_in_place(&mut out, lut, space, strength);
     out
+}
+
+pub(crate) fn build_pre_film_spatial_gpu_params(
+    w: u32,
+    h: u32,
+    coord: FullFrameCoord,
+    ca: &crate::recipe::ChromaticAberrationParams,
+    co: &crate::recipe::CreativeOpticsParams,
+    ca_active: bool,
+    vig_active: bool,
+) -> spektrafilm_gpu::PreFilmSpatialGpuParams {
+    let full_w = coord.full_width.max(w) as f32;
+    let full_h = coord.full_height.max(h) as f32;
+    let full_long = full_w.max(full_h);
+    let aspect = full_w / full_h.max(1.0);
+    let fin = |v: f32, d: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+    let mid = fin(co.vignette_midpoint, 0.55, 0.05, 1.0);
+    let feather = fin(co.vignette_feather, 0.65, 0.08, 1.0);
+    let half_f = (feather * 0.55).max(0.06);
+    let r0 = (mid - half_f).max(0.0);
+    let r1 = (mid + half_f).max(r0 + 0.04);
+    spektrafilm_gpu::PreFilmSpatialGpuParams {
+        full_width: coord.full_width.max(w),
+        full_height: coord.full_height.max(h),
+        origin_x: coord.origin_x,
+        origin_y: coord.origin_y,
+        ca_active,
+        vig_active,
+        ca_cx: ca.center_x.clamp(0.3, 0.7) * full_w,
+        ca_cy: ca.center_y.clamp(0.3, 0.7) * full_h,
+        ca_half_diag: (0.5 * full_w).hypot(0.5 * full_h).max(1.0),
+        ca_max_disp: ca.lateral_strength.clamp(0.0, 1.0) * 0.0065 * full_long,
+        ca_red_cyan: ca.red_cyan.clamp(-1.0, 1.0),
+        ca_blue_yellow: ca.blue_yellow.clamp(-1.0, 1.0),
+        ca_rad_pow: ca.radial_power.clamp(1.0, 3.0),
+        vig_amount: fin(co.vignette_amount, 0.0, -1.0, 1.0),
+        vig_r0: r0,
+        vig_r1: r1,
+        vig_cx: fin(co.vignette_center_x, 0.5, 0.0, 1.0),
+        vig_cy: fin(co.vignette_center_y, 0.5, 0.0, 1.0),
+        vig_aspect_x: aspect.max(1.0),
+        vig_aspect_y: (1.0 / aspect).max(1.0),
+        taps: chromatic_aberration::spectral_kernel_taps(),
+    }
 }
 
 #[cfg(test)]
@@ -2758,6 +2943,71 @@ mod cache_key_tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn gpu_pre_film_spatial_matches_cpu_parity() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data");
+        let engine = StudioEngine::new(data_dir).unwrap();
+        if !engine.has_gpu() {
+            eprintln!("SKIP gpu_pre_film_spatial_matches_cpu_parity: no GPU adapter");
+            return;
+        }
+        let mut img = ImageBuf::new(160, 108);
+        for y in 0..108u32 {
+            for x in 0..160u32 {
+                let u = x as f64 / 159.0;
+                let v = y as f64 / 107.0;
+                let checker = if ((x / 8) + (y / 8)) % 2 == 0 { 0.85 } else { 0.12 };
+                img.set(
+                    x,
+                    y,
+                    [
+                        from_f64(0.05 + 0.75 * u * checker),
+                        from_f64(0.08 + 0.72 * v * checker),
+                        from_f64(0.10 + 0.70 * (1.0 - u) * checker),
+                    ],
+                );
+            }
+        }
+        let mut ca = crate::recipe::ChromaticAberrationParams::default();
+        ca.active = true;
+        ca.lateral_strength = 0.75;
+        ca.axial_strength = 0.0;
+        let mut co = crate::recipe::CreativeOpticsParams::default();
+        co.active = true;
+        co.vignette_amount = -0.65;
+        co.vignette_center_x = 0.42;
+        co.vignette_center_y = 0.56;
+        let bokeh = crate::recipe::VintageBokehParams::default();
+        let coord = FullFrameCoord::full(160, 108);
+
+        let mut cpu_out = chromatic_aberration::apply_chromatic_aberration(&img, &ca, &bokeh, None, coord);
+        analog_defects::apply_creative_optics_in_place(&mut cpu_out, &co, coord);
+
+        let p = build_pre_film_spatial_gpu_params(160, 108, coord, &ca, &co, true, true);
+        let gpu_backend = engine.select_backend(ExportBackend::GpuF32);
+        let gpu_out = gpu_backend
+            .try_pre_film_spatial(&img, &p)
+            .expect("GPU pre_film_spatial should succeed");
+
+        let max_diff = cpu_out
+            .data
+            .iter()
+            .zip(gpu_out.data.iter())
+            .map(|(a, b)| (to_f64(*a) - to_f64(*b)).abs())
+            .fold(0.0f64, f64::max);
+        eprintln!(
+            "PRE_FILM_SPATIAL_PARITY adapter={} max_abs_diff={max_diff:.6}",
+            engine.active_adapter_summary()
+        );
+        assert!(
+            max_diff < 0.01,
+            "GPU pre_film_spatial diverged from CPU: max_abs_diff={max_diff}"
+        );
+    }
 }
 
 /// Infer `ExportFormat` from an output file extension if recognized (keeps `Png16` when `.png` and fallback is `Png16`).
@@ -2780,7 +3030,24 @@ pub fn infer_export_format(
                 ExportFormat::Png8
             }
         }
-        Some("tif" | "tiff") => ExportFormat::Tiff16,
+        Some("tif" | "tiff") => {
+            if fallback == ExportFormat::Tiff8 {
+                ExportFormat::Tiff8
+            } else {
+                ExportFormat::Tiff16
+            }
+        }
+        Some("webp") => {
+            if fallback == ExportFormat::WebpLossless {
+                ExportFormat::WebpLossless
+            } else {
+                ExportFormat::Webp
+            }
+        }
+        Some("avif") => ExportFormat::Avif,
+        Some("jxl") => ExportFormat::Jxl,
+        Some("exr") => ExportFormat::Exr,
+        Some("bmp") => ExportFormat::Bmp,
         _ => fallback,
     }
 }

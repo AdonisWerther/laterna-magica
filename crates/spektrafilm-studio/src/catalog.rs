@@ -2,10 +2,12 @@ use serde::{Deserialize, Serialize};
 use spektrafilm_core::profile::Profile;
 
 use crate::recipe::{
-    BokehStyle, ChromaticAberrationParams, CropAspectPreset, DefectPolarity, DoubleExposureMode,
-    DoubleExposureParams, FrameAspectRatio, FrameColorMode, FrameFitMode, LightLeakEdge,
-    LightLeakParams, OpticalColorFilter, PaperFrameParams, PaperSurfaceFinish, ScannerFxParams,
-    ScratchDustParams, SplitzerMode, StudioRecipe, VintageBokehParams, WorkflowMode,
+    AnalogTextureParams, BokehStyle, ChromaticAberrationParams, CropAspectPreset,
+    DarkroomToningParams, DefectPolarity, DoubleExposureMode, DoubleExposureParams,
+    FrameAspectRatio, FrameColorMode, FrameFitMode, LightLeakEdge, LightLeakParams,
+    LightLeakStyle, OpticalColorFilter, PaperFrameParams, PaperFrameStyle, PaperSurfaceFinish,
+    ScannerFxParams, ScratchDustParams, SplitzerMode, StudioRecipe, VintageBokehParams,
+    WorkflowMode,
 };
 
 /// Rich metadata for a film or print profile, safe to serialize across GUI, CLI, MCP, and Android FFI.
@@ -823,6 +825,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
             params: LightLeakParams {
                 active: true,
                 preset_id: "cinema_door_drift".into(),
+                style: LightLeakStyle::ClassicWarm,
                 edge: LightLeakEdge::Right,
                 intensity: 0.78,
                 position: 0.48,
@@ -846,6 +849,7 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
             params: LightLeakParams {
                 active: true,
                 preset_id: "cinema_film_burn".into(),
+                style: LightLeakStyle::ClassicWarm,
                 edge: LightLeakEdge::VerticalHingeBand,
                 intensity: 0.95,
                 position: 0.22,
@@ -860,6 +864,126 @@ pub fn light_leak_presets() -> Vec<LightLeakPreset> {
                 motion_amount: 0.90,
                 motion_phase_sec: 0.0,
                 drift_offset: [0.0, 0.0],
+            },
+        },
+        LightLeakPreset {
+            id: "white_burn".into(),
+            label: "Weiß-Überbelichtung".into(),
+            description: "Starke grelle Start-/Endbelichtung einer 35mm-Rolle (DxO-inspiriertes Weiß-Burn).".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "white_burn".into(),
+                style: LightLeakStyle::WhiteOverexposure,
+                edge: LightLeakEdge::Left,
+                intensity: 0.92,
+                position: 0.42,
+                width: 0.34,
+                warmth: 0.65,
+                flare_spread: 0.50,
+                organic_roughness: 0.55,
+                seed: 3107,
+                auto_randomize_seed: true,
+                ..LightLeakParams::default()
+            },
+        },
+        LightLeakPreset {
+            id: "sprocket_flare".into(),
+            label: "Perforations-Glühen".into(),
+            description: "Periodische, feurige Lichtkegel durch die Transportperforation am oberen und unteren Rand.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "sprocket_flare".into(),
+                style: LightLeakStyle::SprocketHoles,
+                edge: LightLeakEdge::SprocketEdge,
+                intensity: 0.85,
+                position: 0.50,
+                width: 0.24,
+                warmth: -0.20,
+                flare_spread: 0.35,
+                organic_roughness: 0.42,
+                seed: 4417,
+                auto_randomize_seed: true,
+                ..LightLeakParams::default()
+            },
+        },
+        LightLeakPreset {
+            id: "prism_rainbow".into(),
+            label: "Prisma-Spektrum".into(),
+            description: "Spektrale 6-Band-Lichtbrechung (Karmesin → Koralle → Amber → Gelb → Rosé → Kobalt).".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "prism_rainbow".into(),
+                style: LightLeakStyle::PrismSpectrum,
+                edge: LightLeakEdge::CornerTopLeft,
+                intensity: 0.68,
+                position: 0.30,
+                width: 0.46,
+                warmth: 0.0,
+                flare_spread: 0.52,
+                organic_roughness: 0.48,
+                seed: 6701,
+                auto_randomize_seed: true,
+                ..LightLeakParams::default()
+            },
+        },
+        LightLeakPreset {
+            id: "soft_haze".into(),
+            label: "Sanfter Dunst".into(),
+            description: "Großflächiger, dezenter Streulicht-Schleier für nostalgische Low-Contrast-Looks.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "soft_haze".into(),
+                style: LightLeakStyle::SoftHaze,
+                edge: LightLeakEdge::Top,
+                intensity: 0.56,
+                position: 0.50,
+                width: 0.58,
+                warmth: 0.25,
+                flare_spread: 0.68,
+                organic_roughness: 0.72,
+                seed: 5119,
+                auto_randomize_seed: true,
+                ..LightLeakParams::default()
+            },
+        },
+        LightLeakPreset {
+            id: "corner_flash".into(),
+            label: "Ecken-Blitz".into(),
+            description: "Harter diagonaler Lichteinfall aus der unteren rechten Ecke.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "corner_flash".into(),
+                style: LightLeakStyle::ClassicWarm,
+                edge: LightLeakEdge::CornerBottomRight,
+                intensity: 0.88,
+                position: 0.65,
+                width: 0.36,
+                warmth: -0.35,
+                flare_spread: 0.42,
+                organic_roughness: 0.52,
+                seed: 8011,
+                auto_randomize_seed: true,
+                ..LightLeakParams::default()
+            },
+        },
+        LightLeakPreset {
+            id: "dual_burn".into(),
+            label: "Doppel-Brand (Prisma)".into(),
+            description: "Kräftiges vertikales Lichtband mit prismatischer Farbstreuung.".into(),
+            params: LightLeakParams {
+                active: true,
+                preset_id: "dual_burn".into(),
+                style: LightLeakStyle::PrismSpectrum,
+                edge: LightLeakEdge::VerticalHingeBand,
+                intensity: 0.82,
+                position: 0.72,
+                width: 0.22,
+                warmth: 0.10,
+                flare_spread: 0.45,
+                organic_roughness: 0.60,
+                seed: 9923,
+                auto_randomize_seed: true,
+                ..LightLeakParams::default()
             },
         },
     ]
@@ -1017,6 +1141,7 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
             params: PaperFrameParams {
                 active: true,
                 preset_id: "classic_paper".into(),
+                style: PaperFrameStyle::Classic,
                 aspect_ratio: FrameAspectRatio::Original,
                 fit_mode: FrameFitMode::Contain,
                 border_thickness: 0.055,
@@ -1036,6 +1161,7 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
             params: PaperFrameParams {
                 active: true,
                 preset_id: "gallery_baryta".into(),
+                style: PaperFrameStyle::Classic,
                 aspect_ratio: FrameAspectRatio::Ratio4x5,
                 fit_mode: FrameFitMode::Contain,
                 border_thickness: 0.11,
@@ -1055,6 +1181,7 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
             params: PaperFrameParams {
                 active: true,
                 preset_id: "polaroid_600".into(),
+                style: PaperFrameStyle::Classic,
                 aspect_ratio: FrameAspectRatio::Polaroid600,
                 fit_mode: FrameFitMode::Cover,
                 border_thickness: 0.063,
@@ -1074,6 +1201,7 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
             params: PaperFrameParams {
                 active: true,
                 preset_id: "instax_mini".into(),
+                style: PaperFrameStyle::Classic,
                 aspect_ratio: FrameAspectRatio::InstaxMini,
                 fit_mode: FrameFitMode::Cover,
                 border_thickness: 0.087,
@@ -1093,6 +1221,7 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
             params: PaperFrameParams {
                 active: true,
                 preset_id: "instax_square".into(),
+                style: PaperFrameStyle::Classic,
                 aspect_ratio: FrameAspectRatio::InstaxSquare,
                 fit_mode: FrameFitMode::Cover,
                 border_thickness: 0.081,
@@ -1112,6 +1241,7 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
             params: PaperFrameParams {
                 active: true,
                 preset_id: "instax_wide".into(),
+                style: PaperFrameStyle::Classic,
                 aspect_ratio: FrameAspectRatio::InstaxWide,
                 fit_mode: FrameFitMode::Cover,
                 border_thickness: 0.072,
@@ -1131,6 +1261,7 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
             params: PaperFrameParams {
                 active: true,
                 preset_id: "museum_black".into(),
+                style: PaperFrameStyle::Classic,
                 aspect_ratio: FrameAspectRatio::Original,
                 fit_mode: FrameFitMode::Contain,
                 border_thickness: 0.075,
@@ -1150,6 +1281,7 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
             params: PaperFrameParams {
                 active: true,
                 preset_id: "xpan_panoramic".into(),
+                style: PaperFrameStyle::Classic,
                 aspect_ratio: FrameAspectRatio::XPan,
                 fit_mode: FrameFitMode::Cover,
                 border_thickness: 0.065,
@@ -1162,7 +1294,304 @@ pub fn frame_presets() -> Vec<PaperFramePreset> {
                 seed: 6524,
             },
         },
+        PaperFramePreset {
+            id: "negative_carrier".into(),
+            label: "Negativbühne (Gefeilt)".into(),
+            description: "Schwarzer Metall-Negativhalter des Vergrößerers mit leicht unregelmäßigem Lichtrand.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "negative_carrier".into(),
+                style: PaperFrameStyle::NegativeCarrier,
+                aspect_ratio: FrameAspectRatio::Original,
+                fit_mode: FrameFitMode::Contain,
+                border_thickness: 0.048,
+                bottom_chin_extra: 0.0,
+                color_mode: FrameColorMode::CustomColor,
+                custom_color_srgb: [18, 19, 22],
+                paper_texture: 0.30,
+                inner_bevel: 0.72,
+                surface_finish: PaperSurfaceFinish::MatteCotton,
+                seed: 3501,
+            },
+        },
+        PaperFramePreset {
+            id: "film_strip_35mm".into(),
+            label: "35mm Filmstreifen".into(),
+            description: "Dunkler 35mm-Filmträger mit Transportperforation auf dem Leuchttisch.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "film_strip_35mm".into(),
+                style: PaperFrameStyle::FilmStrip35mm,
+                aspect_ratio: FrameAspectRatio::Original,
+                fit_mode: FrameFitMode::Contain,
+                border_thickness: 0.042,
+                bottom_chin_extra: 0.085,
+                color_mode: FrameColorMode::CustomColor,
+                custom_color_srgb: [16, 14, 12],
+                paper_texture: 0.22,
+                inner_bevel: 0.35,
+                surface_finish: PaperSurfaceFinish::InstantGloss,
+                seed: 3535,
+            },
+        },
+        PaperFramePreset {
+            id: "slide_mount".into(),
+            label: "Diarahmen (5×5 cm)".into(),
+            description: "Klassischer Dia-Papprahmen mit abgerundetem Bildfenster und geprägtem Rand.".into(),
+            params: PaperFrameParams {
+                active: true,
+                preset_id: "slide_mount".into(),
+                style: PaperFrameStyle::SlideMount,
+                aspect_ratio: FrameAspectRatio::Original,
+                fit_mode: FrameFitMode::Contain,
+                border_thickness: 0.095,
+                bottom_chin_extra: 0.0,
+                color_mode: FrameColorMode::CustomColor,
+                custom_color_srgb: [232, 227, 214],
+                paper_texture: 0.45,
+                inner_bevel: 0.65,
+                surface_finish: PaperSurfaceFinish::MatteCotton,
+                seed: 5050,
+            },
+        },
     ]
+}
+
+/// Curated DxO-inspired physical texture & environmental aging presets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TexturePreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub params: AnalogTextureParams,
+}
+
+pub fn texture_presets() -> Vec<TexturePreset> {
+    vec![
+        TexturePreset {
+            id: "off".into(),
+            label: "Aus".into(),
+            description: "Keine Papier- oder Alterungstexturen.".into(),
+            params: AnalogTextureParams::default(),
+        },
+        TexturePreset {
+            id: "water_rings".into(),
+            label: "Wasserflecken".into(),
+            description: "Getrocknete Mineral-Wassertropfenringe aus der Filmwässerung.".into(),
+            params: AnalogTextureParams {
+                active: true,
+                preset_id: "water_rings".into(),
+                water_stains: 0.72,
+                chemical_stains: 0.12,
+                paper_creases: 0.0,
+                paper_grain: 0.15,
+                seed: 1021,
+                auto_randomize_seed: true,
+            },
+        },
+        TexturePreset {
+            id: "chemical_drag".into(),
+            label: "Chemie-Schlieren".into(),
+            description: "Ungleichmäßige Entwickler-Flecken und Bromid-Zieher.".into(),
+            params: AnalogTextureParams {
+                active: true,
+                preset_id: "chemical_drag".into(),
+                water_stains: 0.10,
+                chemical_stains: 0.75,
+                paper_creases: 0.0,
+                paper_grain: 0.22,
+                seed: 2049,
+                auto_randomize_seed: true,
+            },
+        },
+        TexturePreset {
+            id: "folded_paper".into(),
+            label: "Knicke & Falten".into(),
+            description: "Helle Knickfalten eines alten Dunkelkammer-Abzugs.".into(),
+            params: AnalogTextureParams {
+                active: true,
+                preset_id: "folded_paper".into(),
+                water_stains: 0.0,
+                chemical_stains: 0.15,
+                paper_creases: 0.78,
+                paper_grain: 0.35,
+                seed: 3083,
+                auto_randomize_seed: true,
+            },
+        },
+        TexturePreset {
+            id: "baryta_fiber".into(),
+            label: "Baryt-Papierfaser".into(),
+            description: "Feine Baumwoll-/Barytfaser-Struktur mit sanftem Randabrieb.".into(),
+            params: AnalogTextureParams {
+                active: true,
+                preset_id: "baryta_fiber".into(),
+                water_stains: 0.0,
+                chemical_stains: 0.0,
+                paper_creases: 0.0,
+                paper_grain: 0.72,
+                seed: 4111,
+                auto_randomize_seed: true,
+            },
+        },
+        TexturePreset {
+            id: "wet_plate".into(),
+            label: "Kollodium-Rand".into(),
+            description: "Kräftiger Nassplatten-Randverschleiß mit organischen Chemie-Spuren.".into(),
+            params: AnalogTextureParams {
+                active: true,
+                preset_id: "wet_plate".into(),
+                water_stains: 0.38,
+                chemical_stains: 0.65,
+                paper_creases: 0.10,
+                paper_grain: 0.85,
+                seed: 5179,
+                auto_randomize_seed: true,
+            },
+        },
+        TexturePreset {
+            id: "vintage_archive".into(),
+            label: "Archiv-Patina".into(),
+            description: "Dezente Kombination aus Faserpapier, sanften Wasser- und Lagerungsspuren.".into(),
+            params: AnalogTextureParams {
+                active: true,
+                preset_id: "vintage_archive".into(),
+                water_stains: 0.32,
+                chemical_stains: 0.28,
+                paper_creases: 0.24,
+                paper_grain: 0.48,
+                seed: 6221,
+                auto_randomize_seed: true,
+            },
+        },
+        TexturePreset {
+            id: "damaged_print".into(),
+            label: "Fundstück-Abzug".into(),
+            description: "Stark gealterter Dachboden-Abzug mit Falten, Chemie- und Wasserflecken.".into(),
+            params: AnalogTextureParams {
+                active: true,
+                preset_id: "damaged_print".into(),
+                water_stains: 0.68,
+                chemical_stains: 0.62,
+                paper_creases: 0.72,
+                paper_grain: 0.78,
+                seed: 7297,
+                auto_randomize_seed: true,
+            },
+        },
+    ]
+}
+
+impl TexturePreset {
+    pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        let keep_auto = recipe.analog_defects.textures.auto_randomize_seed;
+        let prev_seed = recipe.analog_defects.textures.seed;
+        recipe.analog_defects.textures = self.params.clone();
+        recipe.analog_defects.textures.auto_randomize_seed = keep_auto;
+        if keep_auto && self.params.active {
+            recipe.analog_defects.textures.seed = crate::recipe::fresh_random_seed();
+        } else {
+            recipe.analog_defects.textures.seed = prev_seed;
+        }
+    }
+}
+
+/// Curated pointwise darkroom chemical toning / split-toning presets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToningPreset {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub params: DarkroomToningParams,
+}
+
+pub fn toning_presets() -> Vec<ToningPreset> {
+    vec![
+        ToningPreset {
+            id: "off".into(),
+            label: "Aus".into(),
+            description: "Keine chemische Papier-Tonung.".into(),
+            params: DarkroomToningParams::default(),
+        },
+        ToningPreset {
+            id: "sepia_warm".into(),
+            label: "Sepia (Klassik)".into(),
+            description: "Warme Schwefel-/Sepia-Tonung mit tiefen Bernstein-Mitteltönen.".into(),
+            params: DarkroomToningParams {
+                active: true,
+                preset_id: "sepia_warm".into(),
+                strength: 0.72,
+                shadow_tint: [0.95, 0.72, 0.44],
+                highlight_tint: [1.14, 1.01, 0.80],
+            },
+        },
+        ToningPreset {
+            id: "selenium_cool".into(),
+            label: "Selen (Kühl)".into(),
+            description: "Subtile Selen-Baryt-Tonung mit tiefen kühlen Schatten und klarem Weiß.".into(),
+            params: DarkroomToningParams {
+                active: true,
+                preset_id: "selenium_cool".into(),
+                strength: 0.55,
+                shadow_tint: [0.84, 0.82, 0.98],
+                highlight_tint: [1.02, 1.00, 1.04],
+            },
+        },
+        ToningPreset {
+            id: "cyanotype".into(),
+            label: "Cyanotypie".into(),
+            description: "Historischer Eisenblaudruck in tiefem Preußischblau.".into(),
+            params: DarkroomToningParams {
+                active: true,
+                preset_id: "cyanotype".into(),
+                strength: 0.88,
+                shadow_tint: [0.22, 0.52, 1.12],
+                highlight_tint: [0.86, 0.98, 1.15],
+            },
+        },
+        ToningPreset {
+            id: "platinum_neutral".into(),
+            label: "Platin-Palladium".into(),
+            description: "Edler, leicht warmer Platin-Abzug mit samtiger Tonwertbreite.".into(),
+            params: DarkroomToningParams {
+                active: true,
+                preset_id: "platinum_neutral".into(),
+                strength: 0.60,
+                shadow_tint: [0.96, 0.92, 0.84],
+                highlight_tint: [1.06, 1.03, 0.96],
+            },
+        },
+        ToningPreset {
+            id: "gold_warm".into(),
+            label: "Gold-Toner".into(),
+            description: "Warme Goldchlorid-Tonung für leuchtende Porträt- und Aktabzüge.".into(),
+            params: DarkroomToningParams {
+                active: true,
+                preset_id: "gold_warm".into(),
+                strength: 0.62,
+                shadow_tint: [1.04, 0.86, 0.56],
+                highlight_tint: [1.14, 1.06, 0.88],
+            },
+        },
+        ToningPreset {
+            id: "split_blue_amber".into(),
+            label: "Split-Tone Blau/Amber".into(),
+            description: "Kühle tiefblaue Schatten kombiniert mit warmem Papierlicht.".into(),
+            params: DarkroomToningParams {
+                active: true,
+                preset_id: "split_blue_amber".into(),
+                strength: 0.68,
+                shadow_tint: [0.66, 0.82, 1.14],
+                highlight_tint: [1.16, 1.02, 0.78],
+            },
+        },
+    ]
+}
+
+impl ToningPreset {
+    pub fn apply_to_recipe(&self, recipe: &mut StudioRecipe) {
+        recipe.darkroom_toning = self.params.clone();
+    }
 }
 
 /// Shared catalog descriptor for real photography and cinema crop aspect presets.

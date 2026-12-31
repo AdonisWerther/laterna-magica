@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.2.0",
     [string]$OutDir = "dist\LaternaMagica-win64",
     [string]$FfmpegDir = "",
     [ValidateSet("tauri", "egui")]
@@ -164,6 +164,47 @@ if ($mingwBin) {
         if (Test-Path $srcDll) {
             Copy-Item $srcDll (Join-Path $OutDir $dll) -Force
         }
+    }
+}
+
+# Stage & bundle ONNX Runtime DirectML DLLs for automatic AI depth bokeh (`Depth Anything V2 Small`)
+$ortStage = Join-Path $root "packaging\onnxruntime"
+if (-not (Test-Path (Join-Path $ortStage "onnxruntime.dll"))) {
+    Write-Host "=== Staging Microsoft.ML.OnnxRuntime.DirectML 1.22.1 ==="
+    New-Item -ItemType Directory -Force -Path $ortStage | Out-Null
+    $tmpZip = Join-Path $root "packaging\downloads\ort_dml.zip"
+    $tmpExt = Join-Path $root "packaging\downloads\_ort_ext"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $tmpZip) | Out-Null
+    curl.exe -fL -sS -o $tmpZip "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime.DirectML/1.22.1"
+    if ($LASTEXITCODE -eq 0) {
+        if (Test-Path $tmpExt) { Remove-Item -Recurse -Force $tmpExt }
+        Expand-Archive -Path $tmpZip -DestinationPath $tmpExt -Force
+        Get-ChildItem "$tmpExt\runtimes\win-x64\native" -Filter "*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path $ortStage $_.Name) -Force
+        }
+        Remove-Item -Recurse -Force $tmpExt -ErrorAction SilentlyContinue
+        Remove-Item -Force $tmpZip -ErrorAction SilentlyContinue
+    }
+}
+if (-not (Test-Path (Join-Path $ortStage "DirectML.dll"))) {
+    Write-Host "=== Staging Microsoft.AI.DirectML 1.15.4 ==="
+    $dmlZip = Join-Path $root "packaging\downloads\dml.zip"
+    $dmlExt = Join-Path $root "packaging\downloads\_dml_ext"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dmlZip) | Out-Null
+    curl.exe -fL -sS -o $dmlZip "https://www.nuget.org/api/v2/package/Microsoft.AI.DirectML/1.15.4"
+    if ($LASTEXITCODE -eq 0) {
+        if (Test-Path $dmlExt) { Remove-Item -Recurse -Force $dmlExt }
+        Expand-Archive -Path $dmlZip -DestinationPath $dmlExt -Force
+        $dmlDll = Get-ChildItem $dmlExt -Recurse -Filter "DirectML.dll" | Where-Object { $_.FullName -match 'x64-win' } | Select-Object -First 1
+        if ($dmlDll) { Copy-Item $dmlDll.FullName (Join-Path $ortStage "DirectML.dll") -Force }
+        Remove-Item -Recurse -Force $dmlExt -ErrorAction SilentlyContinue
+        Remove-Item -Force $dmlZip -ErrorAction SilentlyContinue
+    }
+}
+foreach ($ortDll in @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "DirectML.dll")) {
+    $srcOrt = Join-Path $ortStage $ortDll
+    if (Test-Path $srcOrt) {
+        Copy-Item $srcOrt (Join-Path $OutDir $ortDll) -Force
     }
 }
 

@@ -3,10 +3,52 @@ import type { Translator } from "../lib/i18n";
 import type { ExportBackend, ExportFormat, StudioRecipe, UiSnapshot, WorkingColorSpace } from "../types";
 import { SegmentedBar, SliderRow, ToggleRow } from "./Controls";
 
+const PHOTO_FORMATS: { value: ExportFormat; label: string }[] = [
+  { value: "jpeg", label: "JPEG (.jpg)" },
+  { value: "png8", label: "PNG 8-Bit (.png)" },
+  { value: "png16", label: "PNG 16-Bit (.png)" },
+  { value: "tiff8", label: "TIFF 8-Bit (.tif)" },
+  { value: "tiff16", label: "TIFF 16-Bit (.tif)" },
+  { value: "webp", label: "WebP (.webp)" },
+  { value: "webp_lossless", label: "WebP Lossless (.webp)" },
+  { value: "avif", label: "AVIF (.avif)" },
+  { value: "jxl", label: "JPEG XL (.jxl)" },
+  { value: "exr", label: "OpenEXR 32-Bit (.exr)" },
+  { value: "bmp", label: "BMP (.bmp)" },
+];
+
+const QUICK_PHOTO_FORMATS: { value: ExportFormat; label: string }[] = [
+  { value: "jpeg", label: "JPEG" },
+  { value: "png16", label: "PNG16" },
+  { value: "tiff16", label: "TIFF16" },
+  { value: "webp", label: "WebP" },
+  { value: "avif", label: "AVIF" },
+  { value: "jxl", label: "JXL" },
+];
+
+const VIDEO_CODECS: { value: string; label: string }[] = [
+  { value: "libx264", label: "H.264 (MP4)" },
+  { value: "libx265", label: "H.265 / HEVC (MP4)" },
+  { value: "libsvtav1", label: "AV1 (MP4)" },
+  { value: "prores_ks", label: "ProRes 422 HQ (MOV)" },
+  { value: "prores_4444", label: "ProRes 4444 (MOV)" },
+  { value: "dnxhd", label: "DNxHR (MOV)" },
+  { value: "libvpx-vp9", label: "VP9 (WebM)" },
+  { value: "gif", label: "GIF (Animiert)" },
+  { value: "libwebp_anim", label: "WebP (Animiert)" },
+];
+
 interface ExportViewProps {
   snapshot: UiSnapshot;
   onRecipeChange: (next: StudioRecipe, commit?: boolean) => void;
-  onVideoExportConfig: (patch: { codec?: string; crf?: number; encoderPreset?: string; audioCopy?: boolean; parallelEncode?: boolean }) => void;
+  onVideoExportConfig: (patch: {
+    codec?: string;
+    crf?: number;
+    encoderPreset?: string;
+    audioCopy?: boolean;
+    parallelEncode?: boolean;
+    useHardwareEncoder?: boolean;
+  }) => void;
   onExportActive: () => void;
   onExportBatch: () => void;
   onCancelExport: () => void;
@@ -28,6 +70,17 @@ export function ExportView({
   const active = snapshot.sessions.find((s) => s.id === snapshot.activeSessionId) ?? null;
   const isVideo = snapshot.mediaMode === "video";
   const v = snapshot.video;
+  const fmt = recipe.export.format;
+  const showsQuality = fmt === "jpeg" || fmt === "webp" || fmt === "avif" || fmt === "jxl";
+
+  const hwBadge =
+    v.codec === "libx264"
+      ? snapshot.hwEncoders?.h264
+      : v.codec === "libx265"
+      ? snapshot.hwEncoders?.h265
+      : v.codec === "libsvtav1"
+      ? snapshot.hwEncoders?.av1
+      : null;
 
   const updateRecipe = (fn: (r: StudioRecipe) => void) => {
     const next: StudioRecipe = structuredClone(recipe);
@@ -77,20 +130,32 @@ export function ExportView({
 
         {!isVideo ? (
           <>
-            <SegmentedBar<ExportFormat>
-              rgb="230, 169, 74"
-              value={recipe.export.format}
-              options={[
-                { value: "jpeg", label: "JPEG" },
-                { value: "png8", label: "PNG 8" },
-                { value: "png16", label: "PNG 16" },
-                { value: "tiff16", label: "TIFF 16" },
-              ]}
-              onChange={(f) => updateRecipe((r) => { r.export.format = f; })}
-            />
-            {recipe.export.format === "jpeg" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <select
+                className="glass-select"
+                value={fmt}
+                onChange={(e) => updateRecipe((r) => { r.export.format = e.target.value as ExportFormat; })}
+              >
+                {PHOTO_FORMATS.map((pf) => (
+                  <option key={pf.value} value={pf.value}>{pf.label}</option>
+                ))}
+              </select>
+              <div className="chip-row">
+                {QUICK_PHOTO_FORMATS.map((qf) => (
+                  <button
+                    key={qf.value}
+                    type="button"
+                    className={`mini-chip ${fmt === qf.value ? "is-active" : ""}`}
+                    onClick={() => updateRecipe((r) => { r.export.format = qf.value; })}
+                  >
+                    {qf.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {showsQuality && (
               <SliderRow
-                label={t("export.jpeg_quality", "JPEG-Qualität")}
+                label={t("export.jpeg_quality", "Qualität")}
                 value={recipe.export.jpeg_quality}
                 min={50}
                 max={100}
@@ -106,6 +171,7 @@ export function ExportView({
               value={recipe.export.output_color_space}
               options={[
                 { value: "adobe_rgb", label: "Adobe RGB" },
+                { value: "display_p3", label: "Display P3" },
                 { value: "srgb", label: "sRGB" },
               ]}
               onChange={(cs) => updateRecipe((r) => { r.export.output_color_space = cs; })}
@@ -122,16 +188,23 @@ export function ExportView({
           </>
         ) : (
           <>
-            <SegmentedBar<string>
-              rgb="108, 122, 245"
+            <select
+              className="glass-select"
               value={v.codec}
-              options={[
-                { value: "libx264", label: "H.264" },
-                { value: "libx265", label: "H.265" },
-                { value: "prores_ks", label: "ProRes" },
-              ]}
-              onChange={(codec) => onVideoExportConfig({ codec })}
-            />
+              onChange={(e) => onVideoExportConfig({ codec: e.target.value })}
+            >
+              {VIDEO_CODECS.map((c) => (
+                <option key={c.value} value={c.value}>{c.label}</option>
+              ))}
+            </select>
+            {hwBadge && (
+              <ToggleRow
+                label={`${t("export.hw_encoder", "Hardware-Encoder")} (${hwBadge})`}
+                checked={v.useHardwareEncoder}
+                rgb="108, 122, 245"
+                onChange={(useHardwareEncoder) => onVideoExportConfig({ useHardwareEncoder })}
+              />
+            )}
             <SliderRow
               label="CRF"
               value={v.crf}

@@ -1,6 +1,6 @@
 import { Download, RefreshCw, RotateCcw, Upload, X } from "lucide-react";
 import type { Translator } from "../lib/i18n";
-import type { AppLanguage, UiPrefs, UiSnapshot } from "../types";
+import type { AppLanguage, GpuBackendPref, UiPrefs, UiSnapshot } from "../types";
 import { SliderRow, ToggleRow } from "./Controls";
 
 interface SettingsModalProps {
@@ -63,6 +63,23 @@ export function SettingsModal({
             </select>
           </div>
 
+          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+              {t("settings.gpu_backend", "GPU-Backend")} · <span style={{ color: "var(--text-secondary)" }}>{snapshot.activeGpuAdapter}</span>
+            </span>
+            <select
+              className="glass-select"
+              value={prefs.gpu_backend_pref ?? "auto"}
+              onChange={(e) => onPrefsChange({ ...prefs, gpu_backend_pref: e.target.value as GpuBackendPref })}
+            >
+              <option value="auto">Auto</option>
+              <option value="vulkan">Vulkan</option>
+              <option value="dx12">DirectX 12</option>
+              <option value="metal">Metal</option>
+              <option value="cpu_only">CPU</option>
+            </select>
+          </div>
+
           <SliderRow
             label={t("settings.glass_opacity", "Glas-Deckkraft")}
             value={prefs.glass_opacity * 100}
@@ -74,6 +91,7 @@ export function SettingsModal({
             rgb="230, 169, 74"
             onChange={(v) => onPrefsChange({ ...prefs, glass_opacity: v / 100 })}
           />
+
           <SliderRow
             label={t("settings.ambient", "Ambient-Hintergrund")}
             value={prefs.ambient_bg_opacity * 100}

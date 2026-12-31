@@ -100,20 +100,14 @@ pub fn show_export_workspace(
                         ui.add_space(6.0);
                         ui.label(RichText::new(tr(lang, "export.file_format")).small().color(TEXT_MUTED));
                         ComboBox::from_id_salt("ws_export_fmt")
-                            .selected_text(match state.recipe.export.format {
-                                ExportFormat::Jpeg => "JPEG (.jpg)",
-                                ExportFormat::Png8 => "PNG 8-Bit (.png)",
-                                ExportFormat::Png16 => "PNG 16-Bit (.png)",
-                                ExportFormat::Tiff16 => "TIFF 16-Bit (.tif)",
-                            })
+                            .selected_text(state.recipe.export.format.display_name())
                             .width(220.0)
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Jpeg, "JPEG (.jpg)");
-                                ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Png8, "PNG 8-Bit (.png)");
-                                ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Png16, "PNG 16-Bit (.png)");
-                                ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Tiff16, "TIFF 16-Bit (.tif)");
+                                for &fmt in ExportFormat::ALL {
+                                    ui.selectable_value(&mut state.recipe.export.format, fmt, fmt.display_name());
+                                }
                             });
-                        if state.recipe.export.format == ExportFormat::Jpeg {
+                        if matches!(state.recipe.export.format, ExportFormat::Jpeg | ExportFormat::Webp | ExportFormat::Avif | ExportFormat::Jxl) {
                             ui.add(
                                 Slider::new(&mut state.recipe.export.jpeg_quality, 70..=100)
                                     .text(tr(lang, "export.jpeg_quality")),
@@ -125,6 +119,7 @@ pub fn show_export_workspace(
                             .width(220.0)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut state.recipe.export.output_color_space, WorkingColorSpace::AdobeRgb, "Adobe RGB (1998)");
+                                ui.selectable_value(&mut state.recipe.export.output_color_space, WorkingColorSpace::DisplayP3, "Display P3");
                                 ui.selectable_value(&mut state.recipe.export.output_color_space, WorkingColorSpace::Srgb, "sRGB");
                             });
                         ui.label(RichText::new(tr(lang, "export.backend")).small().color(TEXT_MUTED));
@@ -260,20 +255,14 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
                 ui.add_space(6.0);
 
                 ComboBox::from_label(tr(lang, "export.file_format"))
-                    .selected_text(match state.recipe.export.format {
-                        ExportFormat::Jpeg => "JPEG (.jpg)",
-                        ExportFormat::Png8 => "PNG 8-Bit (.png)",
-                        ExportFormat::Png16 => "PNG 16-Bit (.png)",
-                        ExportFormat::Tiff16 => "TIFF 16-Bit (.tif)",
-                    })
+                    .selected_text(state.recipe.export.format.display_name())
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Jpeg, "JPEG (.jpg)");
-                        ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Png8, "PNG 8-Bit (.png)");
-                        ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Png16, "PNG 16-Bit (.png)");
-                        ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Tiff16, "TIFF 16-Bit (.tif)");
+                        for &fmt in ExportFormat::ALL {
+                            ui.selectable_value(&mut state.recipe.export.format, fmt, fmt.display_name());
+                        }
                     });
 
-                if state.recipe.export.format == ExportFormat::Jpeg {
+                if matches!(state.recipe.export.format, ExportFormat::Jpeg | ExportFormat::Webp | ExportFormat::Avif | ExportFormat::Jxl) {
                     ui.add(
                         Slider::new(&mut state.recipe.export.jpeg_quality, 70..=100)
                             .text(tr(lang, "export.jpeg_quality")),
@@ -287,6 +276,11 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
                             &mut state.recipe.export.output_color_space,
                             WorkingColorSpace::AdobeRgb,
                             "Adobe RGB (1998)",
+                        );
+                        ui.selectable_value(
+                            &mut state.recipe.export.output_color_space,
+                            WorkingColorSpace::DisplayP3,
+                            "Display P3",
                         );
                         ui.selectable_value(
                             &mut state.recipe.export.output_color_space,
@@ -400,15 +394,21 @@ pub fn show_dialogs(ctx: &egui::Context, state: &mut StudioAppState, busy_export
                 ui.label(tr(lang, "export.s9_desc"));
                 ui.add_space(6.0);
                 ComboBox::from_label(tr(lang, "export.s9_base"))
-                    .selected_text(match state.s9_export_space {
-                        LutColorSpace::VLog => "Panasonic V-Log (#LUMIXPHOTOSTYLE VLOG)",
-                        LutColorSpace::Srgb => "Standard / sRGB (#LUMIXPHOTOSTYLE STD)",
-                        LutColorSpace::AdobeRgb => "Adobe RGB (#LUMIXPHOTOSTYLE STD)",
-                    })
+                    .selected_text(state.s9_export_space.display_name())
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut state.s9_export_space, LutColorSpace::VLog, "Panasonic V-Log (#LUMIXPHOTOSTYLE VLOG)");
-                        ui.selectable_value(&mut state.s9_export_space, LutColorSpace::Srgb, "Standard / sRGB (#LUMIXPHOTOSTYLE STD)");
-                        ui.selectable_value(&mut state.s9_export_space, LutColorSpace::AdobeRgb, "Adobe RGB (#LUMIXPHOTOSTYLE STD)");
+                        for sp in [
+                            LutColorSpace::VLog,
+                            LutColorSpace::SLog3,
+                            LutColorSpace::CLog3,
+                            LutColorSpace::NLog,
+                            LutColorSpace::FLog2,
+                            LutColorSpace::AppleLog,
+                            LutColorSpace::DisplayP3,
+                            LutColorSpace::Srgb,
+                            LutColorSpace::AdobeRgb,
+                        ] {
+                            ui.selectable_value(&mut state.s9_export_space, sp, sp.display_name());
+                        }
                     });
                 ui.add(Slider::new(&mut state.s9_export_size, 17..=33).text(tr(lang, "export.s9_size")));
                 ui.add_space(10.0);

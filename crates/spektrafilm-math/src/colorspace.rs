@@ -109,6 +109,53 @@ pub const XYZ_TO_ADOBE_RGB: [[f32; 3]; 3] = [
     [0.0134474, -0.1183897, 1.0154096],
 ];
 
+/// Display P3 (P3-D65, SMPTE EG 432-1) → CIE XYZ (D65), linear input.
+pub const DISPLAY_P3_TO_XYZ_F64: [[f64; 3]; 3] = [
+    [0.486570948648216, 0.265667693169093, 0.198217285234362],
+    [0.228974564069749, 0.691738521836506, 0.079286914093745],
+    [0.0, 0.045113381858903, 1.043944368900976],
+];
+
+/// CIE XYZ (D65) → Display P3 (P3-D65), linear.
+pub const XYZ_TO_DISPLAY_P3_F64: [[f64; 3]; 3] = [
+    [2.493496911941426, -0.931383617919124, -0.402710784450717],
+    [-0.829488969561575, 1.762664060318347, 0.023624685841944],
+    [0.035845830243784, -0.076172389268042, 0.956884524007687],
+];
+
+/// Sony S-Gamut3.Cine → CIE XYZ (D65), linear input.
+pub const SGAMUT3_CINE_TO_XYZ_F64: [[f64; 3]; 3] = [
+    [0.599083920758327, 0.248925516115424, 0.102446490177921],
+    [0.215075820115588, 0.885068501743728, -0.100144321859316],
+    [-0.032065849544506, -0.027658390679492, 1.148781990983876],
+];
+
+/// CIE XYZ (D65) → Sony S-Gamut3.Cine, linear.
+pub const XYZ_TO_SGAMUT3_CINE_F64: [[f64; 3]; 3] = [
+    [1.846778969289912, -0.525986122968658, -0.210545211387851],
+    [-0.444153262903147, 1.259442902808137, 0.149399972888465],
+    [0.040855421196205, 0.015640889310408, 0.868207248698917],
+];
+
+/// Canon Cinema Gamut → CIE XYZ (D65), linear input.
+pub const CANON_CINEMA_GAMUT_TO_XYZ_F64: [[f64; 3]; 3] = [
+    [0.716049646551520, 0.129683477875740, 0.104722802624412],
+    [0.261261357525555, 0.869642145754960, -0.130903503280515],
+    [-0.009676346575021, -0.236481636126349, 1.335215733461248],
+];
+
+/// CIE XYZ (D65) → Canon Cinema Gamut, linear.
+pub const XYZ_TO_CANON_CINEMA_GAMUT_F64: [[f64; 3]; 3] = [
+    [1.489818274932183, -0.260895902183742, -0.142426521777401],
+    [-0.458166574469273, 1.261627783050228, 0.159623631629965],
+    [-0.070349667722502, 0.221557667225638, 0.776181603627104],
+];
+
+/// Fujifilm F-Gamut (same primaries as BT.2020) → CIE XYZ (D65), linear input.
+pub const FGAMUT_TO_XYZ_F64: [[f64; 3]; 3] = REC2020_TO_XYZ_F64;
+/// CIE XYZ (D65) → Fujifilm F-Gamut, linear.
+pub const XYZ_TO_FGAMUT_F64: [[f64; 3]; 3] = XYZ_TO_REC2020_F64;
+
 /// Panasonic V-Gamut → CIE XYZ (D65), linear input (Panasonic V-Log/V-Gamut spec v1.0).
 pub const VGAMUT_TO_XYZ_F64: [[f64; 3]; 3] = [
     [0.679644, 0.152211, 0.118600],
@@ -312,6 +359,144 @@ pub fn vlog_decode(encoded: f64) -> f64 {
         (encoded - 0.125) / 5.6
     } else {
         10.0_f64.powf((encoded - D) / C) - B
+    }
+}
+
+/// Sony S-Log3 OETF (scene linear -> normalized [0, 1] S-Log3).
+#[inline]
+pub fn slog3_encode(linear: f64) -> f64 {
+    if linear >= 0.01125 {
+        (420.0 + ((linear + 0.01) / (0.18 + 0.01)).log10() * 261.5) / 1023.0
+    } else {
+        (linear * (171.2102946929 - 95.0) / 0.01125 + 95.0) / 1023.0
+    }
+}
+
+/// Sony S-Log3 EOTF (normalized [0, 1] S-Log3 -> scene linear).
+#[inline]
+pub fn slog3_decode(encoded: f64) -> f64 {
+    let s = encoded * 1023.0;
+    if s >= 171.2102946929 {
+        10.0_f64.powf((s - 420.0) / 261.5) * (0.18 + 0.01) - 0.01
+    } else {
+        (s - 95.0) * 0.01125 / (171.2102946929 - 95.0)
+    }
+}
+
+/// Canon C-Log3 OETF (scene linear -> normalized [0, 1] C-Log3).
+#[inline]
+pub fn clog3_encode(linear: f64) -> f64 {
+    const NORM: f64 = 0.72591631;
+    if linear > -0.014 {
+        (0.36726845 * (14.98325 * linear + 1.0).max(1e-12).log10() + 0.12240537) / NORM
+    } else {
+        (2.3069815 * linear + 0.07305936) / NORM
+    }
+}
+
+/// Canon C-Log3 EOTF (normalized [0, 1] C-Log3 -> scene linear).
+#[inline]
+pub fn clog3_decode(encoded: f64) -> f64 {
+    let c = encoded * 0.72591631;
+    if c > 0.105357102 {
+        (10.0_f64.powf((c - 0.12240537) / 0.36726845) - 1.0) / 14.98325
+    } else {
+        (c - 0.07305936) / 2.3069815
+    }
+}
+
+/// Nikon N-Log OETF (scene linear reflectance -> normalized [0, 1] N-Log).
+#[inline]
+pub fn nlog_encode(linear: f64) -> f64 {
+    let code = if linear < 0.328 {
+        650.0 * (linear + 0.0075).max(0.0).cbrt()
+    } else {
+        150.0 * linear.max(1e-12).ln() + 619.0
+    };
+    code / 1023.0
+}
+
+/// Nikon N-Log EOTF (normalized [0, 1] N-Log -> scene linear reflectance).
+#[inline]
+pub fn nlog_decode(encoded: f64) -> f64 {
+    let x = encoded * 1023.0;
+    if x < 452.0 {
+        let t = x / 650.0;
+        t * t * t - 0.0075
+    } else {
+        ((x - 619.0) / 150.0).exp()
+    }
+}
+
+/// Fujifilm F-Log2 OETF (scene linear reflectance -> normalized [0, 1] F-Log2).
+#[inline]
+pub fn flog2_encode(linear: f64) -> f64 {
+    const A: f64 = 5.555556;
+    const B: f64 = 0.064829;
+    const C: f64 = 0.245281;
+    const D: f64 = 0.384316;
+    const E: f64 = 8.799461;
+    const F: f64 = 0.092864;
+    const CUT1: f64 = 0.000889;
+    if linear >= CUT1 {
+        C * (A * linear + B).log10() + D
+    } else {
+        E * linear + F
+    }
+}
+
+/// Fujifilm F-Log2 EOTF (normalized [0, 1] F-Log2 -> scene linear reflectance).
+#[inline]
+pub fn flog2_decode(encoded: f64) -> f64 {
+    const A: f64 = 5.555556;
+    const B: f64 = 0.064829;
+    const C: f64 = 0.245281;
+    const D: f64 = 0.384316;
+    const E: f64 = 8.799461;
+    const F: f64 = 0.092864;
+    const CUT2: f64 = 0.100686685;
+    if encoded >= CUT2 {
+        (10.0_f64.powf((encoded - D) / C) - B) / A
+    } else {
+        (encoded - F) / E
+    }
+}
+
+/// Apple Log OETF (scene linear -> normalized [0, 1] Apple Log, Apple Log Profile White Paper).
+#[inline]
+pub fn apple_log_encode(linear: f64) -> f64 {
+    const R0: f64 = -0.05641088;
+    const RT: f64 = 0.01;
+    const C: f64 = 47.28711236;
+    const BETA: f64 = 0.00964052;
+    const GAMMA: f64 = 0.08550479;
+    const DELTA: f64 = 0.69336945;
+    if linear >= RT {
+        GAMMA * (linear + BETA).log2() + DELTA
+    } else if linear >= R0 {
+        let d = linear - R0;
+        C * d * d
+    } else {
+        0.0
+    }
+}
+
+/// Apple Log EOTF (normalized [0, 1] Apple Log -> scene linear, Apple Log Profile White Paper).
+#[inline]
+pub fn apple_log_decode(encoded: f64) -> f64 {
+    const R0: f64 = -0.05641088;
+    const RT: f64 = 0.01;
+    const C: f64 = 47.28711236;
+    const BETA: f64 = 0.00964052;
+    const GAMMA: f64 = 0.08550479;
+    const DELTA: f64 = 0.69336945;
+    let pt = C * (RT - R0) * (RT - R0);
+    if encoded >= pt {
+        2.0_f64.powf((encoded - DELTA) / GAMMA) - BETA
+    } else if encoded >= 0.0 {
+        (encoded / C).sqrt() + R0
+    } else {
+        R0
     }
 }
 
@@ -595,5 +780,46 @@ mod tests {
         }
         assert!(adobe_rgb_encode(-0.05).is_finite());
         assert!(vlog_encode(-0.05).is_finite());
+    }
+
+    #[test]
+    fn test_display_p3_and_camera_gamuts_and_logs() {
+        let pairs: &[(&[[f64; 3]; 3], &[[f64; 3]; 3], &str)] = &[
+            (&DISPLAY_P3_TO_XYZ_F64, &XYZ_TO_DISPLAY_P3_F64, "display_p3"),
+            (&SGAMUT3_CINE_TO_XYZ_F64, &XYZ_TO_SGAMUT3_CINE_F64, "sgamut3_cine"),
+            (&CANON_CINEMA_GAMUT_TO_XYZ_F64, &XYZ_TO_CANON_CINEMA_GAMUT_F64, "canon_cinema_gamut"),
+            (&FGAMUT_TO_XYZ_F64, &XYZ_TO_FGAMUT_F64, "fgamut"),
+        ];
+        for (fwd, inv, name) in pairs {
+            // Identity product
+            for r in 0..3 {
+                for c in 0..3 {
+                    let dot = fwd[r][0] * inv[0][c] + fwd[r][1] * inv[1][c] + fwd[r][2] * inv[2][c];
+                    let expected = if r == c { 1.0 } else { 0.0 };
+                    assert!((dot - expected).abs() < 1e-10, "{name} inv[{r}][{c}]={dot}");
+                }
+            }
+            // D65 whitepoint mapping
+            let w = mat3_mul_f64(fwd, [1.0, 1.0, 1.0]);
+            let d65 = xy_to_xyz_f64(0.3127, 0.3290);
+            for c in 0..3 {
+                assert!((w[c] - d65[c]).abs() < 1e-5, "{name} white[{c}]={} vs {}", w[c], d65[c]);
+            }
+        }
+
+        // Camera log OETF/EOTF roundtrips
+        let logs: &[(fn(f64) -> f64, fn(f64) -> f64, &str)] = &[
+            (slog3_encode, slog3_decode, "slog3"),
+            (clog3_encode, clog3_decode, "clog3"),
+            (nlog_encode, nlog_decode, "nlog"),
+            (flog2_encode, flog2_decode, "flog2"),
+            (apple_log_encode, apple_log_decode, "apple_log"),
+        ];
+        for &(enc, dec, name) in logs {
+            for &x in &[0.005, 0.02, 0.18, 0.5, 1.0, 4.0] {
+                let rt = dec(enc(x));
+                assert!((rt - x).abs() < 1e-4, "{name} x={x} enc={} rt={rt}", enc(x));
+            }
+        }
     }
 }

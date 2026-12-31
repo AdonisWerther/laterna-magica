@@ -3873,12 +3873,7 @@ fn run_f64_subprocess(
     ));
     std::fs::write(&tmp_recipe, recipe.to_json_pretty()?)?;
 
-    let fmt_arg = match recipe.export.format {
-        ExportFormat::Jpeg => "jpeg",
-        ExportFormat::Png8 => "png8",
-        ExportFormat::Png16 => "png16",
-        ExportFormat::Tiff16 => "tiff16",
-    };
+    let fmt_arg = recipe.export.format.cli_name();
 
     let mut cmd = Command::new(f64_bin);
     cmd.arg("render")

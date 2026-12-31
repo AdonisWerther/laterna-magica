@@ -173,6 +173,12 @@ fn detect_os_language_uncached() -> ResolvedLanguage {
             return ResolvedLanguage::from_locale_tag(&tag);
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(tag) = macos_apple_locale() {
+            return ResolvedLanguage::from_locale_tag(&tag);
+        }
+    }
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(var) {
             if !val.trim().is_empty() {
@@ -181,6 +187,19 @@ fn detect_os_language_uncached() -> ResolvedLanguage {
         }
     }
     ResolvedLanguage::En
+}
+
+#[cfg(target_os = "macos")]
+fn macos_apple_locale() -> Option<String> {
+    let out = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleLocale"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
 }
 
 #[cfg(target_os = "windows")]

@@ -3,6 +3,7 @@ import { Check, ChevronLeft, ChevronRight, RotateCcw, X } from "lucide-react";
 import { protocolUrl } from "../lib/tauri";
 import type { Translator } from "../lib/i18n";
 import type { CropParams, FrameRgba, UiSnapshot } from "../types";
+import { LaternaHero3D } from "./LaternaHero3D";
 
 interface CanvasStageProps {
   snapshot: UiSnapshot;
@@ -15,6 +16,7 @@ interface CanvasStageProps {
   zoom: number; // 0 = fit, otherwise multiplier (e.g. 1.0 = 100%)
   onZoomChange: (z: number) => void;
   showFocusOverlay: boolean;
+  showDepthOverlay: boolean;
   onFocusPick: (x: number, y: number) => void;
   cropDraft: CropParams;
   onCropDraftChange: (c: CropParams) => void;
@@ -51,6 +53,7 @@ export function CanvasStage({
   zoom,
   onZoomChange,
   showFocusOverlay,
+  showDepthOverlay,
   onFocusPick,
   cropDraft,
   onCropDraftChange,
@@ -67,6 +70,7 @@ export function CanvasStage({
 
   const [stageSize, setStageSize] = useState({ w: 900, h: 600 });
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [heroHovered, setHeroHovered] = useState(false);
   const panDragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const splitDragRef = useRef(false);
   const cropDragRef = useRef<{
@@ -248,11 +252,22 @@ export function CanvasStage({
   if (snapshot.activeSessionId === null) {
     return (
       <div className="canvas-stage" ref={stageRef}>
-        <div className="glass-panel empty-drop-card" onClick={onOpenMedia}>
-          <img src={protocolUrl("/app-icon")} alt="" className="empty-drop-icon" draggable={false} />
+        <div
+          className="glass-panel empty-drop-card"
+          style={{ width: 520, maxWidth: "94%", padding: "18px 24px 26px", gap: 10 }}
+          onClick={onOpenMedia}
+          onMouseEnter={() => setHeroHovered(true)}
+          onMouseLeave={() => setHeroHovered(false)}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setHeroHovered(true);
+          }}
+          onDragLeave={() => setHeroHovered(false)}
+        >
+          <LaternaHero3D hovered={heroHovered} t={t} />
           <div className="empty-drop-title">{t("canvas.empty_title", "Foto oder Video öffnen")}</div>
-          <div className="empty-drop-sub">
-            {t("canvas.empty_hint", "Ziehe RAW, JPG, PNG, TIFF oder Video hierher — oder klicke zum Auswählen.")}
+          <div className="empty-drop-sub" style={{ maxWidth: 420 }}>
+            RAW · HEIC · AVIF · JXL · EXR · JPG · PNG · TIFF · Video · bis 100 MP
           </div>
           <button type="button" className="glass-export-btn" style={{ marginTop: 4 }}>
             {t("topbar.open_media", "Medien öffnen…")}
@@ -331,6 +346,25 @@ export function CanvasStage({
 
           <div className={`canvas-frame ${hasPaperFrame ? "has-paper-frame" : ""}`}>
             <canvas ref={canvasRef} className="canvas-el" onClick={handleCanvasClick} />
+
+            {/* Optional translucent AI / External Depth Map overlay */}
+            {showDepthOverlay && snapshot.depthPreviewGen > 0 && !snapshot.cropMode && (
+              <img
+                src={protocolUrl("/depth/preview", snapshot.depthPreviewGen)}
+                alt=""
+                draggable={false}
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "fill",
+                  opacity: 0.52,
+                  mixBlendMode: "screen",
+                  pointerEvents: "none",
+                }}
+              />
+            )}
 
             {/* Cyan Bokeh Focus Reticle when Optics module is expanded */}
             {showFocusOverlay && bokeh.active && !snapshot.cropMode && (

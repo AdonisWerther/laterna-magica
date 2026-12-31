@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
+auto-depth = ["dep:ort"]
 precision-f64 = [
     "spektrafilm-math/precision-f64",
     "spektrafilm-core/precision-f64",
@@ -23,9 +24,12 @@ serde_json.workspace = true
 rayon.workspace = true
 rustfft.workspace = true
 image.workspace = true
+exr.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 rawler = "0.7"
+jxl-oxide = "0.12"
+ort = { version = "=2.0.0-rc.12", default-features = false, features = ["std", "load-dynamic", "api-22", "directml", "cuda", "coreml"], optional = true }
 tiff = "0.10"
 img-parts = "0.3"
 kamadak-exif = "0.5"

@@ -212,16 +212,26 @@ export function SegmentedBar<T extends string>({
 export function SubSection({
   title,
   defaultOpen = false,
+  onOpenChange,
   children,
 }: {
   title: string;
   defaultOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="sub-details">
-      <button type="button" className="sub-details-trigger" onClick={() => setOpen(!open)}>
+      <button
+        type="button"
+        className="sub-details-trigger"
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          onOpenChange?.(next);
+        }}
+      >
         <span>{title}</span>
         {open ? <ChevronDown size={12.5} /> : <ChevronRight size={12.5} />}
       </button>

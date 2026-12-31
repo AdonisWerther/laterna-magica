@@ -4,6 +4,7 @@
 pub mod analog_defects;
 pub mod analog_video;
 pub mod app_updater;
+pub mod auto_depth;
 pub mod catalog;
 pub mod chromatic_aberration;
 pub mod crop;
@@ -27,10 +28,10 @@ pub mod vintage_bokeh;
 pub use catalog::{
     BokehPreset, CaPreset, CropAspectInfo, DoubleExposurePreset, FilmFormatPreset, HalationPreset,
     LightLeakPreset, PaperFramePreset, ProfileSummary, ScannerPreset, ScratchPreset, StarterLook,
-    apply_double_exposure_preset, apply_stock_physical_defaults, bokeh_presets, ca_presets,
-    crop_aspect_presets, double_exposure_presets, film_format_presets, frame_presets,
-    halation_presets, light_leak_presets, prettify_profile_id, scanner_presets, scratch_presets,
-    starter_looks, stock_rms_granularity,
+    TexturePreset, ToningPreset, apply_double_exposure_preset, apply_stock_physical_defaults,
+    bokeh_presets, ca_presets, crop_aspect_presets, double_exposure_presets, film_format_presets,
+    frame_presets, halation_presets, light_leak_presets, prettify_profile_id, scanner_presets,
+    scratch_presets, starter_looks, stock_rms_granularity, texture_presets, toning_presets,
 };
 pub use app_updater::{
     AppReleaseAsset, AppReleaseInfo, CURRENT_APP_VERSION, LATERNA_GITHUB_REPO, SemVer,
@@ -46,6 +47,7 @@ pub use crop::{
 };
 pub use double_exposure::DoubleExposureContext;
 pub use engine::{FullFrameCoord, PreparedStudioRender, RenderResult, RenderSummary, StudioEngine};
+pub use spektrafilm_gpu::GpuBackendPreference;
 pub use i18n::{AppLanguage, ResolvedLanguage, detect_os_language, tr, tr_catalog, tr_fmt};
 pub use inspect::{ImageInspection, inspect_image};
 pub use io::{
@@ -60,11 +62,12 @@ pub use analog_video::{
 };
 pub use vhs_phys::{TubeKind, VhsPhysParams, VhsPhysPreset, VhsPhysStandard};
 pub use recipe::{
-    AnalogDefectsParams, BokehStyle, ChromaticAberrationParams, CropAspectPreset, CropOrientation,
-    CropParams, DefectPolarity, DepthSource, DoubleExposureFitMode, DoubleExposureMode,
-    DoubleExposureParams, ExportBackend, ExportFormat, ExportParams, FrameAspectRatio,
-    FrameColorMode, FrameFitMode, GrainStyleParams, LightLeakEdge, LightLeakMotionMode,
-    LightLeakParams, LutPlacement, LutStageParams, OpticalColorFilter, PaperFrameParams,
+    AnalogDefectsParams, AnalogTextureParams, BokehStyle, ChromaticAberrationParams,
+    CreativeOpticsParams, CropAspectPreset, CropOrientation, CropParams, DarkroomToningParams,
+    DefectPolarity, DepthSource, DoubleExposureFitMode, DoubleExposureMode, DoubleExposureParams,
+    ExportBackend, ExportFormat, ExportParams, FrameAspectRatio, FrameColorMode, FrameFitMode,
+    GrainStyleParams, LightLeakEdge, LightLeakMotionMode, LightLeakParams, LightLeakStyle,
+    LutPlacement, LutStageParams, OpticalColorFilter, PaperFrameParams, PaperFrameStyle,
     PaperSurfaceFinish, PreConditioningParams, RECIPE_SCHEMA_VERSION, ReferenceGradeParams,
     Rotation90, ScannerFxParams, ScratchDustParams, SplitzerMode, StudioRecipe, VintageBokehParams,
     WorkingColorSpace, WorkflowMode, derive_batch_seed, fresh_random_seed,

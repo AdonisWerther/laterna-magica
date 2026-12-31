@@ -18,7 +18,24 @@ pub fn required_spatial_overlap(recipe: &StudioRecipe, full_long: f32) -> u32 {
     let bokeh_pad = vintage_bokeh::max_bokeh_radius_px(&recipe.vintage_bokeh, full_long);
     let ca_pad = chromatic_aberration::max_ca_padding_px(&recipe.chromatic_aberration, full_long);
     let de_pad = double_exposure::max_double_exposure_padding_px(&recipe.double_exposure, full_long);
-    let total = bokeh_pad.saturating_add(ca_pad).saturating_add(de_pad);
+    let creative_pad = if recipe.creative_optics.active
+        && (recipe.creative_optics.soft_focus_amount > 1e-3
+            || recipe.creative_optics.blur_vignette_amount > 1e-3)
+    {
+        let r = if recipe.creative_optics.soft_focus_radius.is_finite() {
+            recipe.creative_optics.soft_focus_radius.clamp(0.002, 0.04)
+        } else {
+            0.015
+        };
+        let sigma = (r * full_long).clamp(1.0, 28.0);
+        (sigma * 3.0).ceil() as u32
+    } else {
+        0
+    };
+    let total = bokeh_pad
+        .saturating_add(ca_pad)
+        .saturating_add(de_pad)
+        .saturating_add(creative_pad);
     if total == 0 {
         0
     } else {

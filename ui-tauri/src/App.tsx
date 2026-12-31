@@ -50,6 +50,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showCloseConfirm, setShowCloseConfirm] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [showDepthOverlay, setShowDepthOverlay] = useState(false);
 
   const lastOrigGenRef = useRef(0);
   const fetchProcBusyRef = useRef(false);
@@ -156,6 +157,23 @@ export default function App() {
               ? {
                   ...prev,
                   filmThumbGens: { ...prev.filmThumbGens, [p.profileId]: p.gen },
+                }
+              : prev
+          );
+        })
+      );
+
+      unlisteners.push(
+        await events.onPresetThumbReady((p) => {
+          if (!alive) return;
+          setSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  presetThumbGens: {
+                    ...prev.presetThumbGens,
+                    [p.kind]: { ...(prev.presetThumbGens[p.kind] ?? {}), [p.id]: p.gen },
+                  },
                 }
               : prev
           );
@@ -270,6 +288,17 @@ export default function App() {
     void api.updateRecipe(next, commit);
   }, []);
 
+  const handleRequestPresetThumbs = useCallback(
+    (kind: "paper" | "scanner" | "leak" | "scratch" | "texture") => {
+      void api.requestPresetThumbs(kind);
+    },
+    []
+  );
+
+  const handleFocusPick = useCallback((x: number, y: number) => {
+    void api.pickFocusPoint(x, y);
+  }, []);
+
   if (!boot || !snapshot) {
     return (
       <div style={{ width: "100vw", height: "100vh", background: "#0c0e12", display: "flex", alignItems: "center", justifyContent: "center", color: "rgba(236,239,244,0.62)", fontSize: 13 }}>
@@ -366,13 +395,8 @@ export default function App() {
                 zoom={zoom}
                 onZoomChange={setZoom}
                 showFocusOverlay={expandedModule === "optics"}
-                onFocusPick={(x, y) => {
-                  const next: StudioRecipe = structuredClone(snapshot.recipe);
-                  next.vintage_bokeh.focus_x = x;
-                  next.vintage_bokeh.focus_y = y;
-                  next.vintage_bokeh.active = true;
-                  handleRecipeChange(next, true);
-                }}
+                showDepthOverlay={showDepthOverlay}
+                onFocusPick={handleFocusPick}
                 cropDraft={cropDraft}
                 onCropDraftChange={setCropDraft}
                 onApplyCrop={(c) => void api.applyCrop(c)}
@@ -434,6 +458,7 @@ export default function App() {
               onToggleModule={(m) => setExpandedModule((cur) => (cur === m ? null : m))}
               onSelectFilm={(id) => void api.selectFilmProfile(id)}
               onCategoryPriority={(cat) => void api.setFilmCategoryPriority(cat)}
+              onRequestPresetThumbs={handleRequestPresetThumbs}
               onRecipeChange={handleRecipeChange}
               onTemporalChange={(temporal) => void api.updateVideoState({ temporal })}
               onResetModule={(m) => void api.resetModule(m)}
@@ -441,7 +466,14 @@ export default function App() {
               onLoadPreset={(id) => void api.loadPreset(id)}
               onSavePreset={(name) => void api.savePreset(name)}
               onLoadDepthMap={() => void api.loadDepthMapDialog()}
-              onClearDepthMap={() => void api.clearDepthMap()}
+              onEstimateAutoDepth={() => void api.estimateAutoDepth()}
+              onClearDepthMap={() => {
+                setShowDepthOverlay(false);
+                void api.clearDepthMap();
+              }}
+              showDepthOverlay={showDepthOverlay}
+              onToggleDepthOverlay={setShowDepthOverlay}
+              onFocusPick={handleFocusPick}
               onLoadRef={() => void api.loadReferenceImageDialog()}
               onRerunMatch={() => void api.rerunReferenceMatch()}
               onClearMatch={() => void api.clearReferenceMatch()}
@@ -459,7 +491,9 @@ export default function App() {
               cropOrientation={cropOrientation}
               onFlipCropOrientation={() => setCropOrientation((o) => (o === "landscape" ? "portrait" : "landscape"))}
               onImportLut={() => void api.importLutDialog()}
-              onExportS9={(space, size) => void api.exportS9LutDialog(space, size)}
+              onExportLut={(space, outSpace, size, format) =>
+                void api.exportLutDialog(space, outSpace, size, format)
+              }
               t={t}
             />
           </main>

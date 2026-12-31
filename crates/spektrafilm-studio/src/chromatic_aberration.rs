@@ -69,6 +69,19 @@ pub fn max_ca_padding_px(params: &ChromaticAberrationParams, full_long: f32) -> 
     (lat_px + ax_px).ceil() as u32
 }
 
+/// Export the exact 7 spectral dispersion taps `[t, weight_r, weight_g, weight_b]` for GPU parity.
+pub(crate) fn spectral_kernel_taps() -> [[f32; 4]; SPECTRAL_TAPS] {
+    std::array::from_fn(|i| {
+        let tap = &SPECTRAL_KERNEL[i];
+        [
+            tap.t,
+            tap.weight[0] as f32,
+            tap.weight[1] as f32,
+            tap.weight[2] as f32,
+        ]
+    })
+}
+
 /// Apply multi-wavelength lateral CA and localized longitudinal (axial) CA in linear `ITU-R BT.2020`.
 pub fn apply_chromatic_aberration(
     img: &ImageBuf,

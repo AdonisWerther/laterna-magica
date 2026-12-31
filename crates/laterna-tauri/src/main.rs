@@ -18,7 +18,9 @@ use crate::workers::WorkerHub;
 fn main() {
     let data_dir = locate_data_dir();
     let store = UserStore::default_portable_near_exe();
-    let engine = Arc::new(StudioEngine::new(&data_dir).unwrap_or_else(|e| {
+    let initial_prefs = crate::state::UiPrefs::load_or_default(&store.ui_theme_path());
+    let gpu_pref = spektrafilm_studio::GpuBackendPreference::from_str_lossy(&initial_prefs.gpu_backend_pref);
+    let engine = Arc::new(StudioEngine::new_with_gpu_pref(&data_dir, gpu_pref).unwrap_or_else(|e| {
         panic!(
             "Laterna Magica data/ directory not found ({}): {e:#}",
             data_dir.display()
@@ -85,6 +87,27 @@ fn main() {
                     .read()
                     .ok()
                     .and_then(|b| b.film_thumbs_bmp.get(id).map(|(_, v)| v.clone()))
+                    .unwrap_or_default();
+                ("image/bmp", data)
+            } else if path.starts_with("/depth/preview") {
+                let data = proto_blobs
+                    .read()
+                    .ok()
+                    .and_then(|b| b.depth_preview_bmp.as_ref().map(|(_, v)| v.clone()))
+                    .unwrap_or_default();
+                ("image/bmp", data)
+            } else if let Some(rest) = path.strip_prefix("/thumb/preset/") {
+                let mut parts = rest.split('/');
+                let kind = parts.next().unwrap_or("");
+                let id = parts.next().unwrap_or("");
+                let data = proto_blobs
+                    .read()
+                    .ok()
+                    .and_then(|b| {
+                        b.preset_thumbs_bmp
+                            .get(&(kind.to_string(), id.to_string()))
+                            .map(|(_, v)| v.clone())
+                    })
                     .unwrap_or_default();
                 ("image/bmp", data)
             } else if let Some(id_str) = path.strip_prefix("/strip-thumb/") {
@@ -181,8 +204,12 @@ fn main() {
             commands::save_preset,
             commands::load_preset,
             commands::import_lut_dialog,
+            commands::export_lut_dialog,
             commands::export_s9_lut_dialog,
             commands::load_depth_map_dialog,
+            commands::estimate_auto_depth,
+            commands::pick_focus_point,
+            commands::request_preset_thumbs,
             commands::clear_depth_map,
             commands::load_reference_image_dialog,
             commands::rerun_reference_match,

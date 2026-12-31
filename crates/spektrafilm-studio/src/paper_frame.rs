@@ -18,13 +18,18 @@ use spektrafilm_math::precision::{from_f64, to_f64};
 use spektrafilm_math::spectral;
 
 use crate::recipe::{
-    FrameAspectRatio, FrameColorMode, FrameFitMode, PaperFrameParams, PaperSurfaceFinish,
+    FrameAspectRatio, FrameColorMode, FrameFitMode, PaperFrameParams, PaperFrameStyle,
+    PaperSurfaceFinish,
 };
 
 /// Maximum pixel-area expansion ratio in `Contain` mode to prevent Android OOM on extreme panoramas.
 const MAX_CONTAIN_EXPANSION_RATIO: f64 = 2.25;
 /// Absolute ceiling in total megapixels for extreme `Contain` padding on giant photos.
+/// Android stays conservative (85 MP) to prevent OOM; desktop supports 96–100 MP photos with full frames.
+#[cfg(target_os = "android")]
 const MAX_CONTAIN_TOTAL_PIXELS: f64 = 85_000_000.0;
+#[cfg(not(target_os = "android"))]
+const MAX_CONTAIN_TOTAL_PIXELS: f64 = 220_000_000.0;
 
 #[inline]
 fn splitmix64(mut x: u64) -> u64 {
@@ -435,11 +440,18 @@ pub fn apply_paper_frame_with_options(
             | FrameAspectRatio::InstaxSquare
             | FrameAspectRatio::InstaxWide
     );
-    let inner_corner_r = if is_instant && bevel_amt > 0.05 {
-        (outer_long * 0.004).clamp(1.0, 10.0)
-    } else {
-        0.0
+    let style = params.style;
+    let inner_corner_r = match style {
+        PaperFrameStyle::SlideMount => (outer_long * 0.012).clamp(3.0, 32.0),
+        PaperFrameStyle::NegativeCarrier => (outer_long * 0.002).clamp(0.5, 5.0),
+        PaperFrameStyle::FilmStrip35mm => (outer_long * 0.003).clamp(1.0, 8.0),
+        PaperFrameStyle::Classic if is_instant && bevel_amt > 0.05 => {
+            (outer_long * 0.004).clamp(1.0, 10.0)
+        }
+        _ => 0.0,
     };
+    let light_table_rgb = srgb_u8_to_linear_rec2020([244, 240, 231]);
+    let rebate_line_rgb = srgb_u8_to_linear_rec2020([204, 152, 74]);
 
     let wx0 = left_m as i64;
     let wy0 = top_m as i64;
@@ -517,11 +529,97 @@ pub fn apply_paper_frame_with_options(
                     }
 
                     let scale = (1.0 + delta + rim).clamp(0.0, 1.12);
-                    [
+                    let mut border_rgb = [
                         (base_rgb[0] * scale).clamp(0.0, 1.0),
                         (base_rgb[1] * scale).clamp(0.0, 1.0),
                         (base_rgb[2] * scale).clamp(0.0, 1.0),
-                    ]
+                    ];
+
+                    match style {
+                        PaperFrameStyle::Classic => {}
+                        PaperFrameStyle::NegativeCarrier => {
+                            // Subtle brushed dark metal carrier grain + bright filed inner rebate edge
+                            let brushed = (smooth_noise(u_norm * 32.0, v_norm * 480.0, seed ^ 0x31F) - 0.5) * 0.035;
+                            let d_l = (wx0 - ox) as f64;
+                            let d_t = (wy0 - oy) as f64;
+                            let d_r = (ox - wx1) as f64;
+                            let d_b = (oy - wy1) as f64;
+                            let min_out = d_l.max(d_t).max(d_r).max(d_b);
+                            let in_span_x = ox >= wx0 - 4 && ox <= wx1 + 4;
+                            let in_span_y = oy >= wy0 - 4 && oy <= wy1 + 4;
+                            let lip = if (in_span_x && in_span_y) && min_out >= 0.0 && min_out < (outer_long * 0.005).clamp(1.5, 16.0) {
+                                let wob = smooth_noise(u_norm * 180.0, v_norm * 180.0, seed ^ 0x77D);
+                                if wob > 0.35 { 0.065 * bevel_amt } else { 0.015 * bevel_amt }
+                            } else {
+                                0.0
+                            };
+                            for c in 0..3 {
+                                border_rgb[c] = (border_rgb[c] * (1.0 + brushed) + lip).clamp(0.0, 1.0);
+                            }
+                        }
+                        PaperFrameStyle::FilmStrip35mm => {
+                            // Perforated 35mm sprocket holes along top/bottom margins + amber edge rebate stripe
+                            let band_top = top_m as f64;
+                            let band_bot = (out_h - (top_m + win_h)) as f64;
+                            let in_top_band = oy < wy0 && band_top > 6.0;
+                            let in_bot_band = oy >= wy1 && band_bot > 6.0;
+                            if in_top_band || in_bot_band {
+                                let band_h = if in_top_band { band_top } else { band_bot };
+                                let local_y = if in_top_band {
+                                    oy_u as f64 / band_h
+                                } else {
+                                    (oy - wy1) as f64 / band_h
+                                };
+                                // 10 sprocket perforations across frame width
+                                let cell = (ox_u as f64 / out_w as f64) * 10.0;
+                                let frac = cell.fract();
+                                let hole_cy = if in_top_band { 0.46 } else { 0.54 };
+                                let hx = (frac - 0.5).abs();
+                                let hy = (local_y - hole_cy).abs();
+                                let hw = 0.23;
+                                let hh = 0.24;
+                                let cr = 0.07;
+                                let qx = (hx - (hw - cr)).max(0.0);
+                                let qy = (hy - (hh - cr)).max(0.0);
+                                let dist = (qx * qx + qy * qy).sqrt() - cr;
+                                if dist < 0.015 {
+                                    let aa = ((0.015 - dist) / 0.03).clamp(0.0, 1.0);
+                                    for c in 0..3 {
+                                        border_rgb[c] = border_rgb[c] * (1.0 - aa) + light_table_rgb[c] * aa;
+                                    }
+                                } else {
+                                    // Subtle amber film code strip near inner window edge
+                                    let stripe_y = if in_top_band {
+                                        (local_y - 0.87).abs()
+                                    } else {
+                                        (local_y - 0.13).abs()
+                                    };
+                                    if stripe_y < 0.025 && (cell * 2.0).fract() < 0.65 {
+                                        for c in 0..3 {
+                                            border_rgb[c] = border_rgb[c] * 0.58 + rebate_line_rgb[c] * 0.42;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        PaperFrameStyle::SlideMount => {
+                            // Subtle embossed step groove around the cardboard/plastic slide mount
+                            let step_x = (ox_u as f64 / out_w as f64).min(1.0 - ox_u as f64 / out_w as f64);
+                            let step_y = (oy_u as f64 / out_h as f64).min(1.0 - oy_u as f64 / out_h as f64);
+                            let edge_min = step_x.min(step_y);
+                            if (edge_min - 0.045).abs() < 0.004 {
+                                for c in 0..3 {
+                                    border_rgb[c] = (border_rgb[c] * 0.90).clamp(0.0, 1.0);
+                                }
+                            } else if (edge_min - 0.050).abs() < 0.003 {
+                                for c in 0..3 {
+                                    border_rgb[c] = (border_rgb[c] * 1.04).clamp(0.0, 1.0);
+                                }
+                            }
+                        }
+                    }
+
+                    border_rgb
                 };
 
                 let in_box = ox >= wx0 && ox < wx1 && oy >= wy0 && oy < wy1;

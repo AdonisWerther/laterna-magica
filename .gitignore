@@ -29,8 +29,9 @@ android/app/src/main/jniLibs/
 android/app/src/main/assets/spektrafilm_data/
 
 
-# Staged FFmpeg bundle artifacts for portable Windows packaging
+# Staged FFmpeg & ONNX Runtime bundle artifacts for portable Windows packaging
 packaging/ffmpeg/
+packaging/onnxruntime/
 packaging/downloads/
 
 # Tauri v2 frontend build outputs & npm dependencies

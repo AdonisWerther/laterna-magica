@@ -40,6 +40,15 @@ pub struct FilmThumbReadyEvent {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PresetThumbReadyEvent {
+    pub kind: String,
+    pub id: String,
+    #[serde(rename = "gen")]
+    pub generation: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StripThumbReadyEvent {
     pub session_id: u64,
     #[serde(rename = "gen")]
@@ -85,6 +94,17 @@ pub struct FilmThumbJob {
     pub cancel: Arc<AtomicBool>,
 }
 
+pub struct PresetThumbJob {
+    pub session_id: Option<u64>,
+    pub kind: String,
+    pub generation: u64,
+    pub base_thumb: Arc<ImageBuf>,
+    pub recipe_base: StudioRecipe,
+    pub print_catalog: Vec<ProfileSummary>,
+    pub store: UserStore,
+    pub cancel: Arc<AtomicBool>,
+}
+
 pub struct VideoPreviewJob {
     pub generation: u64,
     #[allow(dead_code)]
@@ -121,6 +141,7 @@ pub type StripThumbJob = (u64, PathBuf, MediaKind, WorkingColorSpace);
 pub struct WorkerHub {
     pub preview_slot: Arc<(Mutex<Option<PreviewJob>>, Condvar)>,
     pub film_thumb_slot: Arc<(Mutex<Option<FilmThumbJob>>, Condvar)>,
+    pub preset_thumb_slot: Arc<(Mutex<std::collections::VecDeque<PresetThumbJob>>, Condvar)>,
     pub strip_thumb_tx: Sender<StripThumbJob>,
     pub video_preview_slot: Arc<(Mutex<Option<VideoPreviewJob>>, Condvar)>,
     pub playback_slot: Arc<(Mutex<Option<PlaybackJob>>, Condvar)>,
@@ -132,6 +153,8 @@ impl WorkerHub {
             Arc::new((Mutex::new(None), Condvar::new()));
         let film_thumb_slot: Arc<(Mutex<Option<FilmThumbJob>>, Condvar)> =
             Arc::new((Mutex::new(None), Condvar::new()));
+        let preset_thumb_slot: Arc<(Mutex<std::collections::VecDeque<PresetThumbJob>>, Condvar)> =
+            Arc::new((Mutex::new(std::collections::VecDeque::new()), Condvar::new()));
         let video_preview_slot: Arc<(Mutex<Option<VideoPreviewJob>>, Condvar)> =
             Arc::new((Mutex::new(None), Condvar::new()));
         let playback_slot: Arc<(Mutex<Option<PlaybackJob>>, Condvar)> =
@@ -229,10 +252,11 @@ impl WorkerHub {
             let slot = film_thumb_slot.clone();
             let b = backend.clone();
             let app_h = app.clone();
+            let dd = data_dir.clone();
             std::thread::Builder::new()
                 .name("laterna-film-thumb-worker".into())
                 .spawn(move || {
-                    let Ok(cpu_eng) = StudioEngine::new_cpu_only(&data_dir) else {
+                    let Ok(cpu_eng) = StudioEngine::new_cpu_only(&dd) else {
                         return;
                     };
                     let mut prepared = cpu_eng.prepare_render();
@@ -285,6 +309,183 @@ impl WorkerHub {
                     }
                 })
                 .expect("spawn film thumb worker");
+        }
+
+        // 2b. Lazy on-demand CPU preset thumbnail worker (paper, scanner, leak, scratch, texture)
+        {
+            let slot = preset_thumb_slot.clone();
+            let b = backend.clone();
+            let app_h = app.clone();
+            let dd = data_dir.clone();
+            std::thread::Builder::new()
+                .name("laterna-preset-thumb-worker".into())
+                .spawn(move || {
+                    let Ok(cpu_eng) = StudioEngine::new_cpu_only(&dd) else {
+                        return;
+                    };
+                    let mut prepared = cpu_eng.prepare_render();
+                    let (lock, cvar) = &*slot;
+                    loop {
+                        let req = {
+                            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            while guard.is_empty() {
+                                guard = cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            }
+                            guard.pop_front().unwrap()
+                        };
+                        if req.cancel.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let emit_bmp = |kind: &str, id: &str, img: &ImageBuf, generation: u64| {
+                            let rgba = encode_linear_rec2020_to_u8_rgba(img, WorkingColorSpace::Srgb);
+                            let bmp = rgba_to_bmp(img.width, img.height, &rgba);
+                            if let Ok(mut blobs) = b.blobs.write() {
+                                blobs
+                                    .preset_thumbs_bmp
+                                    .insert((kind.to_string(), id.to_string()), (generation, bmp));
+                            }
+                            if let Ok(mut c) = b.core.lock() {
+                                if c.active_session_id == req.session_id {
+                                    c.preset_thumb_gens
+                                        .entry(kind.to_string())
+                                        .or_default()
+                                        .insert(id.to_string(), generation);
+                                }
+                            }
+                            let _ = app_h.emit(
+                                "preset-thumb-ready",
+                                PresetThumbReadyEvent {
+                                    kind: kind.to_string(),
+                                    id: id.to_string(),
+                                    generation,
+                                },
+                            );
+                        };
+                        let overlay = req.store.spektrafilm_overlay_dir();
+                        let overlay_opt = overlay.is_dir().then_some(overlay.as_path());
+                        let (film_is_pos, film_is_bw) =
+                            cpu_eng.resolve_film_traits(&req.recipe_base, overlay_opt);
+                        match req.kind.as_str() {
+                            "paper" => {
+                                let thumb = spektrafilm_studio::engine::resize_max_dim(&req.base_thumb, 160);
+                                let mut base = req.recipe_base.clone();
+                                base.film_active = true;
+                                base.scan_film = false;
+                                base.force_print_positive = false;
+                                if base.film_profile.is_empty() || film_is_pos {
+                                    base.film_profile = "kodak_portra_400".into();
+                                }
+                                base.runtime.camera.auto_exposure = false;
+                                base.runtime.film_render.grain.active = false;
+                                base.runtime.film_render.halation.active = false;
+                                base.vintage_bokeh.active = false;
+                                base.creative_optics.active = false;
+                                base.chromatic_aberration.active = false;
+                                base.analog_defects.light_leaks.active = false;
+                                base.analog_defects.scratches.active = false;
+                                base.analog_defects.textures.active = false;
+                                base.analog_video.enabled = false;
+                                base.paper_frame.active = false;
+                                base.double_exposure.active = false;
+                                base.runtime.settings.rgb_to_raw_method = "mallett2019".into();
+                                for paper in &req.print_catalog {
+                                    if req.cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let mut rec = base.clone();
+                                    rec.print_profile = Some(paper.id.clone());
+                                    if let Ok(Some(res)) = prepared.render_image(
+                                        &thumb,
+                                        &rec,
+                                        &req.store,
+                                        None,
+                                        Some(ExportBackend::CpuF64),
+                                        None,
+                                        Some(&req.cancel),
+                                    ) {
+                                        emit_bmp("paper", &paper.id, &res.linear_rec2020, req.generation);
+                                    }
+                                }
+                            }
+                            "scanner" => {
+                                let thumb = spektrafilm_studio::engine::resize_max_dim(&req.base_thumb, 160);
+                                for p in spektrafilm_studio::scanner_presets() {
+                                    if req.cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let mut img = thumb.clone();
+                                    if p.lens_blur > 0.01 {
+                                        img = spektrafilm_math::gaussian::gaussian_blur(&img, p.lens_blur * 0.75);
+                                    }
+                                    spektrafilm_studio::scanner_fx::apply_scanner_light_noise_in_place(
+                                        &mut img,
+                                        &p.scanner_fx,
+                                        0,
+                                        0,
+                                    );
+                                    emit_bmp("scanner", &p.id, &img, req.generation);
+                                }
+                            }
+                            "leak" => {
+                                let thumb = spektrafilm_studio::engine::resize_max_dim(&req.base_thumb, 160);
+                                let coord = spektrafilm_studio::FullFrameCoord::full(thumb.width, thumb.height);
+                                for p in spektrafilm_studio::light_leak_presets() {
+                                    if req.cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let mut img = thumb.clone();
+                                    let params = spektrafilm_studio::analog_defects::evaluate_light_leak_at_time(
+                                        &p.params,
+                                        0.85,
+                                    );
+                                    spektrafilm_studio::analog_defects::apply_light_leaks_in_place(
+                                        &mut img,
+                                        &params,
+                                        coord,
+                                    );
+                                    emit_bmp("leak", &p.id, &img, req.generation);
+                                }
+                            }
+                            "scratch" => {
+                                let thumb = spektrafilm_studio::engine::resize_max_dim(&req.base_thumb, 192);
+                                let coord = spektrafilm_studio::FullFrameCoord::full(thumb.width, thumb.height);
+                                for p in spektrafilm_studio::scratch_presets() {
+                                    if req.cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let mut img = thumb.clone();
+                                    spektrafilm_studio::analog_defects::apply_scratches_and_dust_in_place(
+                                        &mut img,
+                                        &p.params,
+                                        film_is_pos,
+                                        film_is_bw,
+                                        coord,
+                                    );
+                                    emit_bmp("scratch", &p.id, &img, req.generation);
+                                }
+                            }
+                            "texture" => {
+                                let thumb = spektrafilm_studio::engine::resize_max_dim(&req.base_thumb, 192);
+                                let coord = spektrafilm_studio::FullFrameCoord::full(thumb.width, thumb.height);
+                                for p in spektrafilm_studio::texture_presets() {
+                                    if req.cancel.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    let mut img = thumb.clone();
+                                    spektrafilm_studio::analog_defects::apply_analog_textures_in_place(
+                                        &mut img,
+                                        &p.params,
+                                        coord,
+                                        film_is_bw,
+                                    );
+                                    emit_bmp("texture", &p.id, &img, req.generation);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .expect("spawn preset thumb worker");
         }
 
         // 3. Background strip thumbnail worker (photos + FFmpeg video frame 1)
@@ -472,10 +673,12 @@ impl WorkerHub {
                                     (None, false)
                                 };
                                 if need_film_thumbs {
+                                    let thumb_base = Arc::new(spektrafilm_studio::engine::resize_max_dim(&frame.image, 224));
                                     let small = Arc::new(spektrafilm_studio::engine::resize_max_dim(&frame.image, 128));
                                     let orig_rgba = encode_linear_rec2020_to_u8_rgba(&small, WorkingColorSpace::Srgb);
                                     let orig_bmp = rgba_to_bmp(small.width, small.height, &orig_rgba);
                                     let thumb_job = if let Ok(mut c) = b.core.lock() {
+                                        c.thumb_base = Some(thumb_base);
                                         c.cancel_film_thumbs.store(true, Ordering::Relaxed);
                                         let cancel = Arc::new(AtomicBool::new(false));
                                         c.cancel_film_thumbs = cancel.clone();
@@ -655,6 +858,7 @@ impl WorkerHub {
         Self {
             preview_slot,
             film_thumb_slot,
+            preset_thumb_slot,
             strip_thumb_tx,
             video_preview_slot,
             playback_slot,
@@ -749,6 +953,7 @@ impl WorkerHub {
     }
 
     pub fn enqueue_film_thumbs(&self, backend: &AppBackend, base_input: &ImageBuf) {
+        let thumb_base = Arc::new(spektrafilm_studio::engine::resize_max_dim(base_input, 224));
         let small = Arc::new(spektrafilm_studio::engine::resize_max_dim(base_input, 128));
         let orig_rgba = encode_linear_rec2020_to_u8_rgba(&small, WorkingColorSpace::Srgb);
         let orig_bmp = rgba_to_bmp(small.width, small.height, &orig_rgba);
@@ -757,6 +962,7 @@ impl WorkerHub {
             let Ok(mut c) = backend.core.lock() else {
                 return;
             };
+            c.thumb_base = Some(thumb_base);
             c.cancel_film_thumbs.store(true, Ordering::Relaxed);
             let cancel = Arc::new(AtomicBool::new(false));
             c.cancel_film_thumbs = cancel.clone();
@@ -802,6 +1008,45 @@ impl WorkerHub {
             let (lock, cvar) = &*self.film_thumb_slot;
             let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
             *g = Some(job);
+            cvar.notify_one();
+        }
+    }
+
+    pub fn enqueue_preset_thumbs(&self, backend: &AppBackend, kind: &str) {
+        let job_opt = {
+            let Ok(mut c) = backend.core.lock() else {
+                return;
+            };
+            let Some(base_thumb) = c.thumb_base.clone() else {
+                return;
+            };
+            if c.preset_thumb_session_id != c.active_session_id {
+                c.preset_thumb_gens.clear();
+                c.preset_thumb_session_id = c.active_session_id;
+                c.cancel_preset_thumbs.store(true, Ordering::Relaxed);
+                c.cancel_preset_thumbs = Arc::new(AtomicBool::new(false));
+                if let Ok(mut blobs) = backend.blobs.write() {
+                    blobs.preset_thumbs_bmp.clear();
+                }
+            }
+            let cancel = c.cancel_preset_thumbs.clone();
+            c.preset_thumb_gen = c.preset_thumb_gen.wrapping_add(1).max(1);
+            Some(PresetThumbJob {
+                session_id: c.active_session_id,
+                kind: kind.to_string(),
+                generation: c.preset_thumb_gen,
+                base_thumb,
+                recipe_base: c.current_recipe().clone(),
+                print_catalog: c.print_catalog.clone(),
+                store: c.store.clone(),
+                cancel,
+            })
+        };
+        if let Some(job) = job_opt {
+            let (lock, cvar) = &*self.preset_thumb_slot;
+            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            g.retain(|j| j.kind != job.kind);
+            g.push_back(job);
             cvar.notify_one();
         }
     }

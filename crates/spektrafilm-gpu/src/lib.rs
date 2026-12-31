@@ -4,7 +4,69 @@ pub mod cuda_backend;
 #[cfg(feature = "wgpu-backend")]
 pub mod wgpu_backend;
 
+use serde::{Deserialize, Serialize};
 use spektrafilm_math::image::ImageBuf;
+
+/// User-selectable GPU backend preference persisted in `ui_theme.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuBackendPreference {
+    #[default]
+    Auto,
+    Vulkan,
+    Dx12,
+    Metal,
+    CpuOnly,
+}
+
+impl GpuBackendPreference {
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "vulkan" => Self::Vulkan,
+            "dx12" | "d3d12" | "directx12" => Self::Dx12,
+            "metal" => Self::Metal,
+            "cpu" | "cpu_only" | "cpu-only" => Self::CpuOnly,
+            _ => Self::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Vulkan => "vulkan",
+            Self::Dx12 => "dx12",
+            Self::Metal => "metal",
+            Self::CpuOnly => "cpu_only",
+        }
+    }
+}
+
+/// Parameters for the fused GPU pre-film spatial pass (lateral CA + creative vignette).
+#[derive(Debug, Clone, Copy)]
+pub struct PreFilmSpatialGpuParams {
+    pub full_width: u32,
+    pub full_height: u32,
+    pub origin_x: u32,
+    pub origin_y: u32,
+    pub ca_active: bool,
+    pub vig_active: bool,
+    pub ca_cx: f32,
+    pub ca_cy: f32,
+    pub ca_half_diag: f32,
+    pub ca_max_disp: f32,
+    pub ca_red_cyan: f32,
+    pub ca_blue_yellow: f32,
+    pub ca_rad_pow: f32,
+    pub vig_amount: f32,
+    pub vig_r0: f32,
+    pub vig_r1: f32,
+    pub vig_cx: f32,
+    pub vig_cy: f32,
+    pub vig_aspect_x: f32,
+    pub vig_aspect_y: f32,
+    /// 7 spectral taps `[t, weight_r, weight_g, weight_b]` copied from CPU `SPECTRAL_KERNEL`.
+    pub taps: [[f32; 4]; 7],
+}
 
 /// Compute backend abstraction. Each method corresponds to a GPU-friendly
 /// operation in the film simulation pipeline.
@@ -140,6 +202,20 @@ pub trait ComputeBackend: Send + Sync {
     /// the pipeline apply the final CPU pass.
     fn resident_chain_applies_post_scan(&self) -> bool {
         false
+    }
+
+    /// Optional fused GPU pre-film spatial pass (7-tap spectral lateral CA + creative vignette).
+    fn try_pre_film_spatial(
+        &self,
+        _img: &ImageBuf,
+        _params: &PreFilmSpatialGpuParams,
+    ) -> Option<ImageBuf> {
+        None
+    }
+
+    /// Human-readable adapter summary (e.g. `"NVIDIA GeForce RTX 3090 (Vulkan)"`).
+    fn adapter_summary(&self) -> &str {
+        self.name()
     }
 
     /// True for f32 GPU backends where effects may trade exactness for
@@ -406,23 +482,29 @@ pub struct Lut3D {
     pub data: Vec<f32>,
 }
 
-/// Select the best available backend at runtime.
-///
-/// Honors `SPEKTRAFILM_BACKEND=cpu|cuda|wgpu` when the requested backend is compiled in.
-/// Useful for benchmarking and for f64 mode where the GPU shaders truncate to f32.
+/// Select the best available backend honoring `pref` (and `SPEKTRAFILM_BACKEND` env override).
 pub fn select_backend() -> Box<dyn ComputeBackend> {
-    let requested = std::env::var("SPEKTRAFILM_BACKEND")
+    select_backend_with_preference(GpuBackendPreference::Auto)
+}
+
+/// Select the best available backend with an explicit user [`GpuBackendPreference`].
+///
+/// Honors `SPEKTRAFILM_BACKEND=cpu|cuda|wgpu|vulkan|dx12|metal` when set.
+pub fn select_backend_with_preference(pref: GpuBackendPreference) -> Box<dyn ComputeBackend> {
+    let env_req = std::env::var("SPEKTRAFILM_BACKEND")
         .ok()
         .map(|v| v.to_ascii_lowercase());
 
-    if requested.as_deref() == Some("cpu") {
+    if env_req.as_deref() == Some("cpu")
+        || (env_req.is_none() && pref == GpuBackendPreference::CpuOnly)
+    {
         tracing::info!("using CPU backend");
         return Box::new(cpu_backend::CpuBackend);
     }
 
     #[cfg(feature = "cuda-backend")]
     {
-        if requested.as_deref() == Some("cuda") {
+        if env_req.as_deref() == Some("cuda") {
             if let Some(cuda) = cuda_backend::CudaBackend::new() {
                 tracing::info!("using CUDA GPU backend");
                 return Box::new(cuda);
@@ -432,19 +514,28 @@ pub fn select_backend() -> Box<dyn ComputeBackend> {
     }
 
     #[cfg(not(feature = "cuda-backend"))]
-    if requested.as_deref() == Some("cuda") {
+    if env_req.as_deref() == Some("cuda") {
         tracing::warn!("CUDA backend requested but spektrafilm-gpu was built without cuda-backend");
     }
 
     #[cfg(feature = "wgpu-backend")]
     {
-        if requested.as_deref().is_none() || requested.as_deref() == Some("wgpu") {
-            if let Some(gpu) = wgpu_backend::WgpuBackend::new() {
-                tracing::info!("using wgpu GPU backend");
+        let eff_pref = match env_req.as_deref() {
+            Some("vulkan") => GpuBackendPreference::Vulkan,
+            Some("dx12") => GpuBackendPreference::Dx12,
+            Some("metal") => GpuBackendPreference::Metal,
+            Some("wgpu") | None => pref,
+            _ => GpuBackendPreference::Auto,
+        };
+        if let Some(gpu) = wgpu_backend::WgpuBackend::with_preference(eff_pref) {
+            tracing::info!(adapter = %gpu.adapter_summary(), "using wgpu GPU backend");
+            return Box::new(gpu);
+        }
+        if eff_pref != GpuBackendPreference::Auto {
+            tracing::warn!(?eff_pref, "requested GPU backend unavailable; retrying Auto");
+            if let Some(gpu) = wgpu_backend::WgpuBackend::with_preference(GpuBackendPreference::Auto) {
+                tracing::info!(adapter = %gpu.adapter_summary(), "using fallback wgpu GPU backend");
                 return Box::new(gpu);
-            }
-            if requested.as_deref() == Some("wgpu") {
-                tracing::warn!("wgpu backend requested but unavailable; falling back");
             }
         }
     }

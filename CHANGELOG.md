@@ -2,6 +2,18 @@
 
 All notable changes to **Laterna Magica** are documented in this file.
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- **100 MP High-Pixel & Agnostic Media Pipeline:** Expanded desktop `MAX_CONTAIN_TOTAL_PIXELS` to `220 MP` (Android stays `85 MP`), `photo_lru` byte budget to `2 GiB`, and pure-Rust/FFmpeg import support for 33 RAW extensions plus WebP, AVIF, HEIC/HEIF (import only), JPEG XL (`jxl-oxide`), OpenEXR, PSD, JP2, DPX, HDR, BMP, GIF, QOI, TGA, and PNM. Verified against a real 96 MP Lumix S9 `_1001564.RW2` + Polaroid 600 frame (`12880×8880` GPU render).
+- **Universal Export & Hardware Video Encoders:** Expanded photo export to 11 standards-compliant formats (`JPEG`, `PNG 8/16`, `TIFF 8/16`, `WebP`, `WebP Lossless`, `AVIF`, `JXL`, `OpenEXR`, `BMP`) and video export to 9 presets (`H.264`, `H.265`, `AV1`, `ProRes 422 HQ`, `ProRes 4444`, `DNxHR`, `VP9/WebM`, `GIF`, `Animated WebP`) with automatic hardware encoder probing (`NVENC` / `VideoToolbox` / `AMF` / `QSV`).
+- **Display P3 Color Space & Universal 3D LUTs:** Added CIE 1931 D65 `Display P3` matrix + CC0 `DisplayP3-v4.icc` (with `sp3`/`p3c` auto-detection), renamed user-facing `"Lumix LUT"` labels to universal `"LUT"`, and expanded `spektrafilm-lut` to 6 formats (`.cube`, `.vlt`, `.3dl`, `.csp`, `.look`, `.clf`), 9 input color/log spaces (`sRGB`, `Adobe RGB`, `Display P3`, `V-Log`, `S-Log3`, `C-Log3`, `N-Log`, `F-Log2`, `Apple Log`), 3 outputs, and sizes `17³` / `33³` / `65³`.
+- **Automatic AI Depth Bokeh (`Depth Anything V2 Small` FP16 ONNX):** Added `auto-depth` feature via `ort` `load-dynamic` (DirectML GPU on Windows, CUDA, CoreML on macOS, CPU fallback), bundling `onnxruntime.dll`, `onnxruntime_providers_shared.dll`, and `DirectML.dll` in portable Windows releases, plus translucent depth-map overlay and click-to-focus depth sampling aligned with crop/rotation.
+- **DxO-Inspired Analog Effects & Live-Preview Grids:** Added 5 `LightLeakStyle` modes (+6 presets incl. `White Burn`, `Sprocket Flare`, `Prism Spectrum`), 8 procedural `TexturePreset`s (B&W-safe water stains, chemical drag, creases, baryta fiber), 7 pointwise `ToningPreset`s (`Sepia`, `Selenium`, `Cyanotype`, `Platinum`, `Gold`, `Blue/Amber` — preserved in baked LUTs), `CreativeOpticsParams` (off-center vignette, Orton/Pro-Mist soft focus, blur vignette), and 3 new analog frame styles (`Negative Carrier`, `35mm Film Strip`, `Slide Mount`). Replaced dropdown/pill lists with scrollable 3-column live-preview thumbnail grids for Photopaper, Scanner, Light Leaks, Scratches/Dust, and Textures backed by a queued CPU worker.
+- **Prism-Rainbow Brand Icon & 3D Particle Startscreen:** Installed the new Prism-Rainbow Laterna Magica icon (`.png`/`.ico`/`.icns`) and added `LaternaHero3D` — an interactive rotating 3D `Dither` / `ASCII` particle startscreen supporting `Laterna Magica` and `Rolleiflex TLR` models.
+- **GPU Performance Upgrades:** Added `GpuBackendPreference` (`Auto`/`Vulkan`/`DX12`/`Metal`/`CPU`), `BufferPool` reuse in `WgpuBackend`, and fused 2D WGSL compute shader `pre_film_spatial.wgsl` (7-tap spectral lateral CA + off-center creative vignette) with CPU parity test.
+- **macOS Packaging & CI:** Added macOS `AppleLocale` detection, traffic-light `TopBar` chrome padding, `Entitlements.plist`, `.icns` bundle config, `scripts/package_macos.sh`, and `macos-arm64` GitHub Actions job.
+
 ## [1.1.0] - 2026-12-31
 
 ### Added

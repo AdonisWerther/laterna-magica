@@ -13,6 +13,7 @@ precision-f64 = ["spektrafilm-math/precision-f64"]
 [dependencies]
 spektrafilm-math.workspace = true
 rayon.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 wgpu = { workspace = true, optional = true, features = ["wgsl"] }

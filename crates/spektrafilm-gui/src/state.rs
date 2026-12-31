@@ -389,6 +389,7 @@ impl VideoUiState {
                 crf: Some(self.crf),
                 preset: Some(self.encoder_preset.clone()),
                 pixel_format: "yuv420p".to_string(),
+                use_hardware_encoder: false,
                 extra_args: Vec::new(),
             },
             audio: if self.audio_copy {

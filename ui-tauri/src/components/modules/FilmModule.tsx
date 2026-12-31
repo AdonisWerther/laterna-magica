@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Film, Search } from "lucide-react";
 import { protocolUrl } from "../../lib/tauri";
 import type { Translator } from "../../lib/i18n";
@@ -7,6 +7,7 @@ import {
   type FilmFormatPreset,
   type StarterLook,
   type StudioRecipe,
+  type ToningPreset,
   type UiSnapshot,
 } from "../../types";
 import { ModuleAccordion, SliderRow, SubSection, ToggleRow } from "../Controls";
@@ -27,8 +28,10 @@ interface FilmModuleProps {
   snapshot: UiSnapshot;
   filmFormats: FilmFormatPreset[];
   starterLooks: StarterLook[];
+  toningPresets: ToningPreset[];
   onSelectFilm: (id: string) => void;
   onCategoryPriority: (cat: string) => void;
+  onRequestPresetThumbs: (kind: "paper" | "scanner" | "leak" | "scratch" | "texture") => void;
   onRecipeChange: (next: StudioRecipe, commit?: boolean) => void;
   onReset: () => void;
   onApplyStarterLook: (id: string) => void;
@@ -43,8 +46,10 @@ export function FilmModule({
   snapshot,
   filmFormats,
   starterLooks,
+  toningPresets,
   onSelectFilm,
   onCategoryPriority,
+  onRequestPresetThumbs,
   onRecipeChange,
   onReset,
   onApplyStarterLook,
@@ -54,8 +59,23 @@ export function FilmModule({
 }: FilmModuleProps) {
   const [cat, setCat] = useState("all");
   const [query, setQuery] = useState("");
+  const [paperQuery, setPaperQuery] = useState("");
+  const [darkroomOpen, setDarkroomOpen] = useState(false);
   const [showApprox, setShowApprox] = useState(true);
   const [presetName, setPresetName] = useState("");
+
+  useEffect(() => {
+    if (darkroomOpen && snapshot.activeSessionId !== null) {
+      onRequestPresetThumbs("paper");
+    }
+  }, [darkroomOpen, snapshot.activeSessionId, onRequestPresetThumbs]);
+
+  const filteredPapers = useMemo(() => {
+    const pq = paperQuery.trim().toLowerCase();
+    return snapshot.printCatalog.filter(
+      (p) => !pq || p.display_name.toLowerCase().includes(pq) || p.id.toLowerCase().includes(pq)
+    );
+  }, [snapshot.printCatalog, paperQuery]);
 
   const recipe = snapshot.recipe;
   const activeThumbGen = snapshot.filmThumbGens[recipe.film_profile];
@@ -295,7 +315,7 @@ export function FilmModule({
       </div>
 
       {/* Collapsible Darkroom / Paper / DIR */}
-      <SubSection title={t("film.section_darkroom", "Dunkelkammer & Papier")}>
+      <SubSection title={t("film.section_darkroom", "Dunkelkammer & Papier")} onOpenChange={setDarkroomOpen}>
         <ToggleRow
           label={t("film.auto_exposure", "Auto-Belichtung")}
           checked={recipe.runtime.camera.auto_exposure}
@@ -308,21 +328,108 @@ export function FilmModule({
           small
           onChange={(v) => updateRecipe((r) => { r.scan_film = v; }, true)}
         />
-        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{t("film.paper_profile", "Fotopapier")}</span>
-          <select
-            className="glass-select"
-            value={recipe.print_profile ?? ""}
-            onChange={(e) => updateRecipe((r) => { r.print_profile = e.target.value || null; }, true)}
-          >
-            <option value="">{t("film.paper_default", "Automatisch (Empfohlen)")}</option>
-            {snapshot.printCatalog.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.display_name}
-              </option>
-            ))}
-          </select>
+          <div className="search-input-wrap">
+            <Search size={12} className="search-input-icon" />
+            <input
+              type="search"
+              className="search-input"
+              placeholder={t("film.paper_default", "Automatisch (Empfohlen)")}
+              value={paperQuery}
+              onChange={(e) => setPaperQuery(e.target.value)}
+            />
+          </div>
+          <div className="film-grid thin-scroll" style={{ maxHeight: 132 }}>
+            <button
+              type="button"
+              className={`film-tile ${!recipe.print_profile ? "is-active" : ""}`}
+              onClick={() => updateRecipe((r) => { r.print_profile = null; }, true)}
+              title={t("film.paper_default", "Automatisch (Empfohlen)")}
+            >
+              <div className="film-tile-thumb">
+                {snapshot.filmThumbOrigGen > 0 ? (
+                  <img src={protocolUrl("/film-thumb-orig", snapshot.filmThumbOrigGen)} alt="Auto" loading="lazy" />
+                ) : (
+                  <div style={{ width: "100%", height: "100%", background: "rgba(255,255,255,0.05)" }} />
+                )}
+              </div>
+              <span className="film-tile-name">Auto</span>
+            </button>
+            {filteredPapers.map((p) => {
+              const pg = snapshot.presetThumbGens.paper?.[p.id];
+              const isAct = recipe.print_profile === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`film-tile ${isAct ? "is-active" : ""}`}
+                  onClick={() => updateRecipe((r) => { r.print_profile = p.id; r.scan_film = false; }, true)}
+                  title={p.display_name}
+                >
+                  <div className="film-tile-thumb">
+                    {pg !== undefined ? (
+                      <img src={protocolUrl(`/thumb/preset/paper/${p.id}`, pg)} alt={p.display_name} loading="lazy" />
+                    ) : snapshot.filmThumbOrigGen > 0 ? (
+                      <img
+                        src={protocolUrl("/film-thumb-orig", snapshot.filmThumbOrigGen)}
+                        alt=""
+                        style={{ opacity: 0.42, filter: p.is_bw ? "grayscale(1)" : undefined }}
+                      />
+                    ) : null}
+                  </div>
+                  <span className="film-tile-name">
+                    {p.display_name.replace(/^(Kodak|Fujifilm|Fuji|Ilford|Agfa)\s+/i, "").trim()}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
+        {toningPresets.length > 0 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 2 }}>
+            <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{t("film.toning", "Dunkelkammer-Tonung")}</span>
+            <div className="chip-row">
+              {toningPresets.map((tp) => {
+                const active = tp.id === "off"
+                  ? !recipe.darkroom_toning.active
+                  : recipe.darkroom_toning.active && recipe.darkroom_toning.preset_id === tp.id;
+                return (
+                  <button
+                    key={tp.id}
+                    type="button"
+                    className={`mini-chip ${active ? "is-active" : ""}`}
+                    onClick={() =>
+                      updateRecipe((r) => {
+                        r.darkroom_toning = {
+                          ...tp.params,
+                          shadow_tint: [...tp.params.shadow_tint] as [number, number, number],
+                          highlight_tint: [...tp.params.highlight_tint] as [number, number, number],
+                        };
+                      }, true)
+                    }
+                    title={t(`catalog.toning.${tp.id}.desc`, tp.description)}
+                  >
+                    {t(`catalog.toning.${tp.id}.label`, tp.label)}
+                  </button>
+                );
+              })}
+            </div>
+            {recipe.darkroom_toning.active && (
+              <SliderRow
+                label={t("lut.strength", "Stärke")}
+                value={recipe.darkroom_toning.strength * 100}
+                min={0}
+                max={100}
+                step={1}
+                defaultValue={65}
+                format={(v) => `${Math.round(v)}%`}
+                onChange={(v) => updateRecipe((r) => { r.darkroom_toning.strength = v / 100; })}
+                onCommit={(v) => updateRecipe((r) => { r.darkroom_toning.strength = v / 100; }, true)}
+              />
+            )}
+          </div>
+        )}
         <SliderRow
           label={t("film.print_exp", "Print-Bel.")}
           value={recipe.runtime.enlarger.print_exposure}

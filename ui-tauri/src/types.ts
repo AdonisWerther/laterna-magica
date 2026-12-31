@@ -1,10 +1,32 @@
 export type MediaKind = "photo" | "video";
 export type WorkflowMode = "spektrafilm" | "spektrafilm_plus_lut" | "lut_plus_analog_optics";
-export type WorkingColorSpace = "adobe_rgb" | "srgb";
+export type WorkingColorSpace = "adobe_rgb" | "srgb" | "display_p3";
 export type LutPlacement = "pre_film" | "post_film";
-export type LutColorSpace = "srgb" | "adobe_rgb" | "v_log" | string;
-export type ExportFormat = "jpeg" | "png8" | "png16" | "tiff16";
+export type LutColorSpace =
+  | "srgb"
+  | "adobe_rgb"
+  | "display_p3"
+  | "v_log"
+  | "s_log3"
+  | "c_log3"
+  | "n_log"
+  | "f_log2"
+  | "apple_log";
+export type LutFileFormat = "cube" | "vlt" | "dl3" | "csp" | "look" | "clf";
+export type ExportFormat =
+  | "jpeg"
+  | "png8"
+  | "png16"
+  | "tiff8"
+  | "tiff16"
+  | "webp"
+  | "webp_lossless"
+  | "avif"
+  | "jxl"
+  | "exr"
+  | "bmp";
 export type ExportBackend = "gpu_f32" | "cpu_f64";
+export type GpuBackendPref = "auto" | "vulkan" | "dx12" | "metal" | "cpu_only";
 export type AppLanguage = "auto" | "de" | "en" | "fr" | "es" | "it";
 export type Rotation90 = "deg0" | "deg90" | "deg180" | "deg270";
 export type CropOrientation = "landscape" | "portrait";
@@ -63,7 +85,14 @@ export type LightLeakEdge =
   | "vertical_hinge_band"
   | "sprocket_edge";
 export type LightLeakMotionMode = "static" | "door_seal_drift" | "reel_pulse" | "film_burn_flash" | "light_piping";
+export type LightLeakStyle =
+  | "classic_warm"
+  | "white_overexposure"
+  | "sprocket_holes"
+  | "prism_spectrum"
+  | "soft_haze";
 export type DefectPolarity = "auto" | "bright" | "dark" | "mixed";
+export type PaperFrameStyle = "classic" | "negative_carrier" | "film_strip35mm" | "slide_mount";
 export type DoubleExposureMode = "in_camera_emulsion" | "negative_sandwich" | "paper_split_print";
 export type OpticalColorFilter =
   | "none"
@@ -252,6 +281,17 @@ export interface StudioRecipe {
     anamorphic_squeeze: number;
     optical_vignette: number;
   };
+  creative_optics: {
+    active: boolean;
+    vignette_amount: number;
+    vignette_midpoint: number;
+    vignette_feather: number;
+    vignette_center_x: number;
+    vignette_center_y: number;
+    soft_focus_amount: number;
+    soft_focus_radius: number;
+    blur_vignette_amount: number;
+  };
   chromatic_aberration: {
     active: boolean;
     preset_id: string;
@@ -269,6 +309,7 @@ export interface StudioRecipe {
     light_leaks: {
       active: boolean;
       preset_id: string;
+      style: LightLeakStyle;
       edge: LightLeakEdge;
       intensity: number;
       position: number;
@@ -297,11 +338,29 @@ export interface StudioRecipe {
       seed: number;
       auto_randomize_seed: boolean;
     };
+    textures: {
+      active: boolean;
+      preset_id: string;
+      water_stains: number;
+      chemical_stains: number;
+      paper_creases: number;
+      paper_grain: number;
+      seed: number;
+      auto_randomize_seed: boolean;
+    };
   };
   analog_video: AnalogVideoParams;
+  darkroom_toning: {
+    active: boolean;
+    preset_id: string;
+    strength: number;
+    shadow_tint: [number, number, number];
+    highlight_tint: [number, number, number];
+  };
   paper_frame: {
     active: boolean;
     preset_id: string;
+    style: PaperFrameStyle;
     aspect_ratio: FrameAspectRatio;
     fit_mode: FrameFitMode;
     border_thickness: number;
@@ -493,6 +552,7 @@ export interface VideoSessionState {
   encoderPreset: string;
   audioCopy: boolean;
   parallelEncode: boolean;
+  useHardwareEncoder: boolean;
   overwrite: boolean;
   loopEnabled: boolean;
   playing: boolean;
@@ -605,6 +665,13 @@ export interface UiPrefs {
   glass_ui: boolean;
   tactile_shadows: boolean;
   canvas_card_shadow: boolean;
+  gpu_backend_pref: GpuBackendPref;
+}
+
+export interface HwEncodersDto {
+  h264: string | null;
+  h265: string | null;
+  av1: string | null;
 }
 
 export interface AppUpdateStateDto {
@@ -648,6 +715,9 @@ export interface UiSnapshot {
   cropMode: boolean;
   cropDraft: CropParams;
   depthMapName: string | null;
+  depthPreviewGen: number;
+  depthEstimating: boolean;
+  depthProvider: string | null;
   selectedPresetId: string | null;
   presets: PresetSummary[];
   luts: LutEntry[];
@@ -655,6 +725,8 @@ export interface UiSnapshot {
   printCatalog: ProfileSummary[];
   filmThumbGens: Record<string, number>;
   filmThumbOrigGen: number;
+  presetThumbGens: Record<string, Record<string, number>>;
+  hwEncoders: HwEncodersDto;
   referencePath: string | null;
   referenceBusy: boolean;
   referenceReport: ReferenceMatchReport | null;
@@ -670,6 +742,7 @@ export interface UiSnapshot {
   lastHistogram: HistogramData | null;
   lastRenderMs: number | null;
   lastBackend: string;
+  activeGpuAdapter: string;
   exporting: boolean;
   exportProgress: number;
   statusMessage: string;
@@ -755,6 +828,20 @@ export interface ScratchPreset {
   params: StudioRecipe["analog_defects"]["scratches"];
 }
 
+export interface TexturePreset {
+  id: string;
+  label: string;
+  description: string;
+  params: StudioRecipe["analog_defects"]["textures"];
+}
+
+export interface ToningPreset {
+  id: string;
+  label: string;
+  description: string;
+  params: StudioRecipe["darkroom_toning"];
+}
+
 export interface PaperFramePreset {
   id: string;
   label: string;
@@ -812,6 +899,8 @@ export interface BootstrapPayload {
   scannerPresets: ScannerPreset[];
   lightLeakPresets: LightLeakPreset[];
   scratchPresets: ScratchPreset[];
+  texturePresets: TexturePreset[];
+  toningPresets: ToningPreset[];
   framePresets: PaperFramePreset[];
   cropAspects: CropAspectInfo[];
   starterLooks: StarterLook[];

@@ -3,7 +3,7 @@ name = "laterna-tauri"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Laterna Magica v1.1.0 Tauri v2 + WebView2 Milchglas desktop frontend"
+description = "Laterna Magica v1.2.0 Tauri v2 + WebView2 Milchglas desktop frontend"
 
 [[bin]]
 name = "laterna-tauri"
@@ -14,7 +14,7 @@ tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
 tauri = { version = "=2.13.1", features = [] }
-spektrafilm-studio = { workspace = true }
+spektrafilm-studio = { workspace = true, features = ["auto-depth"] }
 spektrafilm-video = { workspace = true }
 spektrafilm-lut = { workspace = true }
 spektrafilm-math = { workspace = true }

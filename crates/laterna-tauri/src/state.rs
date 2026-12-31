@@ -15,8 +15,17 @@ use spektrafilm_studio::{
     compose_matched_recipe, is_raw_extension, prettify_profile_id, read_overlay_manifest, tr,
 };
 use spektrafilm_video::{
-    AudioMode, ClipRange, EncodeConfig, TemporalParams, VideoInfo, VideoRenderConfig,
+    AudioMode, ClipRange, EncodeConfig, FfmpegTools, TemporalParams, VideoInfo, VideoRenderConfig,
+    probe_hw_encoders,
 };
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HwEncodersDto {
+    pub h264: Option<String>,
+    pub h265: Option<String>,
+    pub av1: Option<String>,
+}
 
 pub const PREVIEW_MAX_DIM: u32 = 1600;
 pub const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/laterna_magica_256.png");
@@ -62,12 +71,30 @@ pub fn classify_file(path: &Path) -> DroppedFileKind {
         .map(|e| e.to_ascii_lowercase())
         .as_deref()
     {
-        Some("jpg" | "jpeg" | "png" | "tif" | "tiff") => DroppedFileKind::Image,
-        Some("mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi") => DroppedFileKind::Video,
-        Some("cube" | "vlt") => DroppedFileKind::Lut,
+        Some(ext) if spektrafilm_studio::io::is_known_image_extension(ext) => DroppedFileKind::Image,
+        Some(
+            "mp4" | "mov" | "mkv" | "webm" | "m4v" | "avi" | "mts" | "m2ts" | "ts" | "mpg"
+            | "mpeg" | "wmv" | "flv" | "ogv" | "3gp" | "mxf" | "vob" | "y4m" | "apng",
+        ) => DroppedFileKind::Video,
+        Some("cube" | "vlt" | "3dl" | "csp" | "look" | "clf") => DroppedFileKind::Lut,
         Some("json") => DroppedFileKind::Recipe,
         Some("zip") => DroppedFileKind::SpektrafilmArchive,
-        _ => DroppedFileKind::Unsupported,
+        _ => {
+            if path.is_file() {
+                if image::ImageReader::open(path)
+                    .ok()
+                    .and_then(|r| r.with_guessed_format().ok())
+                    .and_then(|r| r.format())
+                    .is_some()
+                {
+                    return DroppedFileKind::Image;
+                }
+                if spektrafilm_video::probe_video_file(path, None).is_ok() {
+                    return DroppedFileKind::Video;
+                }
+            }
+            DroppedFileKind::Unsupported
+        }
     }
 }
 
@@ -88,10 +115,16 @@ pub struct UiPrefs {
     pub tactile_shadows: bool,
     #[serde(default)]
     pub canvas_card_shadow: bool,
+    #[serde(default = "default_gpu_backend_pref")]
+    pub gpu_backend_pref: String,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_gpu_backend_pref() -> String {
+    "auto".into()
 }
 
 impl Default for UiPrefs {
@@ -107,6 +140,7 @@ impl Default for UiPrefs {
             glass_ui: true,
             tactile_shadows: false,
             canvas_card_shadow: false,
+            gpu_backend_pref: default_gpu_backend_pref(),
         }
     }
 }
@@ -149,6 +183,8 @@ pub struct VideoSessionState {
     pub encoder_preset: String,
     pub audio_copy: bool,
     pub parallel_encode: bool,
+    #[serde(default)]
+    pub use_hardware_encoder: bool,
     pub overwrite: bool,
     pub loop_enabled: bool,
     pub playing: bool,
@@ -174,6 +210,7 @@ impl Default for VideoSessionState {
             encoder_preset: "medium".into(),
             audio_copy: true,
             parallel_encode: true,
+            use_hardware_encoder: false,
             overwrite: false,
             loop_enabled: false,
             playing: false,
@@ -242,6 +279,7 @@ impl VideoSessionState {
                 crf: Some(self.crf),
                 preset: Some(self.encoder_preset.clone()),
                 pixel_format: "yuv420p".into(),
+                use_hardware_encoder: self.use_hardware_encoder,
                 extra_args: Vec::new(),
             },
             audio: if self.audio_copy {
@@ -367,6 +405,9 @@ pub struct UiSnapshot {
     pub crop_mode: bool,
     pub crop_draft: CropParams,
     pub depth_map_name: Option<String>,
+    pub depth_preview_gen: u64,
+    pub depth_estimating: bool,
+    pub depth_provider: Option<String>,
     pub selected_preset_id: Option<String>,
     pub presets: Vec<PresetSummary>,
     pub luts: Vec<LutEntry>,
@@ -374,6 +415,8 @@ pub struct UiSnapshot {
     pub print_catalog: Vec<ProfileSummary>,
     pub film_thumb_gens: HashMap<String, u64>,
     pub film_thumb_orig_gen: u64,
+    pub preset_thumb_gens: HashMap<String, HashMap<String, u64>>,
+    pub hw_encoders: HwEncodersDto,
     pub reference_path: Option<String>,
     pub reference_busy: bool,
     pub reference_report: Option<ReferenceMatchReport>,
@@ -389,6 +432,7 @@ pub struct UiSnapshot {
     pub last_histogram: Option<HistogramData>,
     pub last_render_ms: Option<u64>,
     pub last_backend: String,
+    pub active_gpu_adapter: String,
     pub exporting: bool,
     pub export_progress: f32,
     pub status_message: String,
@@ -415,6 +459,8 @@ pub struct MediaBlobCache {
     pub strip_thumbs_bmp: HashMap<u64, (u64, Vec<u8>)>,
     pub ref_thumb_bmp: Option<(u64, Vec<u8>)>,
     pub exp2_thumb_bmp: Option<(u64, Vec<u8>)>,
+    pub depth_preview_bmp: Option<(u64, Vec<u8>)>,
+    pub preset_thumbs_bmp: HashMap<(String, String), (u64, Vec<u8>)>,
 }
 
 pub struct CoreState {
@@ -442,6 +488,14 @@ pub struct CoreState {
     pub film_thumb_orig_gen: u64,
     pub film_thumb_gens: HashMap<String, u64>,
     pub film_thumb_session_id: Option<u64>,
+    pub preset_thumb_gen: u64,
+    pub preset_thumb_gens: HashMap<String, HashMap<String, u64>>,
+    pub preset_thumb_session_id: Option<u64>,
+    pub thumb_base: Option<Arc<ImageBuf>>,
+    pub depth_preview_gen: u64,
+    pub depth_estimating: bool,
+    pub depth_provider: Option<String>,
+    pub hw_encoders: HwEncodersDto,
     pub ambient_gen: u64,
     pub original_gen: u64,
     pub processed_gen: u64,
@@ -480,6 +534,7 @@ pub struct CoreState {
     pub cancel_video_preview: Arc<AtomicBool>,
     pub cancel_playback: Arc<AtomicBool>,
     pub cancel_film_thumbs: Arc<AtomicBool>,
+    pub cancel_preset_thumbs: Arc<AtomicBool>,
     pub cancel_export: Arc<AtomicBool>,
     pub cancel_app_update: Arc<AtomicBool>,
     pub film_category_priority: String,
@@ -540,6 +595,23 @@ impl CoreState {
             film_thumb_orig_gen: 0,
             film_thumb_gens: HashMap::new(),
             film_thumb_session_id: None,
+            preset_thumb_gen: 0,
+            preset_thumb_gens: HashMap::new(),
+            preset_thumb_session_id: None,
+            thumb_base: None,
+            depth_preview_gen: 0,
+            depth_estimating: false,
+            depth_provider: None,
+            hw_encoders: FfmpegTools::discover(None)
+                .map(|t| {
+                    let av = probe_hw_encoders(&t);
+                    HwEncodersDto {
+                        h264: av.h264.map(String::from),
+                        h265: av.h265.map(String::from),
+                        av1: av.av1.map(String::from),
+                    }
+                })
+                .unwrap_or_default(),
             ambient_gen: 0,
             original_gen: 0,
             processed_gen: 0,
@@ -578,6 +650,7 @@ impl CoreState {
             cancel_video_preview: Arc::new(AtomicBool::new(false)),
             cancel_playback: Arc::new(AtomicBool::new(false)),
             cancel_film_thumbs: Arc::new(AtomicBool::new(false)),
+            cancel_preset_thumbs: Arc::new(AtomicBool::new(false)),
             cancel_export: Arc::new(AtomicBool::new(false)),
             cancel_app_update: Arc::new(AtomicBool::new(false)),
             film_category_priority: "all".into(),
@@ -731,9 +804,22 @@ impl CoreState {
     }
 
     pub fn push_photo_lru(&mut self, id: u64, loaded: Arc<LoadedImage>, preview: Arc<ImageBuf>) {
+        const PHOTO_LRU_MAX_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GiB budget for 96–100 MP workflows
         self.photo_lru.retain(|(sid, _, _)| *sid != id);
         self.photo_lru.push((id, loaded, preview));
-        while self.photo_lru.len() > 3 {
+        let entry_bytes = |l: &LoadedImage, p: &ImageBuf| {
+            let scalar_bytes = std::mem::size_of::<spektrafilm_math::precision::Scalar>();
+            (l.linear_rec2020.data.len() + p.data.len()) * scalar_bytes
+        };
+        while self.photo_lru.len() > 1 {
+            let total: usize = self
+                .photo_lru
+                .iter()
+                .map(|(_, l, p)| entry_bytes(l, p))
+                .sum();
+            if total <= PHOTO_LRU_MAX_BYTES && self.photo_lru.len() <= 5 {
+                break;
+            }
             self.photo_lru.remove(0);
         }
     }
@@ -814,11 +900,13 @@ impl CoreState {
                     r.runtime.film_render.dir_couplers = def.runtime.film_render.dir_couplers;
                     r.runtime.enlarger = def.runtime.enlarger;
                     r.runtime.print_render = def.runtime.print_render;
+                    r.darkroom_toning = def.darkroom_toning;
                     r.reference_grade.active = false;
                     clear_grade = true;
                 }
                 "optics" => {
                     r.vintage_bokeh = def.vintage_bokeh;
+                    r.creative_optics = def.creative_optics;
                     r.chromatic_aberration = def.chromatic_aberration;
                     r.preconditioning = def.preconditioning;
                     r.runtime.camera.lens_blur_um = 0.0;
@@ -938,6 +1026,9 @@ impl CoreState {
             crop_mode: self.crop_mode,
             crop_draft: self.crop_draft,
             depth_map_name: active.and_then(|s| s.depth_map_name.clone()),
+            depth_preview_gen: self.depth_preview_gen,
+            depth_estimating: self.depth_estimating,
+            depth_provider: self.depth_provider.clone(),
             selected_preset_id: active.and_then(|s| s.selected_preset_id.clone()),
             presets: self.presets.clone(),
             luts: self.luts.clone(),
@@ -945,6 +1036,8 @@ impl CoreState {
             print_catalog: self.print_catalog.clone(),
             film_thumb_gens: self.film_thumb_gens.clone(),
             film_thumb_orig_gen: self.film_thumb_orig_gen,
+            preset_thumb_gens: self.preset_thumb_gens.clone(),
+            hw_encoders: self.hw_encoders.clone(),
             reference_path: self.reference_path.as_ref().map(|p| p.display().to_string()),
             reference_busy: self.reference_busy,
             reference_report: self.reference_report.clone(),
@@ -963,6 +1056,7 @@ impl CoreState {
             last_histogram: self.last_histogram.clone(),
             last_render_ms: self.last_render_ms,
             last_backend: self.last_backend.clone(),
+            active_gpu_adapter: self.engine.active_adapter_summary(),
             exporting: self.exporting,
             export_progress: self.export_progress,
             status_message: self.status_message.clone(),
@@ -1092,6 +1186,10 @@ pub fn locate_data_dir() -> PathBuf {
             if near.join("profiles").is_dir() {
                 return near;
             }
+            let mac_res = dir.join("..").join("Resources").join("data");
+            if mac_res.join("profiles").is_dir() {
+                return mac_res;
+            }
         }
     }
     for candidate in [
@@ -1121,6 +1219,17 @@ pub fn locate_f64_cli() -> Option<PathBuf> {
 pub fn default_video_export_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
         let p = PathBuf::from(home).join("Videos").join("LaternaMagica");
+        if std::fs::create_dir_all(&p).is_ok() {
+            return p;
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let subdir = if cfg!(target_os = "macos") {
+            "Movies"
+        } else {
+            "Videos"
+        };
+        let p = PathBuf::from(home).join(subdir).join("LaternaMagica");
         if std::fs::create_dir_all(&p).is_ok() {
             return p;
         }
@@ -1164,18 +1273,7 @@ pub fn crop_for_preset(
 }
 
 pub fn infer_format(path: &Path, fallback: ExportFormat) -> ExportFormat {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("jpg" | "jpeg") => ExportFormat::Jpeg,
-        Some("png") if fallback == ExportFormat::Png16 => ExportFormat::Png16,
-        Some("png") => ExportFormat::Png8,
-        Some("tif" | "tiff") => ExportFormat::Tiff16,
-        _ => fallback,
-    }
+    spektrafilm_studio::engine::infer_export_format(path, fallback)
 }
 
 #[allow(dead_code)]

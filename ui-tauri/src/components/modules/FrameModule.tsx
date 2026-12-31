@@ -39,8 +39,10 @@ function swatchGeometry(aspect: FrameAspectRatio): { w: number; h: number; chin:
       return { w: 29, h: 35, chin: 7 };
     case "instax_wide":
       return { w: 38, h: 28, chin: 6 };
+    case "x_pan":
+      return { w: 40, h: 20, chin: 3 };
     default:
-      return { w: 30, h: 34, chin: 4 };
+      return { w: 32, h: 28, chin: 3 };
   }
 }
 
@@ -61,7 +63,7 @@ export function FrameModule({
   t,
 }: FrameModuleProps) {
   const pf = recipe.paper_frame;
-  const visiblePresets = framePresets.filter((p) => p.id !== "off").slice(0, 6);
+  const visiblePresets = framePresets.filter((p) => p.id !== "off");
 
   const updateRecipe = (fn: (r: StudioRecipe) => void, commit = false) => {
     const next: StudioRecipe = structuredClone(recipe);
@@ -80,8 +82,8 @@ export function FrameModule({
       onToggleActive={() => updateRecipe((r) => { r.paper_frame.active = !r.paper_frame.active; }, true)}
       onReset={onReset}
     >
-      {/* Visual Polaroid / Instax / Rand Weiß frame swatch cards (sheet2) */}
-      <div className="frame-swatches">
+      {/* Visual frame swatch cards (scrollable 3-col grid) */}
+      <div className="frame-swatches thin-scroll" style={{ maxHeight: 196 }}>
         {visiblePresets.map((p) => {
           const isActive = pf.active && pf.preset_id === p.id;
           const g = swatchGeometry(p.params.aspect_ratio);
@@ -89,11 +91,32 @@ export function FrameModule({
             p.params.color_mode === "custom_color"
               ? `rgb(${p.params.custom_color_srgb[0]},${p.params.custom_color_srgb[1]},${p.params.custom_color_srgb[2]})`
               : "#f0eee9";
+          const st = p.params.style ?? "classic";
+          const extraStyle: React.CSSProperties =
+            st === "film_strip35mm"
+              ? {
+                  background: "#12100e",
+                  padding: "6px 3px",
+                  position: "relative",
+                  borderTop: "2px dashed rgba(242,238,228,0.85)",
+                  borderBottom: "2px dashed rgba(242,238,228,0.85)",
+                }
+              : st === "negative_carrier"
+              ? {
+                  background: "#15171b",
+                  border: "1px solid rgba(255,255,255,0.22)",
+                  padding: "3px",
+                }
+              : {
+                  background: color,
+                  padding: `3px 3px ${Math.max(3, g.chin)}px 3px`,
+                };
           return (
             <button
               key={p.id}
               type="button"
               className={`frame-swatch ${isActive ? "is-active" : ""}`}
+              title={t(`catalog.frame.${p.id}.desc`, p.description)}
               onClick={() =>
                 updateRecipe((r) => {
                   if (r.paper_frame.active && r.paper_frame.preset_id === p.id) {
@@ -113,14 +136,20 @@ export function FrameModule({
                 style={{
                   width: g.w,
                   height: g.h,
-                  background: color,
-                  padding: `3px 3px ${Math.max(3, g.chin)}px 3px`,
+                  ...extraStyle,
                 }}
               >
-                <div className="frame-window-mock" style={{ width: "100%", height: "100%" }} />
+                <div
+                  className="frame-window-mock"
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    borderRadius: st === "slide_mount" ? 3 : 0,
+                  }}
+                />
               </div>
               <span style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {p.label.replace(/\s*\(.+\)/, "")}
+                {t(`catalog.frame.${p.id}.label`, p.label.replace(/\s*\(.+\)/, ""))}
               </span>
             </button>
           );

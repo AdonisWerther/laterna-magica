@@ -397,8 +397,9 @@ fn load_cli_recipe(
 fn parse_working_space(s: &str) -> Result<WorkingColorSpace> {
     match s.to_ascii_lowercase().as_str() {
         "adobe-rgb" | "adobe_rgb" | "adobergb" => Ok(WorkingColorSpace::AdobeRgb),
+        "display-p3" | "display_p3" | "displayp3" | "p3" => Ok(WorkingColorSpace::DisplayP3),
         "srgb" => Ok(WorkingColorSpace::Srgb),
-        other => bail!("unknown color space '{other}' (expected adobe-rgb or srgb)"),
+        other => bail!("unknown color space '{other}' (expected adobe-rgb, display-p3, or srgb)"),
     }
 }
 
@@ -524,13 +525,12 @@ fn main() -> Result<()> {
                 rec.export.output_color_space = parse_working_space(&cs)?;
             }
             if let Some(fmt_s) = format {
-                rec.export.format = match fmt_s.to_ascii_lowercase().as_str() {
-                    "jpg" | "jpeg" => spektrafilm_studio::ExportFormat::Jpeg,
-                    "png" | "png8" => spektrafilm_studio::ExportFormat::Png8,
-                    "png16" => spektrafilm_studio::ExportFormat::Png16,
-                    "tif" | "tiff" | "tiff16" => spektrafilm_studio::ExportFormat::Tiff16,
-                    other => bail!("unknown --format '{other}' (expected jpeg, png8, png16, tiff16)"),
-                };
+                rec.export.format = spektrafilm_studio::ExportFormat::from_cli_str(&fmt_s)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown --format '{fmt_s}' (expected jpeg, png8, png16, tiff8, tiff16, webp, webp_lossless, avif, jxl, exr, bmp)"
+                        )
+                    })?;
             } else {
                 rec.export.format =
                     spektrafilm_studio::engine::infer_export_format(&output, rec.export.format);
@@ -807,6 +807,7 @@ fn main() -> Result<()> {
                     crf: Some(crf),
                     preset: Some(encoder_preset),
                     pixel_format,
+                    use_hardware_encoder: false,
                     extra_args: Vec::new(),
                 },
                 audio: if no_audio {

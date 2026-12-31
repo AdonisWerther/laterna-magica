@@ -110,10 +110,27 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                         LutColorSpace::Srgb => tr(lang, "lut.space_srgb"),
                         LutColorSpace::AdobeRgb => tr(lang, "lut.space_adobe_rgb"),
                         LutColorSpace::VLog => tr(lang, "lut.space_vlog"),
+                        other => other.display_name(),
                     })
                     .truncate()
                     .width((ui.available_width() - 4.0).max(120.0))
                     .show_ui(ui, |ui| {
+                        for sp in [
+                            LutColorSpace::DisplayP3,
+                            LutColorSpace::SLog3,
+                            LutColorSpace::CLog3,
+                            LutColorSpace::NLog,
+                            LutColorSpace::FLog2,
+                            LutColorSpace::AppleLog,
+                        ] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut state.recipe.lut.input_space,
+                                    sp,
+                                    sp.display_name(),
+                                )
+                                .changed();
+                        }
                         changed |= ui
                             .selectable_value(
                                 &mut state.recipe.lut.input_space,

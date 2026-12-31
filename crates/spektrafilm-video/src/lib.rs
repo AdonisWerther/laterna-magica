@@ -26,8 +26,9 @@ pub use color::{
     rgb48le_frame_len, rgb48le_pixel_to_linear_rec2020, rgb48le_to_linear_rec2020,
 };
 pub use ffmpeg::{
-    AudioMode, DecodeFilter, EncodeConfig, FfmpegFrameEncoder, FfmpegFrameSource, FfmpegTools,
-    Rational, VideoInfo, probe_video,
+    AudioMode, AvailableHwEncoders, DecodeFilter, EncodeConfig, FfmpegFrameEncoder,
+    FfmpegFrameSource, FfmpegTools, Rational, VideoCodecPreset, VideoInfo, probe_hw_encoders,
+    probe_video,
 };
 pub use motion::{
     DamageLayerParams, FilmBreathParams, FilmBreathSample, FilmDamageParams, FilmDamageSample,

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Aperture } from "lucide-react";
+import { Aperture, Loader2, Sparkles } from "lucide-react";
 import { protocolUrl } from "../../lib/tauri";
 import type { Translator } from "../../lib/i18n";
 import type { BokehPreset, CaPreset, StudioRecipe, UiSnapshot } from "../../types";
@@ -16,7 +16,11 @@ interface OpticsModuleProps {
   onRecipeChange: (next: StudioRecipe, commit?: boolean) => void;
   onReset: () => void;
   onLoadDepthMap: () => void;
+  onEstimateAutoDepth: () => void;
   onClearDepthMap: () => void;
+  showDepthOverlay: boolean;
+  onToggleDepthOverlay: (v: boolean) => void;
+  onFocusPick: (x: number, y: number) => void;
   t: Translator;
 }
 
@@ -29,7 +33,11 @@ export function OpticsModule({
   onRecipeChange,
   onReset,
   onLoadDepthMap,
+  onEstimateAutoDepth,
   onClearDepthMap,
+  showDepthOverlay,
+  onToggleDepthOverlay,
+  onFocusPick,
   t,
 }: OpticsModuleProps) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -37,7 +45,8 @@ export function OpticsModule({
   const recipe = snapshot.recipe;
   const vb = recipe.vintage_bokeh;
   const ca = recipe.chromatic_aberration;
-  const active = vb.active || ca.active;
+  const co = recipe.creative_optics;
+  const active = vb.active || ca.active || co.active;
 
   const updateRecipe = (fn: (r: StudioRecipe) => void, commit = false) => {
     const next: StudioRecipe = structuredClone(recipe);
@@ -50,11 +59,15 @@ export function OpticsModule({
     const rect = boxRef.current.getBoundingClientRect();
     const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
     const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / Math.max(1, rect.height)));
-    updateRecipe((r) => {
-      r.vintage_bokeh.focus_x = x;
-      r.vintage_bokeh.focus_y = y;
-      r.vintage_bokeh.active = true;
-    }, commit);
+    if (commit) {
+      onFocusPick(x, y);
+    } else {
+      updateRecipe((r) => {
+        r.vintage_bokeh.focus_x = x;
+        r.vintage_bokeh.focus_y = y;
+        r.vintage_bokeh.active = true;
+      }, false);
+    }
   };
 
   return (
@@ -227,15 +240,148 @@ export function OpticsModule({
           ))}
         </div>
         <div style={{ display: "flex", gap: 5, alignItems: "center" }}>
-          <button type="button" className="mini-chip" style={{ flex: 1 }} onClick={onLoadDepthMap}>
-            {snapshot.depthMapName ? snapshot.depthMapName : t("optics.load_depth", "Tiefenkarte laden…")}
+          <button
+            type="button"
+            className={`mini-chip ${vb.depth_source === "auto_ai" ? "is-active" : ""}`}
+            style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 5 }}
+            disabled={snapshot.depthEstimating || snapshot.mediaMode !== "photo" || snapshot.activeSessionId === null}
+            onClick={onEstimateAutoDepth}
+          >
+            {snapshot.depthEstimating ? <Loader2 size={11.5} className="spin-icon" /> : <Sparkles size={11.5} />}
+            <span>
+              {snapshot.depthEstimating
+                ? t("optics.auto_depth_busy", "KI rechnet…")
+                : t("optics.auto_depth", "Auto-Tiefe (KI)")}
+            </span>
+          </button>
+          <button type="button" className="mini-chip" onClick={onLoadDepthMap}>
+            {t("optics.load_depth", "Map…")}
           </button>
           {snapshot.depthMapName && (
-            <button type="button" className="mini-chip" onClick={onClearDepthMap}>
+            <button type="button" className="mini-chip" onClick={onClearDepthMap} title="Tiefenkarte entfernen">
               ×
             </button>
           )}
         </div>
+        {snapshot.depthMapName && (
+          <div style={{ fontSize: 10.5, color: "var(--text-muted)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <span>{snapshot.depthMapName}</span>
+            {snapshot.depthProvider && <span style={{ color: "rgb(245,140,56)" }}>{snapshot.depthProvider}</span>}
+          </div>
+        )}
+        {snapshot.depthPreviewGen > 0 && (
+          <ToggleRow
+            label={t("optics.show_depth_overlay", "Tiefenkarte anzeigen")}
+            checked={showDepthOverlay}
+            small
+            onChange={onToggleDepthOverlay}
+          />
+        )}
+        {vb.depth_source !== "radial_zone" && (
+          <>
+            <SliderRow
+              label={t("optics.focus_depth", "Fokus-Ebene")}
+              value={vb.focus_depth * 100}
+              min={0}
+              max={100}
+              step={1}
+              defaultValue={35}
+              format={(v) => `${Math.round(v)}%`}
+              onChange={(v) => updateRecipe((r) => { r.vintage_bokeh.focus_depth = v / 100; r.vintage_bokeh.active = true; })}
+              onCommit={(v) => updateRecipe((r) => { r.vintage_bokeh.focus_depth = v / 100; r.vintage_bokeh.active = true; }, true)}
+            />
+            <ToggleRow
+              label={t("optics.invert_depth", "Tiefe invertieren")}
+              checked={vb.invert_depth}
+              small
+              onChange={(v) => updateRecipe((r) => { r.vintage_bokeh.invert_depth = v; }, true)}
+            />
+          </>
+        )}
+      </SubSection>
+
+      <SubSection title={t("optics.creative_section", "Kreative Optik")}>
+        <SliderRow
+          label={t("optics.creative_vignette", "Vignette (Kreativ)")}
+          value={co.vignette_amount * 100}
+          min={-100}
+          max={100}
+          step={1}
+          defaultValue={0}
+          format={(v) => `${v > 0 ? "+" : ""}${Math.round(v)}`}
+          onChange={(v) =>
+            updateRecipe((r) => {
+              r.creative_optics.vignette_amount = v / 100;
+              r.creative_optics.active =
+                Math.abs(v) > 0.5 ||
+                r.creative_optics.soft_focus_amount > 0.005 ||
+                r.creative_optics.blur_vignette_amount > 0.005;
+            })
+          }
+          onCommit={(v) =>
+            updateRecipe((r) => {
+              r.creative_optics.vignette_amount = v / 100;
+              r.creative_optics.active =
+                Math.abs(v) > 0.5 ||
+                r.creative_optics.soft_focus_amount > 0.005 ||
+                r.creative_optics.blur_vignette_amount > 0.005;
+            }, true)
+          }
+        />
+        <SliderRow
+          label={t("optics.soft_focus", "Soft Focus / Pro-Mist")}
+          value={co.soft_focus_amount * 100}
+          min={0}
+          max={100}
+          step={1}
+          defaultValue={0}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) =>
+            updateRecipe((r) => {
+              r.creative_optics.soft_focus_amount = v / 100;
+              r.creative_optics.active =
+                v > 0.5 ||
+                Math.abs(r.creative_optics.vignette_amount) > 0.005 ||
+                r.creative_optics.blur_vignette_amount > 0.005;
+            })
+          }
+          onCommit={(v) =>
+            updateRecipe((r) => {
+              r.creative_optics.soft_focus_amount = v / 100;
+              r.creative_optics.active =
+                v > 0.5 ||
+                Math.abs(r.creative_optics.vignette_amount) > 0.005 ||
+                r.creative_optics.blur_vignette_amount > 0.005;
+            }, true)
+          }
+        />
+        <SliderRow
+          label={t("optics.blur_vignette", "Blur-Vignette")}
+          value={co.blur_vignette_amount * 100}
+          min={0}
+          max={100}
+          step={1}
+          defaultValue={0}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) =>
+            updateRecipe((r) => {
+              r.creative_optics.blur_vignette_amount = v / 100;
+              r.creative_optics.active =
+                v > 0.5 ||
+                Math.abs(r.creative_optics.vignette_amount) > 0.005 ||
+                r.creative_optics.soft_focus_amount > 0.005;
+            })
+          }
+          onCommit={(v) =>
+            updateRecipe((r) => {
+              r.creative_optics.blur_vignette_amount = v / 100;
+              r.creative_optics.active =
+                v > 0.5 ||
+                Math.abs(r.creative_optics.vignette_amount) > 0.005 ||
+                r.creative_optics.soft_focus_amount > 0.005;
+            }, true)
+          }
+        />
       </SubSection>
 
       <SubSection title={t("optics.precond", "Vor-Konditionierung & Linse")}>

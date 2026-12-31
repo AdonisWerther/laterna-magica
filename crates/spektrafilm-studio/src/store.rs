@@ -42,6 +42,17 @@ impl UserStore {
     pub fn default_portable_near_exe() -> Self {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
+                #[cfg(target_os = "macos")]
+                if dir.join("..").join("Resources").join("data").is_dir() {
+                    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+                        return Self::new(
+                            PathBuf::from(home)
+                                .join("Library")
+                                .join("Application Support")
+                                .join("Laterna Magica"),
+                        );
+                    }
+                }
                 let candidate = dir.join("user");
                 if candidate.exists() || dir.join("data").exists() {
                     return Self::new(candidate);
@@ -86,8 +97,8 @@ impl UserStore {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_else(|| "cube".to_string());
-        if ext != "cube" && ext != "vlt" {
-            bail!("unsupported LUT extension .{ext} (expected .cube or .vlt)");
+        if spektrafilm_lut::LutFileFormat::from_extension(&ext).is_none() {
+            bail!("unsupported LUT extension .{ext} (expected .cube, .vlt, .3dl, .csp, .look, or .clf)");
         }
         let stem = src_path
             .file_stem()
@@ -132,7 +143,11 @@ impl UserStore {
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_ascii_lowercase());
-            if ext.as_deref() != Some("cube") && ext.as_deref() != Some("vlt") {
+            if ext
+                .as_deref()
+                .and_then(spektrafilm_lut::LutFileFormat::from_extension)
+                .is_none()
+            {
                 continue;
             }
             let Ok(parsed) = Lut3D::from_file(&path) else {
@@ -188,6 +203,10 @@ impl UserStore {
                 dir.join(trimmed),
                 dir.join(format!("{trimmed}.cube")),
                 dir.join(format!("{trimmed}.vlt")),
+                dir.join(format!("{trimmed}.3dl")),
+                dir.join(format!("{trimmed}.csp")),
+                dir.join(format!("{trimmed}.look")),
+                dir.join(format!("{trimmed}.clf")),
             ] {
                 if candidate.is_file() {
                     return Ok(candidate);
