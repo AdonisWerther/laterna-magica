@@ -42,6 +42,13 @@ pub fn discover_onnxruntime_dylib(user_dir: &Path) -> Option<PathBuf> {
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            #[cfg(target_os = "macos")]
+            {
+                let fw = dir.join("..").join("Frameworks").join(lib_name);
+                if fw.is_file() {
+                    return Some(fw);
+                }
+            }
             for cand in [
                 dir.join(lib_name),
                 dir.join("onnxruntime").join(lib_name),
@@ -237,14 +244,17 @@ mod inner {
 
             #[cfg(target_os = "macos")]
             let try_build = || -> Result<(Session, String)> {
-                if let Ok(mut b) = Session::builder().and_then(|b| {
-                    b.with_execution_providers([
-                        ort::execution_providers::CoreMLExecutionProvider::default().build(),
-                    ])
-                }) {
-                    if let Ok(s) = b.commit_from_file(model_path) {
-                        return Ok((s, "CoreML (ANE/GPU)".to_string()));
-                    }
+                match (|| -> Result<Session> {
+                    let mut b = Session::builder()
+                        .map_err(|e| anyhow::anyhow!("{e}"))?
+                        .with_execution_providers([
+                            ort::execution_providers::CoreMLExecutionProvider::default().build(),
+                        ])
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    b.commit_from_file(model_path).map_err(|e| anyhow::anyhow!("{e}"))
+                })() {
+                    Ok(s) => return Ok((s, "CoreML (ANE/GPU)".to_string())),
+                    Err(e) => eprintln!("CoreML depth EP unavailable: {e}"),
                 }
                 let s = Session::builder()
                     .map_err(|e| anyhow::anyhow!("ORT session builder failed: {e}"))?

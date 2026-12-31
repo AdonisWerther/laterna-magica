@@ -201,7 +201,9 @@ jobs:
           npm --prefix ui-tauri run build
 
       - name: Run studio & LUT tests
-        run: cargo test -p spektrafilm-studio -p spektrafilm-lut
+        run: |
+          cargo test -p spektrafilm-studio --features auto-depth
+          cargo test -p spektrafilm-lut
 
       - name: Package macOS DMG
         env:

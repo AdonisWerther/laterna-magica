@@ -60,7 +60,7 @@ if [ ! -f "$ORT_DYLIB" ] && [ "$(uname -m)" = "arm64" ]; then
   if curl -fL --retry 2 --retry-delay 2 -sS -o "$ORT_TMP/ort.tgz" \
       "https://github.com/microsoft/onnxruntime/releases/download/v1.22.1/onnxruntime-osx-arm64-1.22.1.tgz"; then
     if tar -xzf "$ORT_TMP/ort.tgz" -C "$ORT_TMP"; then
-      FOUND_DYLIB="$(find "$ORT_TMP" -type f -name 'libonnxruntime*.dylib' | head -n 1 || true)"
+      FOUND_DYLIB="$(find "$ORT_TMP" -type f \( -name 'libonnxruntime.[0-9]*.dylib' -o -name 'libonnxruntime.dylib' \) | head -n 1 || true)"
       if [ -n "$FOUND_DYLIB" ]; then
         mkdir -p "$ROOT/packaging/onnxruntime"
         cp "$FOUND_DYLIB" "$ORT_DYLIB"
@@ -72,7 +72,8 @@ if [ ! -f "$ORT_DYLIB" ] && [ "$(uname -m)" = "arm64" ]; then
   rm -rf "$ORT_TMP"
 fi
 if [ -f "$ORT_DYLIB" ]; then
-  cp "$ORT_DYLIB" "$RES_DIR/libonnxruntime.dylib"
+  mkdir -p "$CONTENTS/Frameworks"
+  cp "$ORT_DYLIB" "$CONTENTS/Frameworks/libonnxruntime.dylib"
 fi
 
 cat > "$CONTENTS/Info.plist" <<EOF
@@ -105,12 +106,34 @@ cat > "$CONTENTS/Info.plist" <<EOF
 EOF
 
 if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --entitlements "$ROOT/crates/laterna-tauri/Entitlements.plist" -s - "$APP_DIR"
+  if [ -f "$CONTENTS/Frameworks/libonnxruntime.dylib" ]; then
+    codesign --force -s - "$CONTENTS/Frameworks/libonnxruntime.dylib"
+  fi
+  codesign --force -s - "$MACOS_DIR/spektrafilm-cli"
+  codesign --force -s - "$MACOS_DIR/spektrafilm-f64"
+  codesign --force --entitlements "$ROOT/crates/laterna-tauri/Entitlements.plist" -s - "$MACOS_DIR/LaternaMagica"
+  codesign --force --entitlements "$ROOT/crates/laterna-tauri/Entitlements.plist" -s - "$APP_DIR"
+  codesign --verify --strict "$APP_DIR"
 fi
 
 ARCH="$(uname -m)"
 DMG_PATH="$ROOT/dist/LaternaMagica-v${VERSION}-macos-${ARCH}.dmg"
-rm -f "$DMG_PATH"
-mkdir -p "$ROOT/dist"
-hdiutil create -volname "Laterna Magica" -srcfolder "$APP_DIR" -ov -format UDZO "$DMG_PATH"
+DMG_STAGE="$ROOT/dist/dmg-stage"
+rm -rf "$DMG_STAGE" "$DMG_PATH"
+mkdir -p "$DMG_STAGE"
+cp -R "$APP_DIR" "$DMG_STAGE/Laterna Magica.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+for attempt in 1 2 3; do
+  if hdiutil create -volname "Laterna Magica" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH"; then
+    break
+  fi
+  if [ "$attempt" -eq 3 ]; then
+    echo "ERROR: hdiutil create failed after 3 attempts" >&2
+    rm -rf "$DMG_STAGE"
+    exit 1
+  fi
+  echo "WARN: hdiutil attempt $attempt failed, retrying in 3s..."
+  sleep 3
+done
+rm -rf "$DMG_STAGE"
 echo "DONE: Created $DMG_PATH"
