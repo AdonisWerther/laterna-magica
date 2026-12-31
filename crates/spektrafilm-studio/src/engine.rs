@@ -918,7 +918,7 @@ impl StudioEngine {
         }
         let cpu_backend: Arc<dyn ComputeBackend> = Arc::new(CpuBackend);
         let selected = spektrafilm_gpu::select_backend_with_preference(pref);
-        let gpu_backend: Option<Arc<dyn ComputeBackend>> = if selected.name().contains("cpu") {
+        let gpu_backend: Option<Arc<dyn ComputeBackend>> = if !selected.is_gpu() {
             None
         } else {
             Some(Arc::from(selected))

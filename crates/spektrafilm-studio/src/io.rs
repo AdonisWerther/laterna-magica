@@ -1136,13 +1136,28 @@ pub fn save_image(
             #[cfg(not(target_os = "android"))]
             {
                 let crf = ((100u32.saturating_sub(export.jpeg_quality.clamp(40, 100) as u32)) * 50 / 60).clamp(8, 50);
-                save_still_via_ffmpeg(
+                let crf_str = crf.to_string();
+                let res = save_still_via_ffmpeg(
                     path,
                     linear_rec2020,
                     export.output_color_space,
                     "libaom-av1",
-                    &["-still-picture", "1", "-cpu-used", "6", "-crf", &crf.to_string(), "-pix_fmt", "yuv444p"],
-                )?;
+                    &["-still-picture", "1", "-cpu-used", "6", "-crf", &crf_str, "-pix_fmt", "yuv444p"],
+                );
+                if let Err(err) = res {
+                    let msg = err.to_string();
+                    if msg.contains("still-picture") {
+                        save_still_via_ffmpeg(
+                            path,
+                            linear_rec2020,
+                            export.output_color_space,
+                            "libaom-av1",
+                            &["-cpu-used", "6", "-crf", &crf_str, "-pix_fmt", "yuv444p"],
+                        )?;
+                    } else {
+                        return Err(err);
+                    }
+                }
             }
         }
         ExportFormat::Jxl => {
@@ -1344,7 +1359,7 @@ mod tests {
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                 .unwrap_or_default();
-            if enc_out.contains("libsvtav1") || enc_out.contains("libaom-av1") {
+            if enc_out.contains("libaom-av1") {
                 formats.push(ExportFormat::Avif);
             }
             if enc_out.contains("libjxl") {
