@@ -3,7 +3,7 @@ import type { Translator } from "../../lib/i18n";
 import type { HalationPreset, StudioRecipe } from "../../types";
 import { ModuleAccordion, SliderRow, SubSection, ToggleRow } from "../Controls";
 
-const RGB = "228, 92, 92";
+const RGB = "238, 196, 68";
 
 interface GrainModuleProps {
   expanded: boolean;

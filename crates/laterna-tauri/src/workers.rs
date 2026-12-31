@@ -370,6 +370,7 @@ impl WorkerHub {
         // 4. Serialized video preview worker
         {
             let slot = video_preview_slot.clone();
+            let thumb_slot = film_thumb_slot.clone();
             let b = backend.clone();
             let app_h = app.clone();
             std::thread::Builder::new()
@@ -454,7 +455,7 @@ impl WorkerHub {
                                     blobs.processed_rgba = Some((req.generation, w, h, rgba));
                                     blobs.ambient_bmp = Some((req.generation, amb_bmp));
                                 }
-                                if let Ok(mut c) = b.core.lock() {
+                                let (active_sid, need_film_thumbs) = if let Ok(mut c) = b.core.lock() {
                                     c.processed_gen = req.generation;
                                     c.ambient_gen = req.generation;
                                     c.last_histogram = Some(histogram.clone());
@@ -463,6 +464,70 @@ impl WorkerHub {
                                         s.video.last_preview_ms = Some(elapsed);
                                         s.video.last_preview_backend =
                                             Some(frame.backend_used.clone());
+                                    }
+                                    let sid = c.active_session_id;
+                                    let need = sid.is_some() && c.film_thumb_session_id != sid;
+                                    (sid, need)
+                                } else {
+                                    (None, false)
+                                };
+                                if need_film_thumbs {
+                                    let small = Arc::new(spektrafilm_studio::engine::resize_max_dim(&frame.image, 128));
+                                    let orig_rgba = encode_linear_rec2020_to_u8_rgba(&small, WorkingColorSpace::Srgb);
+                                    let orig_bmp = rgba_to_bmp(small.width, small.height, &orig_rgba);
+                                    let thumb_job = if let Ok(mut c) = b.core.lock() {
+                                        c.cancel_film_thumbs.store(true, Ordering::Relaxed);
+                                        let cancel = Arc::new(AtomicBool::new(false));
+                                        c.cancel_film_thumbs = cancel.clone();
+                                        c.film_thumb_gen = c.film_thumb_gen.wrapping_add(1).max(1);
+                                        c.film_thumb_orig_gen = c.film_thumb_gen;
+                                        c.film_thumb_session_id = active_sid;
+                                        c.film_thumb_gens.clear();
+                                        let priority_cat = c.film_category_priority.clone();
+                                        let mut films = c.film_catalog.clone();
+                                        films.sort_by_key(|f| {
+                                            let in_cat = priority_cat == "all" || f.category_key() == priority_cat;
+                                            let common = matches!(
+                                                f.id.as_str(),
+                                                "kodak_portra_400"
+                                                    | "fujifilm_reala_100"
+                                                    | "kodak_gold_200"
+                                                    | "kodak_ektar_100"
+                                                    | "fujifilm_velvia_50"
+                                                    | "fujifilm_provia_100f"
+                                                    | "cinestill_800t"
+                                                    | "ilford_hp5_plus"
+                                                    | "kodak_trix_400"
+                                            );
+                                            (
+                                                if common { 0u8 } else { 1u8 },
+                                                if in_cat { 0u8 } else { 1u8 },
+                                                f.display_name.to_lowercase(),
+                                            )
+                                        });
+                                        Some((
+                                            c.film_thumb_orig_gen,
+                                            FilmThumbJob {
+                                                generation: c.film_thumb_gen,
+                                                base_thumb: small,
+                                                films,
+                                                store: c.store.clone(),
+                                                cancel,
+                                            },
+                                        ))
+                                    } else {
+                                        None
+                                    };
+                                    if let Some((orig_g, job)) = thumb_job {
+                                        if let Ok(mut blobs) = b.blobs.write() {
+                                            blobs.film_thumbs_bmp.clear();
+                                            blobs.film_thumb_orig_bmp = Some((orig_g, orig_bmp));
+                                        }
+                                        let (lock, cvar) = &*thumb_slot;
+                                        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                                        *g = Some(job);
+                                        cvar.notify_one();
+                                        let _ = app_h.emit("state-changed", ());
                                     }
                                 }
                                 let _ = app_h.emit(
@@ -697,6 +762,7 @@ impl WorkerHub {
             c.cancel_film_thumbs = cancel.clone();
             c.film_thumb_gen = c.film_thumb_gen.wrapping_add(1).max(1);
             c.film_thumb_orig_gen = c.film_thumb_gen;
+            c.film_thumb_session_id = c.active_session_id;
             c.film_thumb_gens.clear();
             let priority_cat = c.film_category_priority.clone();
             let mut films = c.film_catalog.clone();

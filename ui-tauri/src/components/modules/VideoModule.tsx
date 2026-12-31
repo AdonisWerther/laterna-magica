@@ -1,4 +1,4 @@
-import { Tv } from "lucide-react";
+import { Clapperboard } from "lucide-react";
 import type { Translator } from "../../lib/i18n";
 import type {
   AnalogVideoModel,
@@ -13,7 +13,7 @@ import type {
 } from "../../types";
 import { ModuleAccordion, SegmentedBar, SliderRow, SubSection, ToggleRow } from "../Controls";
 
-const RGB = "108, 122, 245";
+const RGB = "96, 134, 248";
 
 const VHS_PRESETS: VhsPhysPreset[] = [
   "pristine",
@@ -70,7 +70,7 @@ export function VideoModule({
   return (
     <ModuleAccordion
       rgb={RGB}
-      icon={<Tv size={15} strokeWidth={1.9} />}
+      icon={<Clapperboard size={15} strokeWidth={1.9} />}
       label={t("mod.video_title", "Video & VHS")}
       expanded={expanded}
       onToggleExpand={onToggleExpand}
@@ -200,55 +200,55 @@ export function VideoModule({
       )}
 
       {/* Video-specific temporal & B&W-safe damage controls */}
-      {isVideo && (
+      {isVideo && temp?.film_shutter && temp?.film_breath && temp?.gate_weave && temp?.film_damage && (
         <SubSection title={t("video.temporal", "Film-Bewegung & Schäden")} defaultOpen>
           <ToggleRow
             label={t("video.shutter", "Verschlusswinkel")}
-            checked={temp.shutter.enabled}
+            checked={temp.film_shutter.enabled}
             small
-            onChange={(v) => updateTemp((tm) => { tm.shutter.enabled = v; })}
+            onChange={(v) => updateTemp((tm) => { tm.film_shutter.enabled = v; })}
           />
-          {temp.shutter.enabled && (
+          {temp.film_shutter.enabled && (
             <SliderRow
               label="Shutter"
-              value={temp.shutter.angle_deg}
+              value={temp.film_shutter.angle_deg}
               min={0}
               max={360}
               step={5}
               defaultValue={180}
               format={(v) => `${Math.round(v)}°`}
-              onChange={(v) => updateTemp((tm) => { tm.shutter.angle_deg = v; })}
+              onChange={(v) => updateTemp((tm) => { tm.film_shutter.angle_deg = v; })}
             />
           )}
           <ToggleRow
             label={t("video.breath", "Film Breath")}
-            checked={temp.breath.enabled}
+            checked={temp.film_breath.enabled}
             small
-            onChange={(v) => updateTemp((tm) => { tm.breath.enabled = v; })}
+            onChange={(v) => updateTemp((tm) => { tm.film_breath.enabled = v; })}
           />
           <ToggleRow
             label={t("video.weave", "Gate Weave")}
-            checked={temp.weave.enabled}
+            checked={temp.gate_weave.enabled}
             small
-            onChange={(v) => updateTemp((tm) => { tm.weave.enabled = v; })}
+            onChange={(v) => updateTemp((tm) => { tm.gate_weave.enabled = v; })}
           />
           <ToggleRow
             label={t("video.damage", "Film-Schäden")}
-            checked={temp.damage.enabled}
+            checked={temp.film_damage.enabled}
             small
-            onChange={(v) => updateTemp((tm) => { tm.damage.enabled = v; })}
+            onChange={(v) => updateTemp((tm) => { tm.film_damage.enabled = v; })}
           />
-          {temp.damage.enabled && (
+          {temp.film_damage.enabled && (
             <SegmentedBar<DefectPolarity>
               rgb={RGB}
-              value={temp.damage.polarity}
+              value={temp.film_damage.polarity}
               options={[
                 { value: "auto", label: "Auto" },
                 { value: "bright", label: "Hell" },
                 { value: "dark", label: "Dunkel" },
                 { value: "mixed", label: "Gemischt" },
               ]}
-              onChange={(pol) => updateTemp((tm) => { tm.damage.polarity = pol; })}
+              onChange={(pol) => updateTemp((tm) => { tm.film_damage.polarity = pol; })}
             />
           )}
         </SubSection>

@@ -5,7 +5,7 @@ import type { Translator } from "../../lib/i18n";
 import type { BokehPreset, CaPreset, StudioRecipe, UiSnapshot } from "../../types";
 import { ModuleAccordion, SliderRow, SubSection, ToggleRow } from "../Controls";
 
-const RGB = "56, 182, 255";
+const RGB = "245, 140, 56";
 
 interface OpticsModuleProps {
   expanded: boolean;
@@ -191,17 +191,18 @@ export function OpticsModule({
             <button
               key={p.id}
               type="button"
-              className={`mini-chip ${vb.active && vb.style === p.style ? "is-active" : ""}`}
+              className={`mini-chip ${vb.active && vb.style === p.params.style ? "is-active" : ""}`}
               onClick={() =>
                 updateRecipe((r) => {
-                  r.vintage_bokeh.active = p.id !== "off";
-                  r.vintage_bokeh.style = p.style;
-                  r.vintage_bokeh.blur_strength = p.blur_strength;
-                  r.vintage_bokeh.swirl_amount = p.swirl_amount;
-                  r.vintage_bokeh.ring_strength = p.ring_strength;
-                  r.vintage_bokeh.highlight_boost = p.highlight_boost;
-                  r.vintage_bokeh.anamorphic_squeeze = p.anamorphic_squeeze;
-                  r.vintage_bokeh.optical_vignette = p.optical_vignette;
+                  r.vintage_bokeh = {
+                    ...r.vintage_bokeh,
+                    ...p.params,
+                    focus_x: r.vintage_bokeh.focus_x,
+                    focus_y: r.vintage_bokeh.focus_y,
+                    focus_depth: r.vintage_bokeh.focus_depth,
+                    invert_depth: r.vintage_bokeh.invert_depth,
+                    depth_source: r.vintage_bokeh.depth_source,
+                  };
                 }, true)
               }
             >
@@ -217,12 +218,7 @@ export function OpticsModule({
               className={`mini-chip ${ca.preset_id === p.id && ca.active ? "is-active" : ""}`}
               onClick={() =>
                 updateRecipe((r) => {
-                  r.chromatic_aberration.preset_id = p.id;
-                  r.chromatic_aberration.active = p.id !== "neutral";
-                  r.chromatic_aberration.lateral_strength = p.lateral_strength;
-                  r.chromatic_aberration.red_cyan = p.red_cyan;
-                  r.chromatic_aberration.blue_yellow = p.blue_yellow;
-                  r.chromatic_aberration.axial_strength = p.axial_strength;
+                  r.chromatic_aberration = { ...p.params };
                 }, true)
               }
             >

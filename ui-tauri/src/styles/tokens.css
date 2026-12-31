@@ -21,23 +21,25 @@
   --text-secondary: rgba(232, 236, 243, 0.72);
   --text-muted: rgba(214, 221, 232, 0.48);
 
-  /* 7 Approved Module Accent Colors (RGB triplets for dynamic alpha gradients) */
-  --mod-film-rgb: 230, 169, 74;      /* Amber / Gold */
-  --mod-film: #e6a94a;
-  --mod-optics-rgb: 56, 182, 255;    /* Cyan / Blue */
-  --mod-optics: #38b6ff;
-  --mod-grain-rgb: 228, 92, 92;      /* Coral / Red */
-  --mod-grain: #e45c5c;
-  --mod-match-rgb: 168, 98, 245;     /* Violet / Magenta */
-  --mod-match: #a862f5;
-  --mod-double-rgb: 168, 98, 245;    /* Violet / Magenta */
-  --mod-double: #a862f5;
-  --mod-frame-rgb: 46, 204, 158;     /* Emerald / Teal */
-  --mod-frame: #2ecc9e;
-  --mod-video-rgb: 108, 122, 245;    /* Indigo (7th module color) */
-  --mod-video: #6c7af5;
-  --mod-slate-rgb: 154, 168, 188;    /* Silver / Slate */
-  --mod-slate: #9aa8bc;
+  /* 9 Distinct Rainbow Prism Module Accent Colors (zero duplicates!) */
+  --mod-film-rgb: 240, 88, 88;       /* 1. Rubinrot */
+  --mod-film: #f05858;
+  --mod-optics-rgb: 245, 140, 56;    /* 2. Orange */
+  --mod-optics: #f58c38;
+  --mod-grain-rgb: 238, 196, 68;     /* 3. Goldgelb */
+  --mod-grain: #eec444;
+  --mod-match-rgb: 142, 214, 72;     /* 4. Limette */
+  --mod-match: #8ed648;
+  --mod-double-rgb: 46, 204, 152;    /* 5. Smaragd */
+  --mod-double: #2ecc98;
+  --mod-frame-rgb: 44, 198, 238;     /* 6. Cyan / Türkis */
+  --mod-frame: #2cc6ee;
+  --mod-video-rgb: 96, 134, 248;     /* 7. Indigoblau */
+  --mod-video: #6086f8;
+  --mod-scan-rgb: 166, 98, 246;      /* 8. Violett */
+  --mod-scan: #a662f6;
+  --mod-lut-rgb: 238, 94, 162;       /* 9. Magenta / Rose */
+  --mod-lut: #ee5ea2;
 
   /* Radii */
   --radius-window: 10px;

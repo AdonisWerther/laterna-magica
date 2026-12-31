@@ -22,8 +22,8 @@ export function VideoTransportBar({ video, onTogglePlay, onSeek, onToggleLoop }:
   const maxFrame = Math.max(0, total - 1);
 
   return (
-    <div className="glass-panel video-transport" style={{ "--m-rgb": "108, 122, 245" } as React.CSSProperties}>
-      <button type="button" className="strip-icon-btn is-active" onClick={onTogglePlay} style={{ width: 26, height: 26, color: "#eceff4", background: "rgba(108,122,245,0.34)" }}>
+    <div className="glass-panel video-transport" style={{ "--m-rgb": "96, 134, 248" } as React.CSSProperties}>
+      <button type="button" className="strip-icon-btn is-active" onClick={onTogglePlay} style={{ width: 26, height: 26, color: "#eceff4", background: "rgba(96,134,248,0.34)" }}>
         {video.playing ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" />}
       </button>
 

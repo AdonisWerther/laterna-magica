@@ -4,7 +4,7 @@ import type { Translator } from "../../lib/i18n";
 import type { LutColorSpace, LutPlacement, StudioRecipe, UiSnapshot, WorkflowMode } from "../../types";
 import { ModuleAccordion, SegmentedBar, SliderRow } from "../Controls";
 
-const RGB = "154, 168, 188";
+const RGB = "238, 94, 162";
 
 interface LutModuleProps {
   expanded: boolean;

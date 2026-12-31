@@ -10,7 +10,7 @@ import type {
 } from "../../types";
 import { ModuleAccordion, SegmentedBar, SliderRow, SubSection, ToggleRow } from "../Controls";
 
-const RGB = "154, 168, 188";
+const RGB = "166, 98, 246";
 
 interface ScanDefectsModuleProps {
   expanded: boolean;
@@ -64,12 +64,13 @@ export function ScanDefectsModule({
             className={`mini-chip ${sfx.preset_id === p.id ? "is-active" : ""}`}
             onClick={() =>
               updateRecipe((r) => {
-                r.scanner_fx.preset_id = p.id;
-                r.scanner_fx.light_noise_amount = p.light_noise_amount;
-                r.scanner_fx.shadow_noise_amount = p.shadow_noise_amount;
-                r.scanner_fx.chroma_noise_ratio = p.chroma_noise_ratio;
+                r.scanner_fx = { ...p.scanner_fx };
                 r.runtime.scanner.unsharp_mask = [...p.unsharp_mask] as [number, number];
                 r.runtime.scanner.lens_blur = p.lens_blur;
+                r.runtime.scanner.white_correction = p.white_correction;
+                r.runtime.scanner.black_correction = p.black_correction;
+                r.runtime.scanner.white_level = p.white_level;
+                r.runtime.scanner.black_level = p.black_level;
               }, true)
             }
           >
@@ -93,15 +94,7 @@ export function ScanDefectsModule({
               className={`mini-chip ${ll.active && ll.preset_id === p.id ? "is-active" : ""}`}
               onClick={() =>
                 updateRecipe((r) => {
-                  r.analog_defects.light_leaks.active = p.id !== "off";
-                  r.analog_defects.light_leaks.preset_id = p.id;
-                  r.analog_defects.light_leaks.edge = p.edge;
-                  r.analog_defects.light_leaks.intensity = p.intensity;
-                  r.analog_defects.light_leaks.position = p.position;
-                  r.analog_defects.light_leaks.width = p.width;
-                  r.analog_defects.light_leaks.warmth = p.warmth;
-                  r.analog_defects.light_leaks.flare_spread = p.flare_spread;
-                  r.analog_defects.light_leaks.organic_roughness = p.organic_roughness;
+                  r.analog_defects.light_leaks = { ...p.params };
                 }, true)
               }
             >
@@ -152,13 +145,7 @@ export function ScanDefectsModule({
               className={`mini-chip ${sc.active && sc.preset_id === p.id ? "is-active" : ""}`}
               onClick={() =>
                 updateRecipe((r) => {
-                  r.analog_defects.scratches.active = p.id !== "off";
-                  r.analog_defects.scratches.preset_id = p.id;
-                  r.analog_defects.scratches.scratch_density = p.scratch_density;
-                  r.analog_defects.scratches.scratch_intensity = p.scratch_intensity;
-                  r.analog_defects.scratches.scratch_width = p.scratch_width;
-                  r.analog_defects.scratches.dust_density = p.dust_density;
-                  r.analog_defects.scratches.hair_fibers = p.hair_fibers;
+                  r.analog_defects.scratches = { ...p.params };
                 }, true)
               }
             >

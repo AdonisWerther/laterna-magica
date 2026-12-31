@@ -103,10 +103,16 @@ export default function App() {
           if (s.cropMode) {
             setCropDraft(s.cropDraft);
           }
+          if (s.processedGen === 0) {
+            setProcessedFrame(null);
+          }
           if (s.originalGen !== lastOrigGenRef.current) {
             lastOrigGenRef.current = s.originalGen;
             if (s.originalGen > 0) void loadOriginalFrame();
             else setOriginalFrame(null);
+          }
+          if (s.mediaMode === "video") {
+            setSplitEnabled(false);
           }
           if (s.activeSessionId === null) {
             setProcessedFrame(null);
@@ -128,6 +134,16 @@ export default function App() {
         await events.onVideoFrameReady((p) => {
           if (!alive) return;
           setHistogram(p.histogram);
+          setSnapshot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  ambientGen: p.gen,
+                  processedGen: p.gen,
+                  video: { ...prev.video, frame: p.frame },
+                }
+              : prev
+          );
           void loadProcessedFrame();
         })
       );
@@ -334,7 +350,16 @@ export default function App() {
                 snapshot={snapshot}
                 processedFrame={processedFrame}
                 originalFrame={originalFrame}
-                splitEnabled={splitEnabled}
+                splitEnabled={
+                  splitEnabled &&
+                  snapshot.mediaMode !== "video" &&
+                  Boolean(
+                    originalFrame &&
+                      processedFrame &&
+                      originalFrame.width === processedFrame.width &&
+                      originalFrame.height === processedFrame.height
+                  )
+                }
                 splitPos={splitPos}
                 onSplitPosChange={setSplitPos}
                 holdOriginal={holdOriginal}
@@ -371,7 +396,16 @@ export default function App() {
                   snapshot={snapshot}
                   zoom={zoom}
                   onZoomChange={setZoom}
-                  splitEnabled={splitEnabled}
+                  splitEnabled={
+                  splitEnabled &&
+                  snapshot.mediaMode !== "video" &&
+                  Boolean(
+                    originalFrame &&
+                      processedFrame &&
+                      originalFrame.width === processedFrame.width &&
+                      originalFrame.height === processedFrame.height
+                  )
+                }
                   onToggleSplit={() => setSplitEnabled(!splitEnabled)}
                   holdOriginal={holdOriginal}
                   onHoldOriginalChange={setHoldOriginal}

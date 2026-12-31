@@ -105,6 +105,10 @@ pub fn open_media_paths_internal(
         }
     }
 
+    let media_count = expanded
+        .iter()
+        .filter(|p| matches!(classify_file(p), DroppedFileKind::Image | DroppedFileKind::Video))
+        .count();
     let mut first_to_activate: Option<(PathBuf, MediaKind)> = None;
     let mut deferred_thumbs: Vec<(u64, PathBuf, MediaKind, WorkingColorSpace)> = Vec::new();
     for path in expanded.into_iter().take(200) {
@@ -117,7 +121,7 @@ pub fn open_media_paths_internal(
                         .ok()
                         .and_then(|c| c.active_session_id)
                         .is_some();
-                    if !has_active {
+                    if !has_active || media_count == 1 {
                         if let Ok(mut c) = backend.core.lock() {
                             c.register_or_activate_session(path.clone(), MediaKind::Photo, true);
                         }
@@ -146,7 +150,7 @@ pub fn open_media_paths_internal(
                         .ok()
                         .and_then(|c| c.active_session_id)
                         .is_some();
-                    if !has_active {
+                    if !has_active || media_count == 1 {
                         if let Ok(mut c) = backend.core.lock() {
                             c.register_or_activate_session(path.clone(), MediaKind::Video, true);
                         }
@@ -355,6 +359,19 @@ pub fn load_active_media_internal(
             });
         }
         MediaKind::Video => {
+            if let Ok(mut c) = backend.core.lock() {
+                c.cancel_preview.store(true, Ordering::Relaxed);
+                c.original_gen = 0;
+                c.processed_gen = 0;
+                c.last_histogram = None;
+                c.loaded_image = None;
+                c.preview_input = None;
+            }
+            if let Ok(mut blobs) = backend.blobs.write() {
+                blobs.original_rgba = None;
+                blobs.processed_rgba = None;
+            }
+            emit_state(&app, &backend);
             std::thread::spawn(move || {
                 if let Ok(mut c) = backend.core.lock() {
                     if let Some(s) = c.sessions.iter_mut().find(|s| s.id == sid) {
@@ -367,12 +384,16 @@ pub fn load_active_media_internal(
                     Ok(info) => {
                         if let Ok(mut c) = backend.core.lock() {
                             if let Some(s) = c.sessions.iter_mut().find(|s| s.id == sid) {
+                                let was_clean = !s.is_dirty();
                                 s.video.trim_in = 0;
                                 s.video.trim_out = info.frame_count;
                                 s.video.frame = 0;
                                 s.video.loading = false;
                                 s.video.info = Some(info);
                                 s.image_dims = s.video.info.as_ref().map(|i| (i.width, i.height));
+                                if was_clean {
+                                    s.saved_snapshot = s.snapshot();
+                                }
                             }
                             let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
                             c.status_message = fname;
@@ -472,35 +493,47 @@ pub fn update_ui_prefs(
 }
 
 #[tauri::command]
-pub fn open_media_dialog(
+pub async fn open_media_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
     workers: State<'_, WorkerHub>,
 ) -> Result<(), String> {
     let lang = backend.core.lock().map_err(|e| e.to_string())?.lang();
-    if let Some(paths) = rfd::FileDialog::new()
-        .add_filter(
-            tr(lang, "dialog.filter_all_media"),
-            &[
-                "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3", "nef",
-                "orf", "mp4", "mov", "mkv", "webm", "m4v", "avi",
-            ],
-        )
-        .pick_files()
-    {
-        open_media_paths_internal(paths, &app, &backend, &workers);
+    let filter_label = tr(lang, "dialog.filter_all_media").to_string();
+    let b = backend.inner().clone();
+    let w = workers.inner().clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .add_filter(
+                &filter_label,
+                &[
+                    "jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3", "nef",
+                    "orf", "mp4", "mov", "mkv", "webm", "m4v", "avi",
+                ],
+            )
+            .pick_files()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(paths) = picked {
+        open_media_paths_internal(paths, &app, &b, &w);
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn open_folder_dialog(
+pub async fn open_folder_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
     workers: State<'_, WorkerHub>,
 ) -> Result<(), String> {
-    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-        open_media_paths_internal(vec![dir], &app, &backend, &workers);
+    let b = backend.inner().clone();
+    let w = workers.inner().clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().pick_folder())
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(dir) = picked {
+        open_media_paths_internal(vec![dir], &app, &b, &w);
     }
     Ok(())
 }
@@ -554,9 +587,21 @@ pub fn activate_session(
             }
         }
         MediaKind::Video => {
+            if let Ok(mut c) = backend.core.lock() {
+                c.cancel_preview.store(true, Ordering::Relaxed);
+                c.original_gen = 0;
+                c.processed_gen = 0;
+                c.last_histogram = None;
+                c.loaded_image = None;
+                c.preview_input = None;
+            }
+            if let Ok(mut blobs) = backend.blobs.write() {
+                blobs.original_rgba = None;
+                blobs.processed_rgba = None;
+            }
             if has_video_info {
-                workers.enqueue_video_preview(&backend);
                 emit_state(&app, &backend);
+                workers.enqueue_video_preview(&backend);
             } else {
                 load_active_media_internal(path, kind, app, backend.inner().clone(), workers.inner().clone());
             }
@@ -1112,22 +1157,28 @@ pub fn load_preset(
 }
 
 #[tauri::command]
-pub fn import_lut_dialog(
+pub async fn import_lut_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
     workers: State<'_, WorkerHub>,
 ) -> Result<(), String> {
-    if let Some(path) = rfd::FileDialog::new()
-        .add_filter("LUT", &["cube", "vlt"])
-        .pick_file()
-    {
-        open_media_paths_internal(vec![path], &app, &backend, &workers);
+    let b = backend.inner().clone();
+    let w = workers.inner().clone();
+    let picked = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("LUT", &["cube", "vlt"])
+            .pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(path) = picked {
+        open_media_paths_internal(vec![path], &app, &b, &w);
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn export_s9_lut_dialog(
+pub async fn export_s9_lut_dialog(
     space: LutColorSpace,
     size: usize,
     app: AppHandle,
@@ -1138,10 +1189,14 @@ pub fn export_s9_lut_dialog(
         (c.engine.clone(), c.current_recipe().clone(), c.store.clone())
     };
     let fname = format!("{}.cube", sanitize_lumix_filename(&recipe.name));
-    let Some(out) = rfd::FileDialog::new()
-        .set_file_name(&fname)
-        .add_filter("Lumix .cube LUT", &["cube"])
-        .save_file()
+    let Some(out) = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_file_name(&fname)
+            .add_filter("Lumix .cube LUT", &["cube"])
+            .save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -1160,14 +1215,18 @@ pub fn export_s9_lut_dialog(
 }
 
 #[tauri::command]
-pub fn load_depth_map_dialog(
+pub async fn load_depth_map_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
     workers: State<'_, WorkerHub>,
 ) -> Result<(), String> {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter("Depth Map", &["png", "jpg", "jpeg", "tif", "tiff"])
-        .pick_file()
+    let Some(path) = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("Depth Map", &["png", "jpg", "jpeg", "tif", "tiff"])
+            .pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -1207,17 +1266,21 @@ pub fn clear_depth_map(
 }
 
 #[tauri::command]
-pub fn load_reference_image_dialog(
+pub async fn load_reference_image_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
     workers: State<'_, WorkerHub>,
 ) -> Result<(), String> {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter(
-            "Reference Photo",
-            &["jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3", "nef", "orf"],
-        )
-        .pick_file()
+    let Some(path) = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter(
+                "Reference Photo",
+                &["jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3", "nef", "orf"],
+            )
+            .pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -1374,17 +1437,21 @@ pub fn clear_reference_match(
 }
 
 #[tauri::command]
-pub fn load_second_exposure_dialog(
+pub async fn load_second_exposure_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
     workers: State<'_, WorkerHub>,
 ) -> Result<(), String> {
-    let Some(path) = rfd::FileDialog::new()
-        .add_filter(
-            "Second Exposure",
-            &["jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3", "nef", "orf"],
-        )
-        .pick_file()
+    let Some(path) = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter(
+                "Second Exposure",
+                &["jpg", "jpeg", "png", "tif", "tiff", "rw2", "dng", "arw", "cr2", "cr3", "nef", "orf"],
+            )
+            .pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -1577,7 +1644,7 @@ pub fn video_toggle_playback(
 }
 
 #[tauri::command]
-pub fn export_photo_dialog(
+pub async fn export_photo_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
 ) -> Result<(), String> {
@@ -1607,11 +1674,15 @@ pub fn export_photo_dialog(
             c.cancel_export.clone(),
         )
     };
-    let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("photo");
-    let ext = recipe.export.format.extension();
-    let Some(out_path) = rfd::FileDialog::new()
-        .set_file_name(format!("{stem}_analog.{ext}"))
-        .save_file()
+    let stem = src_path.file_stem().and_then(|s| s.to_str()).unwrap_or("photo").to_string();
+    let ext = recipe.export.format.extension().to_string();
+    let Some(out_path) = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_file_name(format!("{stem}_analog.{ext}"))
+            .save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -1782,7 +1853,7 @@ fn run_f64_subprocess(
 }
 
 #[tauri::command]
-pub fn export_video_dialog(
+pub async fn export_video_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
 ) -> Result<(), String> {
@@ -1812,17 +1883,21 @@ pub fn export_video_dialog(
             c.cancel_export.clone(),
         )
     };
-    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("clip");
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("clip").to_string();
     let ext = if config.encode.video_codec == "prores_ks" {
         "mov"
     } else {
         "mp4"
     };
-    let Some(out) = rfd::FileDialog::new()
-        .set_directory(default_video_export_dir())
-        .set_file_name(format!("{stem}_analog.{ext}"))
-        .add_filter("Video", &[ext])
-        .save_file()
+    let Some(out) = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_directory(default_video_export_dir())
+            .set_file_name(format!("{stem}_analog.{ext}"))
+            .add_filter("Video", &[ext])
+            .save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
@@ -1859,7 +1934,7 @@ pub fn export_video_dialog(
 }
 
 #[tauri::command]
-pub fn export_selected_batch_dialog(
+pub async fn export_selected_batch_dialog(
     app: AppHandle,
     backend: State<'_, AppBackend>,
 ) -> Result<(), String> {
@@ -1877,7 +1952,10 @@ pub fn export_selected_batch_dialog(
     if items.is_empty() {
         return Ok(());
     }
-    let Some(out_dir) = rfd::FileDialog::new().pick_folder() else {
+    let Some(out_dir) = tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().pick_folder())
+        .await
+        .map_err(|e| e.to_string())?
+    else {
         return Ok(());
     };
     if let Ok(mut c) = backend.core.lock() {
@@ -2121,17 +2199,20 @@ pub fn reset_profile_overlay(
 }
 
 #[tauri::command]
-pub fn import_profile_dialog(
+pub async fn import_profile_dialog(
     kind: String,
     app: AppHandle,
     backend: State<'_, AppBackend>,
 ) -> Result<(), String> {
-    let picked = match kind.as_str() {
+    let kind_dlg = kind.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || match kind_dlg.as_str() {
         "json" => rfd::FileDialog::new().add_filter("Profile JSON", &["json"]).pick_file(),
         "zip" => rfd::FileDialog::new().add_filter("Archive ZIP", &["zip"]).pick_file(),
         "dir" => rfd::FileDialog::new().pick_folder(),
         _ => None,
-    };
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let Some(path) = picked else {
         return Ok(());
     };

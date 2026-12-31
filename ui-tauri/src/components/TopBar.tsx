@@ -29,10 +29,10 @@ interface TopBarProps {
 
 const TABS: { id: AppTab; key: string; fb: string; rgb: string }[] = [
   { id: "catalog", key: "ui.nav.catalog", fb: "Katalog", rgb: "228, 232, 240" },
-  { id: "develop", key: "ui.nav.develop", fb: "Entwickeln", rgb: "230, 169, 74" },
-  { id: "match", key: "ui.nav.match", fb: "Match", rgb: "168, 98, 245" },
-  { id: "double", key: "ui.nav.double", fb: "Doppel", rgb: "168, 98, 245" },
-  { id: "export", key: "ui.nav.export", fb: "Export", rgb: "228, 232, 240" },
+  { id: "develop", key: "ui.nav.develop", fb: "Entwickeln", rgb: "240, 88, 88" },
+  { id: "match", key: "ui.nav.match", fb: "Match", rgb: "142, 214, 72" },
+  { id: "double", key: "ui.nav.double", fb: "Doppel", rgb: "46, 204, 152" },
+  { id: "export", key: "ui.nav.export", fb: "Export", rgb: "238, 94, 162" },
 ];
 
 export function TopBar({

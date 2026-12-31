@@ -421,8 +421,12 @@ export interface DamageLayerParams {
 }
 
 export interface TemporalParams {
-  shutter: { enabled: boolean; angle_deg: number };
-  breath: {
+  seed: number;
+  animate_grain: boolean;
+  grain_hold_frames: number;
+  film_shutter: { enabled: boolean; angle_deg: number };
+  analog_video: AnalogVideoParams;
+  film_breath: {
     enabled: boolean;
     period: number;
     length: number;
@@ -431,7 +435,7 @@ export interface TemporalParams {
     color: number;
     impact: number;
   };
-  weave: {
+  gate_weave: {
     enabled: boolean;
     auto_zoom: boolean;
     period: number;
@@ -445,7 +449,7 @@ export interface TemporalParams {
     rotate_curve: number;
     impact: number;
   };
-  damage: {
+  film_damage: {
     enabled: boolean;
     opacity: number;
     chromaticity: number;
@@ -461,7 +465,6 @@ export interface TemporalParams {
     hairs: DamageLayerParams;
     scratches: DamageLayerParams;
   };
-  [k: string]: unknown;
 }
 
 export interface VideoInfo {
@@ -696,98 +699,74 @@ export interface FilmFormatPreset {
 export interface BokehPreset {
   id: string;
   label: string;
-  style: BokehStyle;
-  blur_strength: number;
-  swirl_amount: number;
-  ring_strength: number;
-  highlight_boost: number;
-  anamorphic_squeeze: number;
-  optical_vignette: number;
-  focus_radius: number;
-  falloff: number;
-  [k: string]: unknown;
+  description: string;
+  params: StudioRecipe["vintage_bokeh"];
 }
 
 export interface CaPreset {
   id: string;
   label: string;
-  lateral_strength: number;
-  red_cyan: number;
-  blue_yellow: number;
-  radial_power: number;
-  axial_strength: number;
-  axial_threshold: number;
-  axial_purple_green: number;
-  [k: string]: unknown;
+  description: string;
+  params: StudioRecipe["chromatic_aberration"];
 }
 
 export interface HalationPreset {
   id: string;
   label: string;
+  description: string;
   active: boolean;
   halation_amount: number;
+  halation_spatial_scale: number;
   scatter_amount: number;
-  protect_ev: number;
+  scatter_spatial_scale: number;
+  halation_strength: [number, number, number];
   boost_ev: number;
-  [k: string]: unknown;
+  protect_ev: number;
 }
 
 export interface ScannerPreset {
   id: string;
   label: string;
-  unsharp_mask: [number, number];
+  description: string;
   lens_blur: number;
-  light_noise_amount: number;
-  shadow_noise_amount: number;
-  chroma_noise_ratio: number;
-  [k: string]: unknown;
+  unsharp_mask: [number, number];
+  white_correction: boolean;
+  black_correction: boolean;
+  white_level: number;
+  black_level: number;
+  glare_active: boolean;
+  glare_percent: number;
+  glare_roughness: number;
+  glare_blur: number;
+  scanner_fx: StudioRecipe["scanner_fx"];
 }
 
 export interface LightLeakPreset {
   id: string;
   label: string;
-  edge: LightLeakEdge;
-  intensity: number;
-  position: number;
-  width: number;
-  warmth: number;
-  flare_spread: number;
-  organic_roughness: number;
-  [k: string]: unknown;
+  description: string;
+  params: StudioRecipe["analog_defects"]["light_leaks"];
 }
 
 export interface ScratchPreset {
   id: string;
   label: string;
-  scratch_density: number;
-  scratch_intensity: number;
-  scratch_width: number;
-  emulsion_color_scratches: number;
-  dust_density: number;
-  hair_fibers: number;
-  [k: string]: unknown;
+  description: string;
+  params: StudioRecipe["analog_defects"]["scratches"];
 }
 
 export interface PaperFramePreset {
   id: string;
   label: string;
-  aspect_ratio: FrameAspectRatio;
-  border_thickness: number;
-  bottom_chin_extra: number;
-  color_mode: FrameColorMode;
-  custom_color_srgb: [number, number, number];
-  paper_texture: number;
-  inner_bevel: number;
-  surface_finish: PaperSurfaceFinish;
-  [k: string]: unknown;
+  description: string;
+  params: StudioRecipe["paper_frame"];
 }
 
 export interface CropAspectInfo {
   preset: CropAspectPreset;
   id: string;
-  label: string;
-  landscape_ratio: number | null;
-  i18n_key?: string;
+  i18n_key: string;
+  ratio: number | null;
 }
 
 export interface StarterLook {
@@ -801,8 +780,25 @@ export interface StarterLook {
 export interface DoubleExposurePreset {
   id: string;
   label: string;
+  description: string;
   mode: DoubleExposureMode;
-  [k: string]: unknown;
+  exp1_ev: number;
+  exp2_ev: number;
+  sdr_highlight_expand: number;
+  intermittency_decay: number;
+  reciprocity_p: number;
+  clayden_desensitize: number;
+  pre_flash_fog: number;
+  redscale_exp2: number;
+  exp1_filter: OpticalColorFilter;
+  exp1_filter_strength: number;
+  exp2_filter: OpticalColorFilter;
+  exp2_filter_strength: number;
+  filter_factor_comp: boolean;
+  sandwich_density_balance: number;
+  sandwich_base_layers: number;
+  darkroom_enlarger_comp_ev: number;
+  paper_split_ratio: number;
 }
 
 export interface BootstrapPayload {

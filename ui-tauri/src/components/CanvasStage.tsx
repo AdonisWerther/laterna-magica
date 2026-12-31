@@ -292,6 +292,27 @@ export function CanvasStage({
         }
       }}
     >
+      {!activeFrame && (
+        <div className="glass-panel" style={{ padding: "18px 26px", textAlign: "center", display: "flex", flexDirection: "column", gap: 6, maxWidth: 420 }}>
+          {snapshot.errorMessage || snapshot.video.error ? (
+            <>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: "#ff9d9d" }}>
+                {t("canvas.load_error", "Fehler beim Laden")}
+              </div>
+              <div style={{ fontSize: 11.5, color: "var(--text-secondary)", userSelect: "text" }}>
+                {snapshot.video.error ?? snapshot.errorMessage}
+              </div>
+            </>
+          ) : (
+            <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+              {snapshot.mediaMode === "video"
+                ? t("canvas.loading_video", "Lade Video…")
+                : t("canvas.loading_photo", "Lade Foto…")}
+            </div>
+          )}
+        </div>
+      )}
+
       {activeFrame && (
         <div
           className="canvas-photo-wrap"

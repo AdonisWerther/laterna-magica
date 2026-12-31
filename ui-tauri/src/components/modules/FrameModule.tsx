@@ -10,7 +10,7 @@ import type {
 } from "../../types";
 import { ModuleAccordion, SliderRow, SubSection } from "../Controls";
 
-const RGB = "46, 204, 158";
+const RGB = "44, 198, 238";
 
 interface FrameModuleProps {
   expanded: boolean;
@@ -84,10 +84,10 @@ export function FrameModule({
       <div className="frame-swatches">
         {visiblePresets.map((p) => {
           const isActive = pf.active && pf.preset_id === p.id;
-          const g = swatchGeometry(p.aspect_ratio);
+          const g = swatchGeometry(p.params.aspect_ratio);
           const color =
-            p.color_mode === "custom_color"
-              ? `rgb(${p.custom_color_srgb[0]},${p.custom_color_srgb[1]},${p.custom_color_srgb[2]})`
+            p.params.color_mode === "custom_color"
+              ? `rgb(${p.params.custom_color_srgb[0]},${p.params.custom_color_srgb[1]},${p.params.custom_color_srgb[2]})`
               : "#f0eee9";
           return (
             <button
@@ -99,16 +99,11 @@ export function FrameModule({
                   if (r.paper_frame.active && r.paper_frame.preset_id === p.id) {
                     r.paper_frame.active = false;
                   } else {
-                    r.paper_frame.active = true;
-                    r.paper_frame.preset_id = p.id;
-                    r.paper_frame.aspect_ratio = p.aspect_ratio;
-                    r.paper_frame.border_thickness = p.border_thickness;
-                    r.paper_frame.bottom_chin_extra = p.bottom_chin_extra;
-                    r.paper_frame.color_mode = p.color_mode;
-                    r.paper_frame.custom_color_srgb = [...p.custom_color_srgb] as [number, number, number];
-                    r.paper_frame.paper_texture = p.paper_texture;
-                    r.paper_frame.inner_bevel = p.inner_bevel;
-                    r.paper_frame.surface_finish = p.surface_finish;
+                    r.paper_frame = {
+                      ...p.params,
+                      active: true,
+                      custom_color_srgb: [...p.params.custom_color_srgb] as [number, number, number],
+                    };
                   }
                 }, true)
               }
@@ -192,7 +187,7 @@ export function FrameModule({
               className={`mini-chip ${recipe.crop.aspect === a.preset && cropMode ? "is-active" : ""}`}
               onClick={() => onCropPreset(a.preset, cropOrientation)}
             >
-              {a.label}
+              {t(a.i18n_key, a.id.replace(/_/g, " "))}
             </button>
           ))}
         </div>

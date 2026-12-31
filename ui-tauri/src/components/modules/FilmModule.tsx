@@ -11,7 +11,7 @@ import {
 } from "../../types";
 import { ModuleAccordion, SliderRow, SubSection, ToggleRow } from "../Controls";
 
-const RGB = "230, 169, 74";
+const RGB = "240, 88, 88";
 
 const CATEGORIES: { id: string; label: string; fb: string }[] = [
   { id: "all", label: "film.cat_all", fb: "Alle" },

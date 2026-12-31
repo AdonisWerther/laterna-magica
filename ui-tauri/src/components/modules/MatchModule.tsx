@@ -1,10 +1,10 @@
-import { RefreshCw, ScanSearch, Trash2, Upload } from "lucide-react";
+import { RefreshCw, Trash2, Upload, WandSparkles } from "lucide-react";
 import { protocolUrl } from "../../lib/tauri";
 import type { Translator } from "../../lib/i18n";
 import type { ReferenceTransferControls, UiSnapshot } from "../../types";
 import { ModuleAccordion, SliderRow, ToggleRow } from "../Controls";
 
-const RGB = "168, 98, 245";
+const RGB = "142, 214, 72";
 
 interface MatchModuleProps {
   expanded: boolean;
@@ -60,7 +60,7 @@ export function MatchModule({
   return (
     <ModuleAccordion
       rgb={RGB}
-      icon={<ScanSearch size={15} strokeWidth={1.9} />}
+      icon={<WandSparkles size={15} strokeWidth={1.9} />}
       label={t("mod.match_title", "Analog Match")}
       expanded={expanded}
       onToggleExpand={onToggleExpand}

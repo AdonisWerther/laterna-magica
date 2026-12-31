@@ -11,7 +11,7 @@ import type {
 } from "../../types";
 import { ModuleAccordion, SegmentedBar, SliderRow, SubSection, ToggleRow } from "../Controls";
 
-const RGB = "168, 98, 245";
+const RGB = "46, 204, 152";
 
 const GELS: { id: OpticalColorFilter; color: string; label: string }[] = [
   { id: "none", color: "#d8dce4", label: "Ohne" },
@@ -183,7 +183,33 @@ export function DoubleModule({
               key={p.id}
               type="button"
               className={`mini-chip ${de.preset_id === p.id ? "is-active" : ""}`}
-              onClick={() => updateRecipe((r) => { r.double_exposure.preset_id = p.id; r.double_exposure.mode = p.mode; r.double_exposure.active = true; }, true)}
+              onClick={() =>
+                updateRecipe((r) => {
+                  r.double_exposure = {
+                    ...r.double_exposure,
+                    active: true,
+                    preset_id: p.id,
+                    mode: p.mode,
+                    exp1_ev: p.exp1_ev,
+                    exp2_ev: p.exp2_ev,
+                    sdr_highlight_expand: p.sdr_highlight_expand,
+                    intermittency_decay: p.intermittency_decay,
+                    reciprocity_p: p.reciprocity_p,
+                    clayden_desensitize: p.clayden_desensitize,
+                    pre_flash_fog: p.pre_flash_fog,
+                    redscale_exp2: p.redscale_exp2,
+                    exp1_filter: p.exp1_filter,
+                    exp1_filter_strength: p.exp1_filter_strength,
+                    exp2_filter: p.exp2_filter,
+                    exp2_filter_strength: p.exp2_filter_strength,
+                    filter_factor_comp: p.filter_factor_comp,
+                    sandwich_density_balance: p.sandwich_density_balance,
+                    sandwich_base_layers: p.sandwich_base_layers,
+                    darkroom_enlarger_comp_ev: p.darkroom_enlarger_comp_ev,
+                    paper_split_ratio: p.paper_split_ratio,
+                  };
+                }, true)
+              }
             >
               {p.label}
             </button>

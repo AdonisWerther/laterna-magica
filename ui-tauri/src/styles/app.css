@@ -424,7 +424,8 @@
   display: flex;
   flex-direction: column;
   gap: 4.5px;
-  padding-right: 1px;
+  padding-right: 2px;
+  padding-bottom: 8px;
 }
 
 /* Film Module (sheet1 + sheet2) */
@@ -467,7 +468,7 @@
 }
 
 .cat-tab.is-active {
-  color: #fff3da;
+  color: #ffffff;
 }
 
 .cat-tab.is-active::after {
@@ -477,8 +478,8 @@
   right: 4px;
   bottom: -5px;
   height: 1.5px;
-  background: var(--mod-film);
-  box-shadow: 0 0 8px rgba(230, 169, 74, 0.72);
+  background: rgb(var(--m-rgb, 240, 88, 88));
+  box-shadow: 0 0 8px rgba(var(--m-rgb, 240, 88, 88), 0.72);
 }
 
 .search-row {
@@ -560,8 +561,8 @@
 }
 
 .film-tile.is-active .film-tile-thumb {
-  border: 1.5px solid #f4c26c;
-  box-shadow: 0 0 0 1px rgba(244, 194, 108, 0.38), 0 0 14px rgba(230, 169, 74, 0.52);
+  border: 1.5px solid rgb(var(--m-rgb, 240, 88, 88));
+  box-shadow: 0 0 0 1px rgba(var(--m-rgb, 240, 88, 88), 0.36), 0 0 14px rgba(var(--m-rgb, 240, 88, 88), 0.48);
 }
 
 .film-tile-name {
@@ -575,7 +576,7 @@
 }
 
 .film-tile.is-active .film-tile-name {
-  color: #ffe3ad;
+  color: #ffd0d0;
   font-weight: 500;
 }
 
