@@ -40,12 +40,12 @@ interface PackedGeometry {
 }
 
 const PRISM_BANDS: [number, number, number][] = [
-  [236, 38, 86],   // Crimson
-  [244, 96, 70],   // Coral
-  [248, 148, 56],  // Orange
-  [248, 222, 102], // Yellow
-  [234, 168, 198], // Rose
-  [72, 102, 232],  // Cobalt
+  [238, 42, 88],   // Crimson
+  [246, 98, 72],   // Coral
+  [250, 152, 58],  // Orange
+  [250, 224, 106], // Yellow
+  [236, 170, 200], // Rose
+  [76, 108, 236],  // Cobalt
 ];
 
 const BAYER4 = [
@@ -124,10 +124,10 @@ function buildLaternaPoints(): PackedGeometry {
   const topY = bodyCenterY - bh * 0.5;    // -0.35
   const bottomY = bodyCenterY + bh * 0.5; // +0.51
 
-  // 1) Stepped cast-iron base plinth + brushed-brass bevel molding
+  // 1) Stepped cast-iron base plinth + brushed-brass bevel molding (2,800 pts) + 4 ball feet (400 pts)
   const plinthSteps = [
-    { w: 0.90, d: 0.78, y0: bottomY, y1: bottomY + 0.06, n: 340, brassRim: true },
-    { w: 0.98, d: 0.86, y0: bottomY + 0.06, y1: bottomY + 0.115, n: 380, brassRim: false },
+    { w: 0.90, d: 0.78, y0: bottomY, y1: bottomY + 0.06, n: 1400, brassRim: true },
+    { w: 0.98, d: 0.86, y0: bottomY + 0.06, y1: bottomY + 0.115, n: 1400, brassRim: false },
   ];
   for (const st of plinthSteps) {
     for (let i = 0; i < st.n; i++) {
@@ -140,19 +140,18 @@ function buildLaternaPoints(): PackedGeometry {
       else if (face === 2) { x = u * st.w; y = st.y0 + v * (st.y1 - st.y0); z = st.d * 0.5; nz = 1; }
       else if (face === 3) { x = u * st.w; y = st.y0 + v * (st.y1 - st.y0); z = -st.d * 0.5; nz = -1; }
       else { x = u * st.w; y = st.y0; z = (v - 0.5) * st.d; ny = -1; }
-      const isBrass = st.brassRim && (v < 0.35 || Math.abs(u) > 0.45);
+      const isBrass = st.brassRim && (v < 0.36 || Math.abs(u) > 0.45);
       push(
         ox + x, y, z, nx, ny, nz,
-        isBrass ? 222 : 112,
-        isBrass ? 182 : 120,
-        isBrass ? 116 : 138,
+        isBrass ? 228 : 118,
+        isBrass ? 186 : 126,
+        isBrass ? 118 : 144,
         isBrass ? KIND_BRASS : KIND_BODY,
         1.15
       );
     }
   }
 
-  // 4 turned brass ball feet
   const feet: [number, number][] = [
     [-0.41, -0.35],
     [0.41, -0.35],
@@ -160,19 +159,19 @@ function buildLaternaPoints(): PackedGeometry {
     [0.41, 0.35],
   ];
   for (const [fx, fz] of feet) {
-    for (let i = 0; i < 42; i++) {
+    for (let i = 0; i < 100; i++) {
       const th = rand() * Math.PI * 2;
       const ph = Math.acos(2 * rand() - 1);
       const rad = 0.055;
       const nx = Math.sin(ph) * Math.cos(th);
       const ny = Math.cos(ph);
       const nz = Math.sin(ph) * Math.sin(th);
-      push(ox + fx + nx * rad, bottomY + 0.145 + ny * rad * 0.85, fz + nz * rad, nx, ny, nz, 232, 188, 114, KIND_BRASS, 1.2);
+      push(ox + fx + nx * rad, bottomY + 0.145 + ny * rad * 0.85, fz + nz * rad, nx, ny, nz, 236, 192, 118, KIND_BRASS, 1.2);
     }
   }
 
-  // 2) Main lantern iron housing with cornice rails, corner pillars & louvers
-  for (let i = 0; i < 1520; i++) {
+  // 2) Main cast-iron housing with arched mica window cutouts & louvers (7,600 pts)
+  for (let i = 0; i < 7600; i++) {
     const face = Math.floor(rand() * 6);
     const u = rand() - 0.5;
     const v = rand() - 0.5;
@@ -184,7 +183,6 @@ function buildLaternaPoints(): PackedGeometry {
     else if (face === 4) { x = u * bw; y = v * bh; z = bd * 0.5; nz = 1; }
     else { x = u * bw; y = v * bh; z = -bd * 0.5; nz = -1; }
 
-    // Leave arched mica window cutout on ±Z sides for glowing internal flame
     const isSide = face === 4 || face === 5;
     if (isSide) {
       const winX = u * bw;
@@ -193,13 +191,11 @@ function buildLaternaPoints(): PackedGeometry {
         Math.abs(winX) < 0.13 &&
         ((winY > -0.10 && winY < 0.10) || (winY <= -0.10 && winX * winX + (winY + 0.10) * (winY + 0.10) < 0.13 * 0.13));
       if (inArch) {
-        // Glowing warm mica window
-        push(ox + x, bodyCenterY + y, z, nx, ny, nz, 255, 206, 128, KIND_GLOW, 0.72);
+        push(ox + x, bodyCenterY + y, z, nx, ny, nz, 255, 208, 130, KIND_GLOW, 0.72);
         continue;
       }
-      // Subtle lower horizontal ventilation louver bands
-      if (v > 0.25 && v < 0.42 && Math.abs(u) < 0.34 && Math.abs(((v * 34) % 1) - 0.5) < 0.18) {
-        push(ox + x, bodyCenterY + y, z + nz * 0.012, nx, -0.35, nz, 188, 160, 118, KIND_BRASS, 1.05);
+      if (v > 0.25 && v < 0.42 && Math.abs(u) < 0.34 && Math.abs(((v * 34) % 1) - 0.5) < 0.19) {
+        push(ox + x, bodyCenterY + y, z + nz * 0.012, nx, -0.35, nz, 198, 166, 120, KIND_BRASS, 1.05);
         continue;
       }
     }
@@ -207,198 +203,226 @@ function buildLaternaPoints(): PackedGeometry {
     const edge = Math.abs(u) > 0.445 || Math.abs(v) > 0.445;
     push(
       ox + x, bodyCenterY + y, z, nx, ny, nz,
-      edge ? 228 : 138,
-      edge ? 188 : 148,
-      edge ? 122 : 168,
+      edge ? 232 : 142,
+      edge ? 192 : 152,
+      edge ? 124 : 172,
       edge ? KIND_BRASS : KIND_BODY,
       edge ? 1.1 : 1.0
     );
   }
 
-  // Dense brass corner pillars & top/bottom cornice beads
+  // Dense brass corner pillars & cornice rails (900 pts)
   for (let cxIdx = -1; cxIdx <= 1; cxIdx += 2) {
     for (let czIdx = -1; czIdx <= 1; czIdx += 2) {
       const px = ox + cxIdx * (bw * 0.5 + 0.008);
       const pz = czIdx * (bd * 0.5 + 0.008);
-      for (let i = 0; i < 48; i++) {
-        const t = i / 47;
+      for (let i = 0; i < 125; i++) {
+        const t = i / 124;
         const y = topY + t * bh;
-        push(px, y, pz, cxIdx * 0.7, 0, czIdx * 0.7, 236, 194, 122, KIND_BRASS, 1.1);
+        push(px, y, pz, cxIdx * 0.7, 0, czIdx * 0.7, 240, 198, 126, KIND_BRASS, 1.1);
       }
     }
   }
-  for (let side = -1; side <= 1; side += 2) {
-    const zDoor = side * (bd * 0.5 + 0.014);
-    // Arched brass door trim
-    for (let i = 0; i < 72; i++) {
-      const t = i / 71;
-      let ax = 0, ay = 0;
-      if (t < 0.30) {
-        ax = -0.145;
-        ay = bodyCenterY + 0.08 - (t / 0.30) * 0.22;
-      } else if (t < 0.70) {
-        const a = Math.PI + ((t - 0.30) / 0.40) * Math.PI;
-        ax = Math.cos(a) * 0.145;
-        ay = bodyCenterY - 0.14 + Math.sin(a) * 0.145;
-      } else {
-        ax = 0.145;
-        ay = bodyCenterY - 0.14 + ((t - 0.70) / 0.30) * 0.22;
-      }
-      push(ox + ax, ay, zDoor, 0, 0, side, 240, 198, 126, KIND_BRASS, 1.05);
+  for (let rail = 0; rail < 2; rail++) {
+    const ry = rail === 0 ? topY + 0.012 : bottomY - 0.012;
+    for (let i = 0; i < 200; i++) {
+      const s = i % 4;
+      const u = rand() - 0.5;
+      let rx = 0, rz = 0, nx = 0, nz = 0;
+      if (s === 0) { rx = bw * 0.5 + 0.012; rz = u * bd; nx = 1; }
+      else if (s === 1) { rx = -(bw * 0.5 + 0.012); rz = u * bd; nx = -1; }
+      else if (s === 2) { rx = u * bw; rz = bd * 0.5 + 0.012; nz = 1; }
+      else { rx = u * bw; rz = -(bd * 0.5 + 0.012); nz = -1; }
+      push(ox + rx, ry, rz, nx, rail === 0 ? -0.35 : 0.35, nz, 244, 202, 130, KIND_BRASS, 1.1);
     }
   }
 
-  // Internal glowing amber flame core visible from side windows
-  for (let i = 0; i < 150; i++) {
+  // Double-line arched brass door trim & latch knobs (700 pts)
+  for (let side = -1; side <= 1; side += 2) {
+    const zDoor = side * (bd * 0.5 + 0.015);
+    for (let ring = 0; ring < 2; ring++) {
+      const rad = ring === 0 ? 0.140 : 0.158;
+      for (let i = 0; i < 155; i++) {
+        const t = i / 154;
+        let ax = 0, ay = 0;
+        if (t < 0.30) {
+          ax = -rad;
+          ay = bodyCenterY + 0.08 - (t / 0.30) * 0.22;
+        } else if (t < 0.70) {
+          const a = Math.PI + ((t - 0.30) / 0.40) * Math.PI;
+          ax = Math.cos(a) * rad;
+          ay = bodyCenterY - 0.14 + Math.sin(a) * rad;
+        } else {
+          ax = rad;
+          ay = bodyCenterY - 0.14 + ((t - 0.70) / 0.30) * 0.22;
+        }
+        push(ox + ax, ay, zDoor, 0, 0, side, 244, 202, 130, KIND_BRASS, 1.05);
+      }
+    }
+    // Small brass door latch knob
+    for (let i = 0; i < 40; i++) {
+      const th = rand() * Math.PI * 2;
+      const ph = Math.acos(2 * rand() - 1);
+      const r = 0.022;
+      push(
+        ox + 0.185 + Math.sin(ph) * Math.cos(th) * r,
+        bodyCenterY + 0.02 + Math.cos(ph) * r,
+        zDoor + side * 0.012 + Math.sin(ph) * Math.sin(th) * r,
+        0, 0, side, 250, 214, 142, KIND_BRASS, 1.0
+      );
+    }
+  }
+
+  // Internal glowing amber flame core (600 pts)
+  for (let i = 0; i < 600; i++) {
     const ang = rand() * Math.PI * 2;
     const t = rand();
-    const r = (1 - t * 0.65) * 0.10 * Math.sqrt(rand());
+    const r = (1 - t * 0.65) * 0.105 * Math.sqrt(rand());
     push(
       ox + Math.cos(ang) * r,
-      bodyCenterY + 0.03 - t * 0.20,
+      bodyCenterY + 0.04 - t * 0.22,
       Math.sin(ang) * r,
       Math.cos(ang), -0.2, Math.sin(ang),
-      255, Math.round(232 - t * 44), Math.round(166 - t * 65),
+      255, Math.round(234 - t * 44), Math.round(170 - t * 68),
       KIND_GLOW,
       0.55
     );
   }
 
-  // 3) Sculpted chimney stack: fluted collar, tapered flue, vent slots, domed hood & brass finial
-  for (let i = 0; i < 180; i++) {
+  // 3) Sculpted chimney stack: fluted collar (900) + ribbed flue (1,900) + domed hood (1,500) + finial (300)
+  for (let i = 0; i < 900; i++) {
     const ang = rand() * Math.PI * 2;
     const t = rand();
-    const flute = Math.sin(ang * 10) * 0.014;
+    const flute = Math.sin(ang * 10) * 0.015;
     const r = 0.265 - t * 0.045 + flute;
     const y = topY - t * 0.10;
-    push(ox + Math.cos(ang) * r, y, Math.sin(ang) * r, Math.cos(ang), -0.2, Math.sin(ang), 232, 188, 118, KIND_BRASS, 1.05);
+    push(ox + Math.cos(ang) * r, y, Math.sin(ang) * r, Math.cos(ang), -0.2, Math.sin(ang), 236, 192, 120, KIND_BRASS, 1.05);
   }
-  for (let i = 0; i < 420; i++) {
+  for (let i = 0; i < 1900; i++) {
     const ang = rand() * Math.PI * 2;
     const t = rand();
-    const rib = Math.abs(t - 0.55) < 0.04 ? 0.025 : 0;
+    const rib = Math.abs(t - 0.55) < 0.045 ? 0.026 : 0;
     const r = 0.215 - t * 0.048 + rib;
     const y = topY - 0.10 - t * 0.29;
-    const isBand = rib > 0 || t > 0.88;
+    const isBand = rib > 0 || t > 0.87;
     push(
       ox + Math.cos(ang) * r, y, Math.sin(ang) * r,
       Math.cos(ang), -0.1, Math.sin(ang),
-      isBand ? 236 : 162, isBand ? 194 : 168, isBand ? 124 : 184,
+      isBand ? 240 : 164, isBand ? 198 : 170, isBand ? 128 : 186,
       isBand ? KIND_BRASS : KIND_BODY,
       0.95
     );
   }
-  // Flared domed heat-baffle hood
-  for (let i = 0; i < 290; i++) {
+  for (let i = 0; i < 1500; i++) {
     const ang = rand() * Math.PI * 2;
     const t = rand();
     const r = t < 0.55
       ? 0.175 + Math.sin((t / 0.55) * Math.PI * 0.5) * 0.145
       : 0.32 * Math.cos(((t - 0.55) / 0.45) * Math.PI * 0.46);
     const y = topY - 0.37 - (t < 0.55 ? t * 0.05 : 0.028 + (t - 0.55) * 0.24);
-    const isRim = t > 0.45 && t < 0.62;
+    const isRim = t > 0.44 && t < 0.63;
     push(
       ox + Math.cos(ang) * r, y, Math.sin(ang) * r,
       Math.cos(ang) * 0.7, t > 0.55 ? -0.7 : 0.3, Math.sin(ang) * 0.7,
-      isRim ? 242 : 206, isRim ? 198 : 178, isRim ? 124 : 134,
+      isRim ? 246 : 210, isRim ? 202 : 182, isRim ? 128 : 138,
       KIND_BRASS,
       0.9
     );
   }
-  // Top brass finial ball
-  for (let i = 0; i < 55; i++) {
+  for (let i = 0; i < 300; i++) {
     const th = rand() * Math.PI * 2;
     const ph = Math.acos(2 * rand() - 1);
     const rad = 0.048;
     const nx = Math.sin(ph) * Math.cos(th);
     const ny = Math.cos(ph);
     const nz = Math.sin(ph) * Math.sin(th);
-    push(ox + nx * rad, topY - 0.525 + ny * rad, nz * rad, nx, ny, nz, 250, 212, 142, KIND_BRASS, 0.85);
+    push(ox + nx * rad, topY - 0.525 + ny * rad, nz * rad, nx, ny, nz, 252, 214, 146, KIND_BRASS, 0.85);
   }
 
-  // 4) Rear curved C-scroll brass handle
-  for (let i = 0; i < 165; i++) {
-    const t = i / 164;
+  // 4) Rear curved C-scroll brass handle (750 pts)
+  for (let i = 0; i < 750; i++) {
+    const t = i / 749;
     const a = (t - 0.5) * Math.PI * 1.15;
-    const ring = (rand() - 0.5) * 0.032;
+    const tubeAng = rand() * Math.PI * 2;
+    const tubeR = 0.022;
     const rMain = 0.19;
-    const x = ox - bw * 0.5 - rMain * Math.cos(a);
-    const y = bodyCenterY - 0.02 + 0.30 * Math.sin(a);
-    const z = ring;
-    push(x, y, z, -Math.cos(a), Math.sin(a), rand() - 0.5, 232, 188, 118, KIND_BRASS, 0.95);
+    const cxH = ox - bw * 0.5 - rMain * Math.cos(a);
+    const cyH = bodyCenterY - 0.02 + 0.30 * Math.sin(a);
+    const nx = -Math.cos(a) * Math.cos(tubeAng);
+    const ny = Math.sin(a) * Math.cos(tubeAng);
+    const nz = Math.sin(tubeAng);
+    push(cxH + nx * tubeR, cyH + ny * tubeR, nz * tubeR, nx, ny, nz, 236, 192, 122, KIND_BRASS, 0.95);
   }
 
-  // 5) Brass slide carrier (Bildbühne) between housing and projection lens
+  // 5) Brass slide carrier (Bildbühne) with illuminated slide center (1,450 pts)
   const carrierX = ox + bw * 0.5 + 0.085;
-  for (let i = 0; i < 240; i++) {
+  for (let i = 0; i < 1450; i++) {
     const u = rand() - 0.5;
     const v = rand() - 0.5;
-    const frameEdge = Math.abs(u) > 0.32 || Math.abs(v) > 0.36;
-    const x = carrierX + (rand() - 0.5) * 0.055;
+    const frameEdge = Math.abs(u) > 0.31 || Math.abs(v) > 0.35;
+    const x = carrierX + (rand() - 0.5) * 0.056;
     const y = bodyCenterY - 0.02 + v * 0.52;
     const z = u * 0.54;
     push(
       x, y, z,
-      0.2, v > 0.36 ? -0.8 : 0.0, u > 0 ? 0.6 : -0.6,
-      frameEdge ? 236 : 252,
-      frameEdge ? 194 : 230,
-      frameEdge ? 122 : 184,
+      frameEdge ? 0.35 : 0.95, v > 0.35 ? -0.7 : 0.0, u > 0 ? 0.55 : -0.55,
+      frameEdge ? 240 : 254,
+      frameEdge ? 198 : 232,
+      frameEdge ? 124 : 186,
       frameEdge ? KIND_BRASS : KIND_GLOW,
       frameEdge ? 1.0 : 0.8
     );
   }
 
-  // 6) 3-stage telescoping brass projection lens barrel + knurled rings + side focus knob
+  // 6) 3-stage telescoping brass projection lens barrel (3,400) + knob (400) + objective disc (1,200)
   const barrelStart = ox + bw * 0.5 + 0.11;
   const barrelLen = 0.56;
-  for (let i = 0; i < 720; i++) {
+  for (let i = 0; i < 3400; i++) {
     const ang = rand() * Math.PI * 2;
     const t = rand();
     let r = 0.28;
     let isKnurl = false;
     if (t < 0.34) {
       r = 0.295;
-      isKnurl = t > 0.26;
+      isKnurl = t > 0.255;
     } else if (t < 0.72) {
       r = 0.228;
-      isKnurl = t > 0.50 && t < 0.57;
+      isKnurl = t > 0.495 && t < 0.575;
     } else {
-      r = 0.242 + (t - 0.72) * 0.14; // Flared front bezel
+      r = 0.242 + (t - 0.72) * 0.145;
       isKnurl = t > 0.86;
     }
     if (isKnurl) {
-      r += Math.sin(ang * 24) * 0.011;
+      r += Math.sin(ang * 26) * 0.012;
     }
     const x = barrelStart + t * barrelLen;
     push(
       x, bodyCenterY - 0.02 + Math.cos(ang) * r, Math.sin(ang) * r,
-      isKnurl ? 0.3 : 0.2, Math.cos(ang), Math.sin(ang),
-      t > 0.84 ? 250 : isKnurl ? 242 : 226,
-      t > 0.84 ? 216 : isKnurl ? 202 : 182,
-      t > 0.84 ? 148 : isKnurl ? 132 : 110,
+      isKnurl ? 0.28 : 0.18, Math.cos(ang), Math.sin(ang),
+      t > 0.84 ? 252 : isKnurl ? 246 : 230,
+      t > 0.84 ? 218 : isKnurl ? 206 : 186,
+      t > 0.84 ? 150 : isKnurl ? 136 : 112,
       KIND_BRASS,
       0.95
     );
   }
 
-  // Side rack-and-pinion brass focus knob on +Z side of barrel
   const knobX = barrelStart + 0.29;
-  for (let i = 0; i < 85; i++) {
+  for (let i = 0; i < 400; i++) {
     const ang = rand() * Math.PI * 2;
     const t = rand();
-    const r = t < 0.55 ? 0.024 : 0.068;
+    const r = t < 0.55 ? 0.024 : 0.068 + Math.sin(ang * 16) * 0.004;
     push(
       knobX + Math.cos(ang) * r,
       bodyCenterY - 0.02 + Math.sin(ang) * r,
       0.225 + t * 0.12,
       Math.cos(ang) * 0.6, Math.sin(ang) * 0.6, 0.8,
-      244, 204, 134, KIND_BRASS, 0.9
+      246, 206, 136, KIND_BRASS, 0.9
     );
   }
 
-  // Bright convex glass objective disc
   const lensX = barrelStart + barrelLen + 0.01;
-  for (let i = 0; i < 290; i++) {
+  for (let i = 0; i < 1200; i++) {
     const ang = rand() * Math.PI * 2;
     const rr = Math.sqrt(rand());
     const r = rr * 0.215;
@@ -408,28 +432,28 @@ function buildLaternaPoints(): PackedGeometry {
       bodyCenterY - 0.02 + Math.cos(ang) * r,
       Math.sin(ang) * r,
       0.9, Math.cos(ang) * rr * 0.4, Math.sin(ang) * rr * 0.4,
-      255, Math.round(244 - rr * 14), Math.round(216 - rr * 28),
+      255, Math.round(246 - rr * 14), Math.round(218 - rr * 28),
       KIND_GLOW,
       0.7
     );
   }
 
-  // 7) Volumetric 6-band Prism Rainbow Light Fan emerging from objective lens
-  for (let i = 0; i < 1260; i++) {
+  // 7) Lush volumetric 6-band Prism Rainbow Light Fan (6,200 pts)
+  for (let i = 0; i < 6200; i++) {
     const bandIdx = i % PRISM_BANDS.length;
     const bandCenter = (bandIdx - 2.5) / 2.65;
-    // Denser near the objective, airy spectral motes farther out
     const u = rand();
-    const dist = 0.05 + Math.pow(u, 0.82) * 1.48;
-    const spreadY = bandCenter * (0.09 + dist * 0.50) + (rand() - 0.5) * (0.032 + dist * 0.048);
-    const spreadZ = (rand() - 0.5) * (0.05 + dist * 0.34);
+    const dist = 0.04 + Math.pow(u, 0.78) * 1.54;
+    const tightBand = rand() < 0.78 ? 0.028 + dist * 0.036 : 0.055 + dist * 0.085;
+    const spreadY = bandCenter * (0.085 + dist * 0.52) + (rand() - 0.5) * tightBand;
+    const spreadZ = (rand() - 0.5) * (0.045 + dist * 0.30);
     const [br, bg, bb] = PRISM_BANDS[bandIdx];
-    const fade = Math.max(0.76, 1.0 - dist * 0.14);
+    const fade = Math.max(0.80, 1.02 - dist * 0.12);
     push(
       lensX + 0.03 + dist,
       bodyCenterY - 0.02 + spreadY,
       spreadZ,
-      0.55, 0.15, 0.8,
+      0.55, 0.15, -0.8,
       Math.min(255, Math.round(br * fade + 16)),
       Math.min(255, Math.round(bg * fade + 16)),
       Math.min(255, Math.round(bb * fade + 16)),
@@ -463,7 +487,7 @@ function buildRolleiflexPoints(): PackedGeometry {
   const bw = 0.76;
   const bh = 1.04;
   const bd = 0.70;
-  for (let i = 0; i < 1900; i++) {
+  for (let i = 0; i < 8600; i++) {
     const face = Math.floor(rand() * 6);
     const u = rand() - 0.5;
     const v = rand() - 0.5;
@@ -477,14 +501,13 @@ function buildRolleiflexPoints(): PackedGeometry {
     const chrome = Math.abs(u) > 0.44 || Math.abs(v) > 0.45;
     push(
       x, y + 0.14, z, nx, ny, nz,
-      chrome ? 224 : 118, chrome ? 230 : 124, chrome ? 242 : 140,
+      chrome ? 226 : 122, chrome ? 232 : 128, chrome ? 244 : 146,
       chrome ? KIND_BRASS : KIND_BODY, chrome ? 1.1 : 1.0
     );
   }
 
-  // Open waist-level finder hood
   const hw = 0.68, hh = 0.36, hd = 0.60;
-  for (let i = 0; i < 560; i++) {
+  for (let i = 0; i < 2600; i++) {
     const face = Math.floor(rand() * 4);
     const u = rand() - 0.5;
     const v = rand() - 0.5;
@@ -493,25 +516,24 @@ function buildRolleiflexPoints(): PackedGeometry {
     else if (face === 1) { x = -hw * 0.5; z = u * hd; nx = -1; }
     else if (face === 2) { x = u * hw; z = hd * 0.5; nz = 1; }
     else { x = u * hw; z = -hd * 0.5; nz = -1; }
-    push(x, -0.38 - (v + 0.5) * hh, z, nx, -0.2, nz, 210, 218, 232, KIND_BRASS, 1.0);
+    push(x, -0.38 - (v + 0.5) * hh, z, nx, -0.2, nz, 212, 220, 236, KIND_BRASS, 1.0);
   }
 
-  // Twin stacked lenses pointing +Z
   const lensCenters = [-0.08, 0.36];
   for (let li = 0; li < lensCenters.length; li++) {
     const ly = lensCenters[li];
     const rad = li === 0 ? 0.195 : 0.215;
-    for (let i = 0; i < 420; i++) {
+    for (let i = 0; i < 1600; i++) {
       const ang = rand() * Math.PI * 2;
       const t = rand();
       push(
         Math.cos(ang) * rad, ly + Math.sin(ang) * rad, bd * 0.5 + t * 0.26,
         Math.cos(ang), Math.sin(ang), 0.25,
-        t > 0.72 ? 242 : 188, t > 0.72 ? 246 : 196, t > 0.72 ? 252 : 210,
+        t > 0.72 ? 244 : 190, t > 0.72 ? 248 : 198, t > 0.72 ? 252 : 212,
         KIND_LENS, 0.95
       );
     }
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < 700; i++) {
       const ang = rand() * Math.PI * 2;
       const r = Math.sqrt(rand()) * (rad * 0.80);
       const band = PRISM_BANDS[(i + li * 2) % PRISM_BANDS.length];
@@ -526,24 +548,22 @@ function buildRolleiflexPoints(): PackedGeometry {
     }
   }
 
-  // Side focus knob
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 700; i++) {
     const ang = rand() * Math.PI * 2;
     const t = rand();
-    push(bw * 0.5 + t * 0.16, 0.16 + Math.cos(ang) * 0.19, Math.sin(ang) * 0.19, 0.5, Math.cos(ang), Math.sin(ang), 232, 198, 146, KIND_BRASS, 1.0);
+    push(bw * 0.5 + t * 0.16, 0.16 + Math.cos(ang) * 0.19, Math.sin(ang) * 0.19, 0.5, Math.cos(ang), Math.sin(ang), 234, 200, 148, KIND_BRASS, 1.0);
   }
 
-  // Diagonal prism flare emerging from lower taking lens
-  for (let i = 0; i < 820; i++) {
+  for (let i = 0; i < 3500; i++) {
     const bIdx = i % PRISM_BANDS.length;
     const bOff = (bIdx - 2.5) / 2.8;
-    const dist = 0.08 + Math.pow(rand(), 0.85) * 1.05;
+    const dist = 0.08 + Math.pow(rand(), 0.82) * 1.12;
     const [br, bg, bb] = PRISM_BANDS[bIdx];
     push(
-      dist * 0.55 + bOff * 0.22 + (rand() - 0.5) * 0.05,
+      dist * 0.55 + bOff * 0.22 + (rand() - 0.5) * 0.045,
       0.36 + bOff * (0.12 + dist * 0.34),
       bd * 0.5 + 0.28 + dist * 0.74,
-      0.4, 0.2, 0.8,
+      0.4, 0.2, -0.8,
       br, bg, bb, KIND_PRISM, 0.52 + rand() * 0.48
     );
   }
@@ -584,7 +604,6 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
     const n = geom.count;
     const { px, py, pz, nx, ny, nz, colR, colG, colB, kind, mass } = geom;
 
-    // Pre-allocated typed arrays for zero-GC physics + O(N) bucket depth sort
     const dispX = new Float32Array(n);
     const dispY = new Float32Array(n);
     const velX = new Float32Array(n);
@@ -596,32 +615,54 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
     const bucketHead = new Int32Array(DEPTH_BUCKETS);
     const nextIdx = new Int32Array(n);
 
-    // Pre-compute static RGB string lookup for speed (no per-particle template allocations unless brightened)
+    // Pre-computed CSS RGB strings for ASCII fallback
     const baseRgb = new Array<string>(n);
     for (let i = 0; i < n; i++) {
       baseRgb[i] = `rgb(${colR[i]},${colG[i]},${colB[i]})`;
     }
 
+    // Reusable offscreen ImageData buffer for fast direct pixel rasterization
+    const offCanvas = document.createElement("canvas");
+    const offCtx = offCanvas.getContext("2d");
+    let imgData: ImageData | null = null;
+    let buf8: Uint8ClampedArray | null = null;
+    let buf32: Uint32Array | null = null;
+    let bufW = 0;
+    let bufH = 0;
+
     let rafId = 0;
-    let angle = -0.35;
+    let angle = -0.45;
     let last = performance.now();
 
     const draw = (now: number) => {
       const dt = Math.min(0.033, Math.max(0.001, (now - last) / 1000));
       last = now;
       // Autonomous continuous rotation — completely independent of mouse movement
-      angle += dt * 0.42;
+      angle += dt * 0.40;
 
       const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const cw = Math.max(240, Math.round(rect.width));
       const ch = Math.max(180, Math.round(rect.height));
-      if (canvas.width !== cw * dpr || canvas.height !== ch * dpr) {
-        canvas.width = cw * dpr;
-        canvas.height = ch * dpr;
+      if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
+        canvas.width = Math.round(cw * dpr);
+        canvas.height = Math.round(ch * dpr);
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cw, ch);
+
+      const renderScale = Math.min(window.devicePixelRatio || 1, 1.5);
+      const rw = Math.max(240, Math.round(cw * renderScale));
+      const rh = Math.max(180, Math.round(ch * renderScale));
+      if (offCtx && (bufW !== rw || bufH !== rh || !imgData)) {
+        bufW = rw;
+        bufH = rh;
+        offCanvas.width = rw;
+        offCanvas.height = rh;
+        imgData = offCtx.createImageData(rw, rh);
+        buf8 = imgData.data;
+        buf32 = new Uint32Array(buf8.buffer);
+      }
 
       const rotY = angle;
       const rotX = -0.14 + Math.sin(angle * 0.55) * 0.06;
@@ -636,7 +677,7 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
       const cy = ch * 0.42;
       const boost = hoveredRef.current ? 1.12 : 1.0;
 
-      // Ambient prism glow behind the giant Laterna Magica
+      // Subtle ambient prism bloom behind the lantern
       const radGrad = ctx.createRadialGradient(
         cx,
         cy,
@@ -645,15 +686,15 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
         cy,
         Math.min(cw, ch) * 0.52
       );
-      radGrad.addColorStop(0, "rgba(245, 168, 92, 0.11)");
-      radGrad.addColorStop(0.5, "rgba(86, 106, 224, 0.05)");
+      radGrad.addColorStop(0, "rgba(245, 168, 92, 0.12)");
+      radGrad.addColorStop(0.5, "rgba(86, 106, 224, 0.055)");
       radGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = radGrad;
       ctx.fillRect(0, 0, cw, ch);
 
       // Decay cursor velocity smoothly so sweeping gives an organic gravitational wake
       const cur = cursorRef.current;
-      const velDecay = Math.exp(-9.0 * dt);
+      const velDecay = Math.exp(-8.5 * dt);
       cur.vx *= velDecay;
       cur.vy *= velDecay;
       const mx = cur.x;
@@ -661,10 +702,10 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
       const mActive = cur.active;
       const mvx = cur.vx;
       const mvy = cur.vy;
-      const influenceR = Math.max(125, Math.min(cw, ch) * 0.24);
+      const influenceR = Math.max(135, Math.min(cw, ch) * 0.25);
       const influenceR2 = influenceR * influenceR;
-      const damp = Math.exp(-4.4 * dt);
-      const maxDisp = 220;
+      const damp = Math.exp(-4.2 * dt);
+      const maxDisp = 230;
       const maxDisp2 = maxDisp * maxDisp;
 
       bucketHead.fill(-1);
@@ -687,13 +728,12 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
         const ny2 = ny[i] * cosX - nz1 * sinX;
         const nz2 = ny[i] * sinX + nz1 * cosX;
 
+        const k = kind[i];
         const depth = camZ + z2;
         const persp = fov / Math.max(0.65, depth);
         const tx = cx + x1 * persp;
         const ty = cy + y2 * persp;
 
-        // Per-particle spring + cursor mass/gravity lensing perturbation
-        const k = kind[i];
         const m = mass[i];
         let dx = dispX[i];
         let dy = dispY[i];
@@ -717,19 +757,16 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
             const invMass = 1 / m;
 
             // Plummer-softened gravity pull + orbital slingshot swirl + core lensing deflection
-            const softPull = (2100 * dist) / (d2 + 1250);
-            const swirl = 720 * falloff * (k === KIND_PRISM ? 1.25 : 0.85);
+            const softPull = (3200 * dist) / (d2 + 1100);
+            const swirl = 1150 * falloff * (k === KIND_PRISM ? 1.25 : 0.9);
             const pullStrength = softPull * falloff;
-
-            // Gently bend particles around the cursor core (< 48 px) instead of collapsing to a dot
-            const coreDeflect = dist < 48 ? ((48 - dist) / 48) * 1850 : 0;
+            const coreDeflect = dist < 54 ? ((54 - dist) / 54) * 2600 : 0;
 
             ax += (-ux * pullStrength - uy * swirl + ux * coreDeflect) * invMass;
             ay += (-uy * pullStrength + ux * swirl + uy * coreDeflect) * invMass;
 
-            // Cursor momentum wake scatters particles as you sweep across the lantern
-            ax += mvx * 1.45 * falloff * invMass;
-            ay += mvy * 1.45 * falloff * invMass;
+            ax += mvx * 2.1 * falloff * invMass;
+            ay += mvy * 2.1 * falloff * invMass;
           }
         }
 
@@ -752,20 +789,23 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
         velX[i] = vx;
         velY[i] = vy;
 
-        const sx = tx + dx;
-        const sy = ty + dy;
-        projX[i] = sx;
-        projY[i] = sy;
+        // Back-face cull opaque lantern shells (camera looks along +Z; front-facing normals have nz2 < 0)
+        if ((k === KIND_BODY || k === KIND_BRASS || k === KIND_LENS) && nz2 > 0.14) {
+          continue;
+        }
+
+        projX[i] = tx + dx;
+        projY[i] = ty + dy;
         projZ[i] = z2;
 
-        const ndl = Math.max(0, nx1 * 0.52 + ny2 * -0.44 + nz2 * 0.72);
+        // Key light aligned with front-facing -Z normals so front faces are richly lit
+        const ndl = Math.max(0, nx1 * 0.45 + ny2 * -0.45 - nz2 * 0.76);
         const lum =
           k === KIND_GLOW || k === KIND_PRISM
-            ? Math.min(1, (0.74 + ndl * 0.26) * boost)
-            : Math.min(1, (0.28 + ndl * 0.72) * boost);
+            ? Math.min(1, (0.76 + ndl * 0.24) * boost)
+            : Math.min(1, (0.30 + ndl * 0.70) * boost);
         projLum[i] = lum;
 
-        // O(1) linked-list depth bucket insertion (far -> near)
         let b = Math.floor((zMax - z2) * zSpanInv);
         if (b < 0) b = 0;
         else if (b >= DEPTH_BUCKETS) b = DEPTH_BUCKETS - 1;
@@ -776,13 +816,15 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
       if (mode === "ascii") {
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
+        const step = 5;
         for (let b = 0; b < DEPTH_BUCKETS; b++) {
           for (let i = bucketHead[b]; i !== -1; i = nextIdx[i]) {
+            if (i % step !== 0) continue;
             const k = kind[i];
             const z2 = projZ[i];
             const lum = projLum[i];
             const spd = Math.hypot(velX[i], velY[i]);
-            const depthAlpha = Math.min(1, Math.max(0.24, 0.80 - z2 * 0.24));
+            const depthAlpha = Math.min(1, Math.max(0.24, 0.82 - z2 * 0.24));
             const charIdx = Math.min(
               ASCII_RAMP.length - 1,
               Math.max(1, Math.floor(lum * (ASCII_RAMP.length - 1)))
@@ -796,42 +838,82 @@ export function LaternaHero3D({ hovered, t }: LaternaHero3DProps) {
           }
         }
         ctx.globalAlpha = 1;
-      } else {
+      } else if (offCtx && imgData && buf8 && buf32) {
+        buf32.fill(0);
+        const wMax = bufW - 1;
+        const hMax = bufH - 1;
+
         for (let b = 0; b < DEPTH_BUCKETS; b++) {
           for (let i = bucketHead[b]; i !== -1; i = nextIdx[i]) {
             const k = kind[i];
-            const sx = projX[i];
-            const sy = projY[i];
-            const z2 = projZ[i];
+            const ix = Math.round(projX[i] * renderScale);
+            const iy = Math.round(projY[i] * renderScale);
+            if (ix < 0 || ix > wMax || iy < 0 || iy > hMax) continue;
+
             const lum = projLum[i];
+            const bVal = BAYER4[iy & 3][ix & 3] * 0.0625;
+            if (k === KIND_BODY && lum < bVal * 0.62) continue;
+            if (k === KIND_BRASS && lum < bVal * 0.22) continue;
+            if (k === KIND_PRISM && 0.72 < bVal * 0.45) continue;
 
-            if (k === KIND_BODY) {
-              const bx = Math.abs(Math.floor(sx / 1.5)) & 3;
-              const by = Math.abs(Math.floor(sy / 1.5)) & 3;
-              const bVal = BAYER4[by][bx] * 0.0625;
-              if (lum < bVal * 0.68) continue;
+            const spd2 = velX[i] * velX[i] + velY[i] * velY[i];
+            const speedBoost = spd2 > 1600 ? Math.min(1, Math.sqrt(spd2) / 420) : 0;
+
+            const isLuminous = k === KIND_PRISM || k === KIND_GLOW;
+            const alphaF = isLuminous
+              ? Math.min(0.98, (k === KIND_GLOW ? 0.88 : 0.76) + speedBoost * 0.20)
+              : Math.min(0.98, 0.52 + lum * 0.46 + speedBoost * 0.18);
+
+            // Shade body/brass slightly by key light for sculpted depth
+            const shade = isLuminous ? 1.0 : 0.58 + lum * 0.52;
+            const sr = Math.min(255, Math.round(colR[i] * shade + speedBoost * 24));
+            const sg = Math.min(255, Math.round(colG[i] * shade + speedBoost * 24));
+            const sb = Math.min(255, Math.round(colB[i] * shade + speedBoost * 24));
+            const invA = 1 - alphaF;
+            const a255 = Math.round(alphaF * 255);
+
+            // Crisp 1x1 for fine body/dust, 2x2 for front-lit brass highlights, glow, intense prism & perturbed motes
+            const isDouble =
+              k === KIND_GLOW ||
+              speedBoost > 0.25 ||
+              (k === KIND_BRASS && lum > 0.62) ||
+              (k === KIND_PRISM && (i & 3) === 0);
+
+            const drawPx = (pxi: number, pyi: number) => {
+              if (pxi < 0 || pxi > wMax || pyi < 0 || pyi > hMax) return;
+              const o = (pyi * bufW + pxi) << 2;
+              const da = buf8![o + 3];
+              if (da === 0) {
+                buf8![o] = sr;
+                buf8![o + 1] = sg;
+                buf8![o + 2] = sb;
+                buf8![o + 3] = a255;
+              } else if (isLuminous) {
+                // Luminous additive-tinted blend on unpremultiplied ImageData
+                buf8![o] = Math.min(255, buf8![o] + Math.round(sr * alphaF * 0.52));
+                buf8![o + 1] = Math.min(255, buf8![o + 1] + Math.round(sg * alphaF * 0.52));
+                buf8![o + 2] = Math.min(255, buf8![o + 2] + Math.round(sb * alphaF * 0.52));
+                buf8![o + 3] = Math.min(255, da + Math.round((255 - da) * alphaF * 0.85));
+              } else {
+                buf8![o] = Math.round(buf8![o] * invA + sr * alphaF);
+                buf8![o + 1] = Math.round(buf8![o + 1] * invA + sg * alphaF);
+                buf8![o + 2] = Math.round(buf8![o + 2] * invA + sb * alphaF);
+                buf8![o + 3] = Math.min(255, da + Math.round((255 - da) * alphaF));
+              }
+            };
+
+            drawPx(ix, iy);
+            if (isDouble) {
+              drawPx(ix + 1, iy);
+              drawPx(ix, iy + 1);
+              drawPx(ix + 1, iy + 1);
             }
-
-            const speedBoost = Math.min(1, Math.hypot(velX[i], velY[i]) / 420);
-            const depthScale = Math.max(0.78, Math.min(1.22, 1.02 - z2 * 0.16));
-            const baseSz =
-              k === KIND_GLOW
-                ? 1.70
-                : k === KIND_BRASS
-                ? 1.45
-                : k === KIND_PRISM
-                ? 1.40
-                : k === KIND_LENS
-                ? 1.40
-                : 1.30;
-            const sz = (baseSz + speedBoost * 0.25) * depthScale;
-            const alphaBase = k === KIND_PRISM ? 0.68 : k === KIND_GLOW ? 0.86 : 0.44 + lum * 0.50;
-            ctx.globalAlpha = Math.min(0.98, alphaBase + speedBoost * 0.22);
-            ctx.fillStyle = baseRgb[i];
-            ctx.fillRect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
           }
         }
-        ctx.globalAlpha = 1;
+
+        offCtx.putImageData(imgData, 0, 0);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(offCanvas, 0, 0, cw, ch);
       }
 
       rafId = requestAnimationFrame(draw);
