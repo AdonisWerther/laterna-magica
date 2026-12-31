@@ -253,9 +253,7 @@ export function CanvasStage({
     return (
       <div className="canvas-stage" ref={stageRef}>
         <div
-          className="glass-panel empty-drop-card"
-          style={{ width: 520, maxWidth: "94%", padding: "18px 24px 26px", gap: 10 }}
-          onClick={onOpenMedia}
+          className="glass-panel empty-hero-stage"
           onMouseEnter={() => setHeroHovered(true)}
           onMouseLeave={() => setHeroHovered(false)}
           onDragOver={(e) => {
@@ -265,13 +263,17 @@ export function CanvasStage({
           onDragLeave={() => setHeroHovered(false)}
         >
           <LaternaHero3D hovered={heroHovered} t={t} />
-          <div className="empty-drop-title">{t("canvas.empty_title", "Foto oder Video öffnen")}</div>
-          <div className="empty-drop-sub" style={{ maxWidth: 420 }}>
-            RAW · HEIC · AVIF · JXL · EXR · JPG · PNG · TIFF · Video · bis 100 MP
+          <div className="empty-hero-cta" onClick={onOpenMedia}>
+            <div className="empty-drop-title" style={{ fontSize: 14.5 }}>
+              {t("canvas.empty_title", "Foto oder Video öffnen")}
+            </div>
+            <div className="empty-drop-sub" style={{ fontSize: 11.5, maxWidth: 420 }}>
+              RAW · HEIC · AVIF · JXL · EXR · JPG · PNG · TIFF · Video · bis 100 MP
+            </div>
+            <button type="button" className="glass-export-btn" style={{ marginTop: 4, height: 28, fontSize: 12 }}>
+              {t("topbar.open_media", "Medien öffnen…")}
+            </button>
           </div>
-          <button type="button" className="glass-export-btn" style={{ marginTop: 4 }}>
-            {t("topbar.open_media", "Medien öffnen…")}
-          </button>
         </div>
       </div>
     );
