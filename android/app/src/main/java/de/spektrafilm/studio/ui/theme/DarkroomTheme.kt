@@ -61,6 +61,21 @@ fun DarkroomPalette.elevatedSurface(options: TactileDisplayOptions): Color =
 fun DarkroomPalette.glassBorder(options: TactileDisplayOptions): Color =
     if (options.glassUi) Color.White.copy(alpha = 0.14f) else border
 
+/** Per-tab Rainbow smoked-glass accents synchronized with Laterna Magica Desktop v1.2.0. */
+object RainbowTabAccents {
+    val Film = Color(0xFFF05858)
+    val Optics = Color(0xFFF58C38)
+    val Grain = Color(0xFFEEC444)
+    val Match = Color(0xFF8ED648)
+    val Double = Color(0xFF2ECC98)
+    val Darkroom = Color(0xFFE86F51)
+    val Frame = Color(0xFF2CC6EE)
+    val Scanner = Color(0xFF7D9BF2)
+    val Defects = Color(0xFFA662F6)
+    val Lut = Color(0xFFEE5EA2)
+    val Setup = Color(0xFF9AA8BC)
+}
+
 object StudioPalettes {
     val LaternaTactile = DarkroomPalette(
         id = "laterna_tactile",

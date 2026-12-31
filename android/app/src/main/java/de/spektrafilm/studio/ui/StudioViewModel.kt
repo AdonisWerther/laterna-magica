@@ -34,6 +34,12 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
+data class RgbHistogramData(
+    val r: FloatArray,
+    val g: FloatArray,
+    val b: FloatArray
+)
+
 enum class AndroidStudioTab(val key: String) {
     Film("tab.film"),
     Match("tab.match"),
@@ -93,8 +99,11 @@ data class StudioUiState(
     val secondExposureCachedPath: String? = null,
     val secondExposureThumbBitmap: Bitmap? = null,
     val showS9LutDialog: Boolean = false,
-    val s9ExportSpace: String = "vlog",
+    val s9ExportSpace: String = "v_log",
+    val s9ExportOutputSpace: String = "srgb",
     val s9ExportSize: Int = 33,
+    val s9ExportFormat: String = "cube",
+    val histogram: RgbHistogramData? = null,
     val statusMessage: String = "Initialisiere Laterna Magica…",
     val errorMessage: String? = null
 )
@@ -207,6 +216,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (ed.getBool("analog_defects", "light_leaks", "auto_randomize_seed", default = true)) {
             ed.setLong(freshSeed(), "analog_defects", "light_leaks", "seed")
+        }
+        if (ed.getBool("analog_defects", "textures", "auto_randomize_seed", default = true)) {
+            ed.setLong(freshSeed(), "analog_defects", "textures", "seed")
         }
         ed.setLong(freshSeed(), "scanner_fx", "seed")
     }
@@ -341,6 +353,56 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             ed.setObject(preset.paramsJson, "analog_defects", "scratches")
             ed.setBool(keepAuto, "analog_defects", "scratches", "auto_randomize_seed")
             ed.setLong(if (keepAuto) freshSeed() else prevSeed, "analog_defects", "scratches", "seed")
+        }
+    }
+
+    fun applyTexturePreset(preset: RawPresetDto) {
+        editRecipe { ed ->
+            val keepAuto = ed.getBool("analog_defects", "textures", "auto_randomize_seed", default = true)
+            val prevSeed = ed.getLong("analog_defects", "textures", "seed", default = 5151L)
+            ed.setObject(preset.paramsJson, "analog_defects", "textures")
+            ed.setBool(keepAuto, "analog_defects", "textures", "auto_randomize_seed")
+            ed.setLong(if (keepAuto) freshSeed() else prevSeed, "analog_defects", "textures", "seed")
+        }
+    }
+
+    fun randomizeTextureSeed() {
+        editRecipe { ed ->
+            ed.setLong(freshSeed(), "analog_defects", "textures", "seed")
+        }
+    }
+
+    fun applyToningPreset(preset: RawPresetDto) {
+        editRecipe { ed ->
+            ed.setObject(preset.paramsJson, "darkroom_toning")
+        }
+    }
+
+    fun rotate90(direction: String) {
+        editRecipe { ed ->
+            val cur = ed.getString("rotation", default = "deg0")
+            val next = when (direction) {
+                "cw" -> when (cur) {
+                    "deg0" -> "deg90"
+                    "deg90" -> "deg180"
+                    "deg180" -> "deg270"
+                    else -> "deg0"
+                }
+                "ccw" -> when (cur) {
+                    "deg0" -> "deg270"
+                    "deg270" -> "deg180"
+                    "deg180" -> "deg90"
+                    else -> "deg0"
+                }
+                "180" -> when (cur) {
+                    "deg0" -> "deg180"
+                    "deg90" -> "deg270"
+                    "deg180" -> "deg0"
+                    else -> "deg90"
+                }
+                else -> "deg0"
+            }
+            ed.setString(next, "rotation")
         }
     }
 
@@ -698,9 +760,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 NativeBridge.nativeRenderPreviewRgba(rjson, previewMaxDim)
             )
             if (isActive && decoded != null) {
+                val hist = withContext(Dispatchers.Default) { computeHistogram(decoded.bitmap) }
                 _state.update {
                     it.copy(
                         previewBitmap = decoded.bitmap,
+                        histogram = hist,
                         lastRenderMs = decoded.elapsedMs,
                         isRendering = false
                     )
@@ -709,6 +773,45 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 _state.update { it.copy(isRendering = false) }
             }
         }
+    }
+
+    private fun computeHistogram(bitmap: Bitmap): RgbHistogramData {
+        val bins = 64
+        val rCounts = FloatArray(bins)
+        val gCounts = FloatArray(bins)
+        val bCounts = FloatArray(bins)
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return RgbHistogramData(rCounts, gCounts, bCounts)
+        val stepX = (w / 128).coerceAtLeast(1)
+        val stepY = (h / 128).coerceAtLeast(1)
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = bitmap.getPixel(x, y)
+                val rv = ((px ushr 16) and 0xFF) shr 2
+                val gv = ((px ushr 8) and 0xFF) shr 2
+                val bv = (px and 0xFF) shr 2
+                rCounts[rv] += 1f
+                gCounts[gv] += 1f
+                bCounts[bv] += 1f
+                x += stepX
+            }
+            y += stepY
+        }
+        var maxVal = 1f
+        for (i in 0 until bins) {
+            if (rCounts[i] > maxVal) maxVal = rCounts[i]
+            if (gCounts[i] > maxVal) maxVal = gCounts[i]
+            if (bCounts[i] > maxVal) maxVal = bCounts[i]
+        }
+        for (i in 0 until bins) {
+            rCounts[i] /= maxVal
+            gCounts[i] /= maxVal
+            bCounts[i] /= maxVal
+        }
+        return RgbHistogramData(rCounts, gCounts, bCounts)
     }
 
     fun exportFullResToGallery() {
@@ -743,7 +846,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val fmt = ed.getString("export", "format", default = "jpeg")
                 val (ext, mime) = when (fmt) {
                     "png8", "png16" -> "png" to "image/png"
-                    "tiff16" -> "tif" to "image/tiff"
+                    "tiff8", "tiff16" -> "tif" to "image/tiff"
+                    "webp", "webp_lossless" -> "webp" to "image/webp"
+                    "exr" -> "exr" to "application/octet-stream"
+                    "bmp" -> "bmp" to "image/bmp"
                     else -> "jpg" to "image/jpeg"
                 }
                 val baseStem = (s.imageName ?: "analog_photo").substringBeforeLast('.')
@@ -1032,22 +1138,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _state.update { it.copy(s9ExportSpace = space) }
     }
 
+    fun setS9ExportOutputSpace(outputSpace: String) {
+        _state.update { it.copy(s9ExportOutputSpace = outputSpace) }
+    }
+
+    fun setS9ExportFormat(format: String) {
+        _state.update { it.copy(s9ExportFormat = format) }
+    }
+
     fun setS9ExportSize(size: Int) {
-        _state.update { it.copy(s9ExportSize = size.coerceIn(17, 33)) }
+        _state.update { it.copy(s9ExportSize = size.coerceIn(17, 65)) }
     }
 
     fun suggestedS9LutFilename(): String {
-        val raw = runCatching {
-            RecipeEditor(_state.value.recipeJson).getString("name", default = "LaternaMagica")
-        }.getOrDefault("LaternaMagica")
-        val safe = raw.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').ifBlank { "LaternaMagica" }
-        return "${safe.take(28)}.cube"
+        val st = _state.value
+        val filmRaw = runCatching {
+            RecipeEditor(st.recipeJson).getString("film_profile", default = "look")
+        }.getOrDefault("look")
+        val safeFilm = filmRaw.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').ifBlank { "look" }.take(24)
+        val ext = when (st.s9ExportFormat.lowercase()) {
+            "vlt" -> "vlt"
+            "3dl", "dl3" -> "3dl"
+            "csp" -> "csp"
+            "look" -> "look"
+            "clf" -> "clf"
+            else -> "cube"
+        }
+        return "laterna_${safeFilm}_${st.s9ExportSpace}_${st.s9ExportSize}.$ext"
     }
 
     fun exportLumixS9LutToUri(destUri: Uri) {
         val st = _state.value
-        val size = st.s9ExportSize.coerceIn(17, 33)
+        val size = st.s9ExportSize.coerceIn(17, 65)
         val space = st.s9ExportSpace
+        val outSpace = st.s9ExportOutputSpace
+        val fmt = st.s9ExportFormat
+        val ext = if (fmt == "dl3") "3dl" else fmt
         val recipeJson = st.recipeJson
         _state.update {
             it.copy(
@@ -1060,22 +1186,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             runCatching {
                 val ctx = getApplication<Application>()
                 val tmpDir = File(ctx.cacheDir, "lut_out").apply { mkdirs() }
-                val tmpCube = File(tmpDir, "export_${System.currentTimeMillis()}.cube")
+                val tmpLut = File(tmpDir, "export_${System.currentTimeMillis()}.$ext")
                 try {
                     val resp = JSONObject(
-                        NativeBridge.nativeExportLumixS9Lut(
+                        NativeBridge.nativeExportUniversalLut(
                             recipeJson,
                             space,
+                            outSpace,
                             size,
-                            tmpCube.absolutePath
+                            fmt,
+                            tmpLut.absolutePath
                         )
                     )
                     if (!resp.optBoolean("ok", false)) {
                         error(resp.optString("error", s("error.export_failed")))
                     }
-                    MediaExporter.copyFileToUri(ctx, tmpCube, destUri, _state.value.resolvedLanguage)
+                    MediaExporter.copyFileToUri(ctx, tmpLut, destUri, _state.value.resolvedLanguage)
                 } finally {
-                    tmpCube.delete()
+                    tmpLut.delete()
                 }
             }.onSuccess {
                 _state.update {

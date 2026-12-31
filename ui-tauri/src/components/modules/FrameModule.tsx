@@ -17,31 +17,31 @@ import { ModuleAccordion, SegmentedBar, SliderRow, SubSection } from "../Control
 
 const RGB = "44, 198, 238";
 
-const FRAME_ASPECTS: { value: FrameAspectRatio; label: string }[] = [
-  { value: "original", label: "Original" },
-  { value: "ratio1x1", label: "1:1 Quadrat" },
-  { value: "ratio5x4", label: "5:4 Quer (4×5\")" },
-  { value: "ratio4x5", label: "4:5 Hoch" },
-  { value: "ratio3x2", label: "3:2 Kleinbild Quer" },
-  { value: "ratio2x3", label: "2:3 Kleinbild Hoch" },
-  { value: "ratio4x3", label: "4:3 Quer" },
-  { value: "ratio3x4", label: "3:4 Hoch" },
-  { value: "ratio7x6", label: "7:6 Mittelformat Quer" },
-  { value: "ratio6x7", label: "6:7 Mittelformat Hoch" },
-  { value: "ratio16x9", label: "16:9 Breitbild" },
-  { value: "ratio9x16", label: "9:16 Hochkant" },
-  { value: "x_pan", label: "XPan (65:24)" },
-  { value: "ratio6x12", label: "6×12 Panorama (2:1)" },
-  { value: "ratio6x17", label: "6×17 Panorama (3:1)" },
-  { value: "din_a", label: "DIN A Quer (√2:1)" },
-  { value: "din_a_portrait", label: "DIN A Hoch (1:√2)" },
-  { value: "cinema_academy", label: "Academy (1.37:1)" },
-  { value: "cinema_flat", label: "Cinema Flat (1.85:1)" },
-  { value: "cinema_scope", label: "CinemaScope (2.39:1)" },
-  { value: "polaroid600", label: "Polaroid 600" },
-  { value: "instax_mini", label: "Instax Mini" },
-  { value: "instax_square", label: "Instax Square" },
-  { value: "instax_wide", label: "Instax Wide" },
+const FRAME_ASPECTS: { value: FrameAspectRatio; key: string; fb: string }[] = [
+  { value: "original", key: "frame.ar.original", fb: "Original" },
+  { value: "ratio1x1", key: "frame.ar.1x1", fb: "1:1 Quadrat" },
+  { value: "ratio5x4", key: "frame.ar.5x4", fb: "5:4 Quer (4×5\")" },
+  { value: "ratio4x5", key: "frame.ar.4x5", fb: "4:5 Hoch" },
+  { value: "ratio3x2", key: "frame.ar.3x2", fb: "3:2 Kleinbild Quer" },
+  { value: "ratio2x3", key: "frame.ar.2x3", fb: "2:3 Kleinbild Hoch" },
+  { value: "ratio4x3", key: "frame.ar.4x3", fb: "4:3 Quer" },
+  { value: "ratio3x4", key: "frame.ar.3x4", fb: "3:4 Hoch" },
+  { value: "ratio7x6", key: "frame.ar.7x6", fb: "7:6 Mittelformat Quer" },
+  { value: "ratio6x7", key: "frame.ar.6x7", fb: "6:7 Mittelformat Hoch" },
+  { value: "ratio16x9", key: "frame.ar.16x9", fb: "16:9 Breitbild" },
+  { value: "ratio9x16", key: "frame.ar.9x16", fb: "9:16 Hochkant" },
+  { value: "x_pan", key: "frame.ar.xpan", fb: "XPan (65:24)" },
+  { value: "ratio6x12", key: "frame.ar.6x12", fb: "6×12 Panorama (2:1)" },
+  { value: "ratio6x17", key: "frame.ar.6x17", fb: "6×17 Panorama (3:1)" },
+  { value: "din_a", key: "frame.ar.din_a", fb: "DIN A Quer (√2:1)" },
+  { value: "din_a_portrait", key: "frame.ar.din_a_p", fb: "DIN A Hoch (1:√2)" },
+  { value: "cinema_academy", key: "frame.ar.academy", fb: "Academy (1.37:1)" },
+  { value: "cinema_flat", key: "frame.ar.flat", fb: "Cinema Flat (1.85:1)" },
+  { value: "cinema_scope", key: "frame.ar.scope", fb: "CinemaScope (2.39:1)" },
+  { value: "polaroid600", key: "frame.ar.polaroid600", fb: "Polaroid 600" },
+  { value: "instax_mini", key: "frame.ar.instax_mini", fb: "Instax Mini" },
+  { value: "instax_square", key: "frame.ar.instax_square", fb: "Instax Square" },
+  { value: "instax_wide", key: "frame.ar.instax_wide", fb: "Instax Wide" },
 ];
 
 const ASPECT_SWAP_MAP: Partial<Record<FrameAspectRatio, FrameAspectRatio>> = {
@@ -59,20 +59,20 @@ const ASPECT_SWAP_MAP: Partial<Record<FrameAspectRatio, FrameAspectRatio>> = {
   din_a_portrait: "din_a",
 };
 
-const QUICK_PAPER_COLORS: { label: string; rgb: [number, number, number]; hex: string }[] = [
-  { label: "Warmweiß", rgb: [244, 241, 234], hex: "#f4f1ea" },
-  { label: "Reinweiß", rgb: [250, 250, 250], hex: "#fafafa" },
-  { label: "Creme", rgb: [236, 228, 210], hex: "#ece4d2" },
-  { label: "Elfenbein", rgb: [232, 223, 208], hex: "#e8dfd0" },
-  { label: "Schiefer", rgb: [42, 45, 50], hex: "#2a2d32" },
-  { label: "Schwarz", rgb: [18, 18, 20], hex: "#121214" },
+const QUICK_PAPER_COLORS: { key: string; fb: string; rgb: [number, number, number]; hex: string }[] = [
+  { key: "frame.color.warm_white", fb: "Warmweiß", rgb: [244, 241, 234], hex: "#f4f1ea" },
+  { key: "frame.color.pure_white", fb: "Reinweiß", rgb: [250, 250, 250], hex: "#fafafa" },
+  { key: "frame.color.cream", fb: "Creme", rgb: [236, 228, 210], hex: "#ece4d2" },
+  { key: "frame.color.ivory", fb: "Elfenbein", rgb: [232, 223, 208], hex: "#e8dfd0" },
+  { key: "frame.color.slate", fb: "Schiefer", rgb: [42, 45, 50], hex: "#2a2d32" },
+  { key: "frame.color.black", fb: "Schwarz", rgb: [18, 18, 20], hex: "#121214" },
 ];
 
-const SURFACE_FINISHES: { value: PaperSurfaceFinish; label: string }[] = [
-  { value: "baryta_fiber", label: "Baryt" },
-  { value: "rc_pearl", label: "RC Pearl" },
-  { value: "instant_gloss", label: "Glanz" },
-  { value: "matte_cotton", label: "Matt" },
+const SURFACE_FINISHES: { value: PaperSurfaceFinish; key: string; fb: string }[] = [
+  { value: "baryta_fiber", key: "frame.finish.baryta", fb: "Baryt" },
+  { value: "rc_pearl", key: "frame.finish.pearl", fb: "RC Pearl" },
+  { value: "instant_gloss", key: "frame.finish.gloss", fb: "Glanz" },
+  { value: "matte_cotton", key: "frame.finish.matte", fb: "Matt" },
 ];
 
 function rgbToHex(rgb: [number, number, number]): string {
@@ -240,10 +240,10 @@ export function FrameModule({
         rgb={RGB}
         value={pf.style}
         options={[
-          { value: "classic", label: "Klassisch" },
-          { value: "negative_carrier", label: "Carrier" },
+          { value: "classic", label: t("frame.style.classic", "Klassisch") },
+          { value: "negative_carrier", label: t("frame.style.carrier", "Carrier") },
           { value: "film_strip35mm", label: "35mm" },
-          { value: "slide_mount", label: "Dia" },
+          { value: "slide_mount", label: t("frame.style.slide", "Dia") },
         ]}
         onChange={(st) => updateRecipe((r) => { r.paper_frame.style = st; r.paper_frame.active = true; r.paper_frame.preset_id = "custom"; }, true)}
       />
@@ -265,14 +265,14 @@ export function FrameModule({
           }}
         >
           {FRAME_ASPECTS.map((fa) => (
-            <option key={fa.value} value={fa.value}>{fa.label}</option>
+            <option key={fa.value} value={fa.value}>{t(fa.key, fa.fb)}</option>
           ))}
         </select>
         <button
           type="button"
           className="mini-chip"
           disabled={!canSwapAspect}
-          title="Hoch-/Querformat tauschen"
+          title={t("frame.swap_aspect", "Hoch-/Querformat tauschen")}
           onClick={() => {
             const swapped = ASPECT_SWAP_MAP[pf.aspect_ratio];
             if (swapped) {
@@ -288,8 +288,8 @@ export function FrameModule({
         rgb={RGB}
         value={pf.fit_mode}
         options={[
-          { value: "contain", label: "Einpassen (Contain)" },
-          { value: "cover", label: "Ausfüllen (Cover)" },
+          { value: "contain", label: t("frame.fit.contain", "Einpassen (Contain)") },
+          { value: "cover", label: t("frame.fit.cover", "Ausfüllen (Cover)") },
         ]}
         onChange={(fm) => updateRecipe((r) => { r.paper_frame.fit_mode = fm; }, true)}
       />
@@ -324,9 +324,9 @@ export function FrameModule({
           rgb={RGB}
           value={pf.color_mode}
           options={[
-            { value: "selected_paper", label: "Fotopapier" },
-            { value: "paper_tinted", label: "Getönt" },
-            { value: "custom_color", label: "Eigene" },
+            { value: "selected_paper", label: t("frame.color_mode.paper", "Fotopapier") },
+            { value: "paper_tinted", label: t("frame.color_mode.tinted", "Getönt") },
+            { value: "custom_color", label: t("frame.color_mode.custom", "Eigene") },
           ]}
           onChange={(cm) => updateRecipe((r) => { r.paper_frame.color_mode = cm; r.paper_frame.preset_id = "custom"; }, true)}
         />
@@ -342,7 +342,7 @@ export function FrameModule({
               }, true)
             }
             style={{ width: 26, height: 22, border: "none", background: "transparent", padding: 0, cursor: "pointer" }}
-            title="Rahmenfarbe wählen"
+            title={t("frame.pick_color", "Rahmenfarbe wählen")}
           />
           {QUICK_PAPER_COLORS.map((qc) => {
             const active =
@@ -352,11 +352,11 @@ export function FrameModule({
               pf.custom_color_srgb[2] === qc.rgb[2];
             return (
               <button
-                key={qc.label}
+                key={qc.key}
                 type="button"
                 className={`color-swatch-chip ${active ? "is-active" : ""}`}
                 style={{ background: qc.hex }}
-                title={qc.label}
+                title={t(qc.key, qc.fb)}
                 onClick={() =>
                   updateRecipe((r) => {
                     r.paper_frame.custom_color_srgb = [...qc.rgb];
@@ -376,7 +376,7 @@ export function FrameModule({
               className={`mini-chip ${pf.surface_finish === sf.value ? "is-active" : ""}`}
               onClick={() => updateRecipe((r) => { r.paper_frame.surface_finish = sf.value; r.paper_frame.preset_id = "custom"; }, true)}
             >
-              {sf.label}
+              {t(sf.key, sf.fb)}
             </button>
           ))}
         </div>
@@ -407,7 +407,7 @@ export function FrameModule({
       {/* Rotation & Crop controls */}
       <SubSection title={t("frame.crop_rotate", "Zuschnitt & Rotation")}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 10.5, color: "var(--text-muted)" }}>
-          <span>Aktuelle Drehung</span>
+          <span>{t("frame.current_rotation", "Aktuelle Drehung")}</span>
           <span className="info-badge is-accent tabular">{rotationLabel(recipe.rotation)}</span>
         </div>
         <div style={{ display: "flex", gap: 4 }}>
@@ -431,8 +431,8 @@ export function FrameModule({
           <button type="button" className="mini-chip" style={{ flex: 1 }} onClick={onResetCrop}>
             Crop Reset
           </button>
-          <button type="button" className="mini-chip" onClick={onFlipCropOrientation} title="Ausrichtung wechseln">
-            {cropOrientation === "landscape" ? "Quer" : "Hoch"}
+          <button type="button" className="mini-chip" onClick={onFlipCropOrientation} title={t("frame.flip_orientation", "Ausrichtung wechseln")}>
+            {cropOrientation === "landscape" ? t("frame.orient_landscape", "Quer") : t("frame.orient_portrait", "Hoch")}
           </button>
         </div>
 

@@ -221,7 +221,7 @@ export function ExportView({
               onChange={(x) => onVideoExportConfig({ crf: Math.round(x) })}
             />
             <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-              <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>Encoder-Preset</span>
+              <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{t("export.encoder_preset", "Encoder-Preset")}</span>
               <select
                 className="glass-select"
                 value={v.encoderPreset}
@@ -233,7 +233,7 @@ export function ExportView({
               </select>
             </div>
             <SliderRow
-              label="Max. Auflösung"
+              label={t("export.max_res", "Max. Auflösung")}
               value={v.outputMaxDim ?? 0}
               min={0}
               max={4320}
@@ -256,7 +256,7 @@ export function ExportView({
               onChange={(parallelEncode) => onVideoExportConfig({ parallelEncode })}
             />
             <ToggleRow
-              label="Datei überschreiben"
+              label={t("export.overwrite", "Datei überschreiben")}
               checked={v.overwrite}
               rgb="108, 122, 245"
               onChange={(overwrite) => onVideoExportConfig({ overwrite })}

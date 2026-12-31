@@ -1325,7 +1325,7 @@ mod tests {
         let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
         let tmp_dir = std::env::temp_dir().join(format!("lm_io_roundtrip_{}", std::process::id()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
-        let formats = [
+        let mut formats = vec![
             ExportFormat::Jpeg,
             ExportFormat::Png8,
             ExportFormat::Png16,
@@ -1333,11 +1333,24 @@ mod tests {
             ExportFormat::Tiff16,
             ExportFormat::Webp,
             ExportFormat::WebpLossless,
-            ExportFormat::Avif,
-            ExportFormat::Jxl,
             ExportFormat::Exr,
             ExportFormat::Bmp,
         ];
+        if let Some((ff_bin, _)) = discover_ffmpeg_pair() {
+            let enc_out = std::process::Command::new(ff_bin)
+                .args(["-hide_banner", "-encoders"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+                .unwrap_or_default();
+            if enc_out.contains("libsvtav1") || enc_out.contains("libaom-av1") {
+                formats.push(ExportFormat::Avif);
+            }
+            if enc_out.contains("libjxl") {
+                formats.push(ExportFormat::Jxl);
+            }
+        }
         for fmt in formats {
             let out_path = tmp_dir.join(format!("sample_{}.{}", fmt.cli_name(), fmt.extension()));
             let export = ExportParams {

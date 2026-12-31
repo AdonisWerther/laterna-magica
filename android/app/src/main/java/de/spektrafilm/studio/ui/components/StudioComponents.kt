@@ -44,9 +44,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import de.spektrafilm.studio.ui.RgbHistogramData
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -377,19 +379,21 @@ fun PillChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    accentOverride: Color? = null
 ) {
     val palette = LocalDarkroomPalette.current
     val tactile = LocalTactileOptions.current
+    val activeAccent = accentOverride ?: palette.accent
     val bg = when {
         selected && tactile.tactileShadows -> palette.recessed
-        selected -> palette.accent.copy(alpha = 0.18f)
+        selected -> activeAccent.copy(alpha = 0.22f)
         else -> palette.elevatedSurface(tactile)
     }
-    val border = if (selected) palette.accent else palette.glassBorder(tactile)
+    val border = if (selected) activeAccent else palette.glassBorder(tactile)
     val textColor = when {
         !enabled -> palette.textMuted.copy(alpha = 0.4f)
-        selected -> palette.accent
+        selected -> activeAccent
         else -> palette.textPrimary
     }
     Surface(
@@ -417,7 +421,7 @@ fun PillChip(
                 Box(
                     modifier = Modifier
                         .size(5.dp)
-                        .background(palette.accent, CircleShape)
+                        .background(activeAccent, CircleShape)
                 )
             }
             Text(
@@ -797,6 +801,63 @@ fun ZoomableCompareCanvas(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun LiveRgbHistogram(
+    data: RgbHistogramData,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = Color(0x660B0D12),
+        shape = RoundedCornerShape(9.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f))
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .padding(horizontal = 4.dp, vertical = 3.dp)
+        ) {
+            val w = size.width
+            val h = size.height
+            if (w <= 2f || h <= 2f) return@Canvas
+            val n = data.r.size
+            if (n < 2) return@Canvas
+
+            val gridColor = Color.White.copy(alpha = 0.06f)
+            for (i in 1..3) {
+                val gx = w * (i / 4f)
+                drawLine(gridColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
+            }
+
+            fun drawChannel(values: FloatArray, stroke: Color, fill: Color) {
+                val linePath = Path()
+                val fillPath = Path()
+                fillPath.moveTo(0f, h)
+                for (i in 0 until n) {
+                    val x = (i.toFloat() / (n - 1)) * w
+                    val y = h - values[i].coerceIn(0f, 1f) * (h - 2f)
+                    if (i == 0) {
+                        linePath.moveTo(x, y)
+                        fillPath.lineTo(x, y)
+                    } else {
+                        linePath.lineTo(x, y)
+                        fillPath.lineTo(x, y)
+                    }
+                }
+                fillPath.lineTo(w, h)
+                fillPath.close()
+                drawPath(fillPath, color = fill)
+                drawPath(linePath, color = stroke, style = Stroke(width = 1.4.dp.toPx()))
+            }
+
+            drawChannel(data.r, Color(0xEEF05858), Color(0x38F05858))
+            drawChannel(data.g, Color(0xEE58CC88), Color(0x3458CC88))
+            drawChannel(data.b, Color(0xEE5E94F5), Color(0x385E94F5))
         }
     }
 }

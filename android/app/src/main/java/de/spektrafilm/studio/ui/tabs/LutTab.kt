@@ -57,6 +57,31 @@ fun LutTab(
                     )
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Text("Eingangsfarbraum (Override)", color = palette.textMuted, fontSize = 11.5.sp)
+            Spacer(Modifier.height(4.dp))
+            val csOverride = ed.getString("input_color_space_override", default = "")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for ((id, label) in listOf(
+                    "" to "Auto",
+                    "adobe_rgb" to "Adobe RGB",
+                    "display_p3" to "Display P3",
+                    "srgb" to "sRGB"
+                )) {
+                    PillChip(
+                        label = label,
+                        selected = csOverride == id,
+                        onClick = {
+                            vm.editRecipe {
+                                it.setString(id.ifEmpty { null }, "input_color_space_override")
+                            }
+                        }
+                    )
+                }
+            }
         }
 
         StudioCard(
@@ -137,19 +162,25 @@ fun LutTab(
                     onValueChange = { pct -> vm.editRecipe { it.setFloat(pct / 100f, "lut", "strength") } }
                 )
 
-                val curSpace = ed.getString("lut", "input_space", default = "Srgb")
+                val curSpace = ed.getString("lut", "input_space", default = "srgb")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    for ((id, key) in listOf(
-                        "Srgb" to "lut.space_srgb",
-                        "AdobeRgb" to "lut.space_adobe_rgb",
-                        "VLog" to "lut.space_vlog"
+                    for ((id, label) in listOf(
+                        "srgb" to "sRGB",
+                        "adobe_rgb" to "Adobe RGB",
+                        "display_p3" to "Display P3",
+                        "v_log" to "V-Log",
+                        "s_log3" to "S-Log3",
+                        "c_log3" to "C-Log3",
+                        "n_log" to "N-Log",
+                        "f_log2" to "F-Log2",
+                        "apple_log" to "Apple Log"
                     )) {
                         PillChip(
-                            label = tr(key),
-                            selected = curSpace.equals(id, ignoreCase = true),
+                            label = label,
+                            selected = curSpace.equals(id, ignoreCase = true) || curSpace.replace("_", "").equals(id.replace("_", ""), ignoreCase = true),
                             onClick = { vm.editRecipe { it.setString(id, "lut", "input_space") } }
                         )
                     }

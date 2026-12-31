@@ -147,13 +147,13 @@ export function TopBar({
 
         {!isMac && (
           <div className="win-controls">
-            <button type="button" className="win-btn" onClick={() => win.minimize()} title="Minimieren">
+            <button type="button" className="win-btn" onClick={() => win.minimize()} title={t("ui.win.minimize", "Minimieren")}>
               <Minus size={13.5} strokeWidth={1.75} />
             </button>
-            <button type="button" className="win-btn" onClick={() => win.toggleMaximize()} title="Maximieren">
+            <button type="button" className="win-btn" onClick={() => win.toggleMaximize()} title={t("ui.win.maximize", "Maximieren")}>
               <Square size={10.5} strokeWidth={1.75} />
             </button>
-            <button type="button" className="win-btn close" onClick={() => win.close()} title="Schließen">
+            <button type="button" className="win-btn close" onClick={() => win.close()} title={t("common.close", "Schließen")}>
               <X size={14} strokeWidth={1.75} />
             </button>
           </div>

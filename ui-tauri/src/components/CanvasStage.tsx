@@ -268,7 +268,7 @@ export function CanvasStage({
               {t("canvas.empty_title", "Foto oder Video öffnen")}
             </div>
             <div className="empty-drop-sub" style={{ fontSize: 11.5, maxWidth: 420 }}>
-              RAW · HEIC · AVIF · JXL · EXR · JPG · PNG · TIFF · Video · bis 100 MP
+              {t("canvas.empty_sub", "RAW · HEIC · AVIF · JXL · EXR · JPG · PNG · TIFF · Video · bis 100 MP")}
             </div>
             <button type="button" className="glass-export-btn" style={{ marginTop: 4, height: 28, fontSize: 12 }}>
               {t("topbar.open_media", "Medien öffnen…")}

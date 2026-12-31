@@ -1,5 +1,6 @@
 package de.spektrafilm.studio
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,6 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,11 +33,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +55,7 @@ import de.spektrafilm.studio.ui.StudioUiState
 import de.spektrafilm.studio.ui.StudioViewModel
 import de.spektrafilm.studio.ui.components.ASCII_LOGO_COMPACT
 import de.spektrafilm.studio.ui.components.EngravedDivider
+import de.spektrafilm.studio.ui.components.LiveRgbHistogram
 import de.spektrafilm.studio.ui.components.PillChip
 import de.spektrafilm.studio.ui.components.S9LutExportDialog
 import de.spektrafilm.studio.ui.components.TactileAccentButton
@@ -66,6 +74,7 @@ import de.spektrafilm.studio.ui.tabs.ScannerTab
 import de.spektrafilm.studio.ui.tabs.SetupTab
 import de.spektrafilm.studio.ui.theme.LocalDarkroomPalette
 import de.spektrafilm.studio.ui.theme.LocalTactileOptions
+import de.spektrafilm.studio.ui.theme.RainbowTabAccents
 import de.spektrafilm.studio.ui.theme.SpektrafilmStudioTheme
 import de.spektrafilm.studio.ui.theme.TactileDisplayOptions
 import de.spektrafilm.studio.ui.theme.glassBorder
@@ -205,7 +214,11 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     )
                 }
                 Text(
-                    text = if (activeCs == "adobe_rgb") "Adobe RGB · 100%" else "sRGB · 100%",
+                    text = when (activeCs) {
+                        "display_p3" -> "Display P3 · 100%"
+                        "srgb" -> "sRGB · 100%"
+                        else -> "Adobe RGB · 100%"
+                    },
                     color = palette.textMuted,
                     fontSize = 10.sp,
                     maxLines = 1,
@@ -222,6 +235,12 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     label = tr("app.raw"),
                     selected = false,
                     onClick = { rawOrAnyImagePicker.launch(arrayOf("*/*")) }
+                )
+                PillChip(
+                    label = "⟳",
+                    selected = false,
+                    enabled = state.originalBitmap != null,
+                    onClick = { vm.rotate90("cw") }
                 )
                 TactileAccentButton(
                     label = if (state.isExporting) "…" else "100%",
@@ -294,10 +313,24 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
             for (tab in AndroidStudioTab.entries) {
                 val disabled = activeMode == "lut_plus_analog_optics" &&
                     (tab == AndroidStudioTab.Film || tab == AndroidStudioTab.Darkroom)
+                val tabColor = when (tab) {
+                    AndroidStudioTab.Film -> RainbowTabAccents.Film
+                    AndroidStudioTab.Optics -> RainbowTabAccents.Optics
+                    AndroidStudioTab.Grain -> RainbowTabAccents.Grain
+                    AndroidStudioTab.Match -> RainbowTabAccents.Match
+                    AndroidStudioTab.Double -> RainbowTabAccents.Double
+                    AndroidStudioTab.Darkroom -> RainbowTabAccents.Darkroom
+                    AndroidStudioTab.Frame -> RainbowTabAccents.Frame
+                    AndroidStudioTab.Scanner -> RainbowTabAccents.Scanner
+                    AndroidStudioTab.Defects -> RainbowTabAccents.Defects
+                    AndroidStudioTab.Lut -> RainbowTabAccents.Lut
+                    AndroidStudioTab.Setup -> RainbowTabAccents.Setup
+                }
                 PillChip(
                     label = tr(tab.key),
                     selected = state.activeTab == tab,
                     enabled = !disabled,
+                    accentOverride = tabColor,
                     onClick = {
                         vm.selectTab(tab)
                         if (state.inspectorCollapsed) vm.toggleInspectorCollapsed()
@@ -317,55 +350,78 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                     modifier = Modifier.align(Alignment.Center)
                 )
             } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(12.dp)
+                val activeTabAccent = when (state.activeTab) {
+                    AndroidStudioTab.Film -> RainbowTabAccents.Film
+                    AndroidStudioTab.Optics -> RainbowTabAccents.Optics
+                    AndroidStudioTab.Grain -> RainbowTabAccents.Grain
+                    AndroidStudioTab.Match -> RainbowTabAccents.Match
+                    AndroidStudioTab.Double -> RainbowTabAccents.Double
+                    AndroidStudioTab.Darkroom -> RainbowTabAccents.Darkroom
+                    AndroidStudioTab.Frame -> RainbowTabAccents.Frame
+                    AndroidStudioTab.Scanner -> RainbowTabAccents.Scanner
+                    AndroidStudioTab.Defects -> RainbowTabAccents.Defects
+                    AndroidStudioTab.Lut -> RainbowTabAccents.Lut
+                    AndroidStudioTab.Setup -> RainbowTabAccents.Setup
+                }
+                CompositionLocalProvider(
+                    LocalDarkroomPalette provides palette.copy(accent = activeTabAccent)
                 ) {
-                    when (state.activeTab) {
-                        AndroidStudioTab.Film -> FilmTab(state, vm)
-                        AndroidStudioTab.Match -> MatchTab(
-                            state = state,
-                            vm = vm,
-                            onPickReferenceClick = { referencePicker.launch(arrayOf("image/*")) },
-                            onExportS9LutClick = { vm.openS9LutDialog() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp)
+                    ) {
+                        state.histogram?.let { hist ->
+                            LiveRgbHistogram(
+                                data = hist,
+                                modifier = Modifier.padding(bottom = 10.dp)
+                            )
+                        }
+                        when (state.activeTab) {
+                            AndroidStudioTab.Film -> FilmTab(state, vm)
+                            AndroidStudioTab.Match -> MatchTab(
+                                state = state,
+                                vm = vm,
+                                onPickReferenceClick = { referencePicker.launch(arrayOf("image/*")) },
+                                onExportS9LutClick = { vm.openS9LutDialog() }
+                            )
+                            AndroidStudioTab.Double -> DoubleExposureTab(
+                                state = state,
+                                vm = vm,
+                                onPickSecondExposureClick = { secondExposurePicker.launch(arrayOf("image/*")) }
+                            )
+                            AndroidStudioTab.Optics -> OpticsTab(
+                                state = state,
+                                vm = vm,
+                                onPickDepthMapClick = { depthMapPicker.launch(arrayOf("image/*")) }
+                            )
+                            AndroidStudioTab.Grain -> GrainTab(state, vm)
+                            AndroidStudioTab.Darkroom -> DarkroomTab(state, vm)
+                            AndroidStudioTab.Frame -> FrameTab(state, vm)
+                            AndroidStudioTab.Scanner -> ScannerTab(state, vm)
+                            AndroidStudioTab.Defects -> DefectsTab(state, vm)
+                            AndroidStudioTab.Lut -> LutTab(
+                                state = state,
+                                vm = vm,
+                                onImportLutClick = { lutPicker.launch(arrayOf("*/*")) },
+                                onExportS9LutClick = { vm.openS9LutDialog() }
+                            )
+                            AndroidStudioTab.Setup -> SetupTab(
+                                state = state,
+                                vm = vm,
+                                onImportPresetBundleClick = { presetBundlePicker.launch(arrayOf("*/*")) },
+                                onImportSpektrafilmUpdateClick = { spektraUpdatePicker.launch(arrayOf("*/*")) }
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = state.statusMessage,
+                            color = palette.textMuted,
+                            fontSize = 11.sp
                         )
-                        AndroidStudioTab.Double -> DoubleExposureTab(
-                            state = state,
-                            vm = vm,
-                            onPickSecondExposureClick = { secondExposurePicker.launch(arrayOf("image/*")) }
-                        )
-                        AndroidStudioTab.Optics -> OpticsTab(
-                            state = state,
-                            vm = vm,
-                            onPickDepthMapClick = { depthMapPicker.launch(arrayOf("image/*")) }
-                        )
-                        AndroidStudioTab.Grain -> GrainTab(state, vm)
-                        AndroidStudioTab.Darkroom -> DarkroomTab(state, vm)
-                        AndroidStudioTab.Frame -> FrameTab(state, vm)
-                        AndroidStudioTab.Scanner -> ScannerTab(state, vm)
-                        AndroidStudioTab.Defects -> DefectsTab(state, vm)
-                        AndroidStudioTab.Lut -> LutTab(
-                            state = state,
-                            vm = vm,
-                            onImportLutClick = { lutPicker.launch(arrayOf("*/*")) },
-                            onExportS9LutClick = { vm.openS9LutDialog() }
-                        )
-                        AndroidStudioTab.Setup -> SetupTab(
-                            state = state,
-                            vm = vm,
-                            onImportPresetBundleClick = { presetBundlePicker.launch(arrayOf("*/*")) },
-                            onImportSpektrafilmUpdateClick = { spektraUpdatePicker.launch(arrayOf("*/*")) }
-                        )
+                        Spacer(Modifier.height(16.dp))
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = state.statusMessage,
-                        color = palette.textMuted,
-                        fontSize = 11.sp
-                    )
-                    Spacer(Modifier.height(16.dp))
                 }
             }
         }
@@ -381,6 +437,21 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
                 .navigationBarsPadding()
         ) {
             val sheetHeight = if (state.inspectorCollapsed) 52.dp else maxHeight * 0.53f
+
+            // 0. Blurred ambient photo backdrop matching Laterna Magica v1.2.0 smoked-glass spec
+            val ambientBmp = state.previewBitmap ?: state.originalBitmap
+            if (ambientBmp != null) {
+                val ambMod = Modifier
+                    .fillMaxSize()
+                    .alpha(0.14f)
+                    .let { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) it.blur(26.dp) else it }
+                Image(
+                    bitmap = ambientBmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = ambMod
+                )
+            }
 
             // 1. Edge-to-edge full-screen photo canvas behind floating smoked-glass overlays
             ZoomableCompareCanvas(
@@ -511,8 +582,12 @@ private fun SpektrafilmStudioScreen(state: StudioUiState, vm: StudioViewModel) {
     if (state.showS9LutDialog) {
         S9LutExportDialog(
             selectedSpace = state.s9ExportSpace,
+            selectedOutputSpace = state.s9ExportOutputSpace,
+            selectedFormat = state.s9ExportFormat,
             selectedSize = state.s9ExportSize,
             onSelectSpace = { vm.setS9ExportSpace(it) },
+            onSelectOutputSpace = { vm.setS9ExportOutputSpace(it) },
+            onSelectFormat = { vm.setS9ExportFormat(it) },
             onSelectSize = { vm.setS9ExportSize(it) },
             onDismiss = { vm.dismissS9LutDialog() },
             onConfirmSave = {

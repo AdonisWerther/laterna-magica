@@ -46,6 +46,15 @@ object NativeBridge {
         outCubePath: String
     ): String
 
+    external fun nativeExportUniversalLut(
+        recipeJson: String,
+        inputSpace: String,
+        outputSpace: String,
+        size: Int,
+        format: String,
+        outPath: String
+    ): String
+
     external fun nativeImportSpektrafilmProfile(jsonPath: String): String
     external fun nativeImportSpektrafilmArchive(zipPath: String, sourceLabel: String): String
     external fun nativeRollbackSpektrafilmOverlay(): String

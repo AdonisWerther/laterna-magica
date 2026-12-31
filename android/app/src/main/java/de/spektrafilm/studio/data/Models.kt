@@ -121,6 +121,8 @@ data class StudioCatalog(
     val caPresets: List<RawPresetDto> = emptyList(),
     val lightLeakPresets: List<RawPresetDto> = emptyList(),
     val scratchPresets: List<RawPresetDto> = emptyList(),
+    val texturePresets: List<RawPresetDto> = emptyList(),
+    val toningPresets: List<RawPresetDto> = emptyList(),
     val framePresets: List<RawPresetDto> = emptyList(),
     val doubleExposurePresets: List<DoubleExposurePresetDto> = emptyList(),
     val starterLooks: List<StarterLookDto> = emptyList(),
@@ -145,6 +147,8 @@ object CatalogParser {
         val cas = parseRawPresets(d.optJSONArray("ca_presets"))
         val leaks = parseRawPresets(d.optJSONArray("light_leak_presets"))
         val scratches = parseRawPresets(d.optJSONArray("scratch_presets"))
+        val textures = parseRawPresets(d.optJSONArray("texture_presets"))
+        val tonings = parseRawPresets(d.optJSONArray("toning_presets"))
         val frames = parseRawPresets(d.optJSONArray("frame_presets"))
         val doublePresets = parseDoubleExposurePresets(d.optJSONArray("double_exposure_presets"))
         val starters = parseStarterLooks(d.optJSONArray("starter_looks"))
@@ -164,6 +168,8 @@ object CatalogParser {
             caPresets = cas,
             lightLeakPresets = leaks,
             scratchPresets = scratches,
+            texturePresets = textures,
+            toningPresets = tonings,
             framePresets = frames,
             doubleExposurePresets = doublePresets,
             starterLooks = starters,

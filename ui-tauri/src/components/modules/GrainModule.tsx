@@ -139,7 +139,7 @@ export function GrainModule({
       />
       <div className="info-badge-row">
         <span className="info-badge">{grainFormatHint}</span>
-        {gr.monochrome && <span className="info-badge">Monochrom-Emulsion</span>}
+        {gr.monochrome && <span className="info-badge">{t("grain.monochrome_badge", "Monochrom-Emulsion")}</span>}
       </div>
 
       {/* 1. Halation-Presets & Lichthof-Physik */}
@@ -150,7 +150,7 @@ export function GrainModule({
               key={p.id}
               type="button"
               className={`mini-chip ${isPresetMatch(p) ? "is-active" : ""}`}
-              title={p.description}
+              title={t(`catalog.halation.${p.id}.desc`, p.description)}
               onClick={() =>
                 updateRecipe((r) => {
                   const h = r.runtime.film_render.halation;
@@ -165,7 +165,7 @@ export function GrainModule({
                 }, true)
               }
             >
-              {p.label}
+              {t(`catalog.halation.${p.id}.label`, p.label)}
             </button>
           ))}
         </div>
@@ -217,7 +217,7 @@ export function GrainModule({
 
         <span className="rgb-group-label">{t("grain.hal_rgb", "Spektrale Rückreflexion (RGB)")}</span>
         <SliderRow
-          label="Halation Rot"
+          label={t("grain.hal_r", "Halation Rot")}
           value={halStrength[0]}
           min={0}
           max={0.35}
@@ -228,7 +228,7 @@ export function GrainModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.halation.halation_strength = [v, halStrength[1], halStrength[2]]; }, true)}
         />
         <SliderRow
-          label="Halation Grün"
+          label={t("grain.hal_g", "Halation Grün")}
           value={halStrength[1]}
           min={0}
           max={0.18}
@@ -239,7 +239,7 @@ export function GrainModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.halation.halation_strength = [halStrength[0], v, halStrength[2]]; }, true)}
         />
         <SliderRow
-          label="Halation Blau"
+          label={t("grain.hal_b", "Halation Blau")}
           value={halStrength[2]}
           min={0}
           max={0.1}
@@ -252,7 +252,7 @@ export function GrainModule({
 
         <span className="rgb-group-label">{t("grain.hal_sigma", "1. Bounce Sigma (µm) & Mehrfachreflexion")}</span>
         <SliderRow
-          label="Sigma Rot"
+          label={t("grain.sigma_r", "Sigma Rot")}
           value={halSigma[0]}
           min={10}
           max={200}
@@ -263,7 +263,7 @@ export function GrainModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.halation.halation_first_sigma_um = [v, halSigma[1], halSigma[2]]; }, true)}
         />
         <SliderRow
-          label="Sigma Grün"
+          label={t("grain.sigma_g", "Sigma Grün")}
           value={halSigma[1]}
           min={10}
           max={200}
@@ -274,7 +274,7 @@ export function GrainModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.halation.halation_first_sigma_um = [halSigma[0], v, halSigma[2]]; }, true)}
         />
         <SliderRow
-          label="Sigma Blau"
+          label={t("grain.sigma_b", "Sigma Blau")}
           value={halSigma[2]}
           min={10}
           max={200}
@@ -369,13 +369,13 @@ export function GrainModule({
           onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_warmth = v; })}
           onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_warmth = v; }, true)}
         />
-        <SubSection title="3-Komponenten PSF (Core / Halo / Bloom)">
-          <SliderRow label="Core Intensität" value={diff.core_intensity} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.core_intensity = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.core_intensity = v; }, true)} />
-          <SliderRow label="Core Größe" value={diff.core_size} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.core_size = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.core_size = v; }, true)} />
-          <SliderRow label="Halo Intensität" value={diff.halo_intensity} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_intensity = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_intensity = v; }, true)} />
-          <SliderRow label="Halo Größe" value={diff.halo_size} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_size = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_size = v; }, true)} />
-          <SliderRow label="Bloom Intensität" value={diff.bloom_intensity} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.bloom_intensity = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.bloom_intensity = v; }, true)} />
-          <SliderRow label="Bloom Größe" value={diff.bloom_size} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.bloom_size = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.bloom_size = v; }, true)} />
+        <SubSection title={t("grain.psf_group", "3-Komponenten PSF (Core / Halo / Bloom)")}>
+          <SliderRow label={t("grain.psf_core_int", "Core Intensität")} value={diff.core_intensity} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.core_intensity = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.core_intensity = v; }, true)} />
+          <SliderRow label={t("grain.psf_core_size", "Core Größe")} value={diff.core_size} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.core_size = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.core_size = v; }, true)} />
+          <SliderRow label={t("grain.psf_halo_int", "Halo Intensität")} value={diff.halo_intensity} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_intensity = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_intensity = v; }, true)} />
+          <SliderRow label={t("grain.psf_halo_size", "Halo Größe")} value={diff.halo_size} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_size = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.halo_size = v; }, true)} />
+          <SliderRow label={t("grain.psf_bloom_int", "Bloom Intensität")} value={diff.bloom_intensity} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.bloom_intensity = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.bloom_intensity = v; }, true)} />
+          <SliderRow label={t("grain.psf_bloom_size", "Bloom Größe")} value={diff.bloom_size} min={0.1} max={3.0} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.bloom_size = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.camera.diffusion_filter.bloom_size = v; }, true)} />
         </SubSection>
       </SubSection>
 
@@ -397,7 +397,7 @@ export function GrainModule({
           <button
             type="button"
             className="mini-chip"
-            title="Zufälliger Korn-Seed"
+            title={t("grain.random_seed", "Zufälliger Korn-Seed")}
             onClick={() => updateRecipe((r) => { r.runtime.film_render.grain.seed = Math.floor(Math.random() * 1_000_000) + 1; }, true)}
           >
             <Dices size={12} />
@@ -509,7 +509,7 @@ export function GrainModule({
 
         <span className="rgb-group-label">{t("grain.rgb_scale_group", "Partikel-Skalierung (R / G / B)")}</span>
         <SliderRow
-          label="Korn-Skala Rot"
+          label={t("grain.scale_r", "Korn-Skala Rot")}
           value={pScale[0]}
           min={0.2}
           max={5.0}
@@ -520,7 +520,7 @@ export function GrainModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale = [v, pScale[1], pScale[2]]; }, true)}
         />
         <SliderRow
-          label="Korn-Skala Grün"
+          label={t("grain.scale_g", "Korn-Skala Grün")}
           value={pScale[1]}
           min={0.2}
           max={5.0}
@@ -531,7 +531,7 @@ export function GrainModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale = [pScale[0], v, pScale[2]]; }, true)}
         />
         <SliderRow
-          label="Korn-Skala Blau"
+          label={t("grain.scale_b", "Korn-Skala Blau")}
           value={pScale[2]}
           min={0.2}
           max={6.0}
@@ -543,17 +543,17 @@ export function GrainModule({
         />
 
         <span className="rgb-group-label">{t("grain.layers_group", "Schicht-Verteilung (Fast / Mid / Slow)")}</span>
-        <SliderRow label="Fast-Schicht" value={pScaleLayers[0]} min={0.5} max={4.0} step={0.05} defaultValue={2.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [v, pScaleLayers[1], pScaleLayers[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [v, pScaleLayers[1], pScaleLayers[2]]; }, true)} />
-        <SliderRow label="Mid-Schicht" value={pScaleLayers[1]} min={0.3} max={2.5} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [pScaleLayers[0], v, pScaleLayers[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [pScaleLayers[0], v, pScaleLayers[2]]; }, true)} />
-        <SliderRow label="Slow-Schicht" value={pScaleLayers[2]} min={0.1} max={1.5} step={0.05} defaultValue={0.5} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [pScaleLayers[0], pScaleLayers[1], v]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [pScaleLayers[0], pScaleLayers[1], v]; }, true)} />
+        <SliderRow label={t("grain.layer_fast", "Fast-Schicht")} value={pScaleLayers[0]} min={0.5} max={4.0} step={0.05} defaultValue={2.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [v, pScaleLayers[1], pScaleLayers[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [v, pScaleLayers[1], pScaleLayers[2]]; }, true)} />
+        <SliderRow label={t("grain.layer_mid", "Mid-Schicht")} value={pScaleLayers[1]} min={0.3} max={2.5} step={0.05} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [pScaleLayers[0], v, pScaleLayers[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [pScaleLayers[0], v, pScaleLayers[2]]; }, true)} />
+        <SliderRow label={t("grain.layer_slow", "Slow-Schicht")} value={pScaleLayers[2]} min={0.1} max={1.5} step={0.05} defaultValue={0.5} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [pScaleLayers[0], pScaleLayers[1], v]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.agx_particle_scale_layers = [pScaleLayers[0], pScaleLayers[1], v]; }, true)} />
 
         <span className="rgb-group-label">{t("grain.unif_dmin_group", "Gleichmäßigkeit & Grundschleier (Dmin)")}</span>
         <SliderRow label="Uniformity R" value={unif[0]} min={0.5} max={1.0} step={0.005} defaultValue={0.97} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.uniformity = [v, unif[1], unif[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.uniformity = [v, unif[1], unif[2]]; }, true)} />
         <SliderRow label="Uniformity G" value={unif[1]} min={0.5} max={1.0} step={0.005} defaultValue={0.99} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.uniformity = [unif[0], v, unif[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.uniformity = [unif[0], v, unif[2]]; }, true)} />
         <SliderRow label="Uniformity B" value={unif[2]} min={0.5} max={1.0} step={0.005} defaultValue={0.97} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.uniformity = [unif[0], unif[1], v]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.uniformity = [unif[0], unif[1], v]; }, true)} />
-        <SliderRow label="Dmin Rot" value={dMin[0]} min={0} max={0.15} step={0.002} defaultValue={0.03} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [v, dMin[1], dMin[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [v, dMin[1], dMin[2]]; }, true)} />
-        <SliderRow label="Dmin Grün" value={dMin[1]} min={0} max={0.15} step={0.002} defaultValue={0.03} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [dMin[0], v, dMin[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [dMin[0], v, dMin[2]]; }, true)} />
-        <SliderRow label="Dmin Blau" value={dMin[2]} min={0} max={0.15} step={0.002} defaultValue={0.03} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [dMin[0], dMin[1], v]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [dMin[0], dMin[1], v]; }, true)} />
+        <SliderRow label={t("grain.dmin_r", "Dmin Rot")} value={dMin[0]} min={0} max={0.15} step={0.002} defaultValue={0.03} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [v, dMin[1], dMin[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [v, dMin[1], dMin[2]]; }, true)} />
+        <SliderRow label={t("grain.dmin_g", "Dmin Grün")} value={dMin[1]} min={0} max={0.15} step={0.002} defaultValue={0.03} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [dMin[0], v, dMin[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [dMin[0], v, dMin[2]]; }, true)} />
+        <SliderRow label={t("grain.dmin_b", "Dmin Blau")} value={dMin[2]} min={0} max={0.15} step={0.002} defaultValue={0.03} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [dMin[0], dMin[1], v]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.grain.density_min = [dMin[0], dMin[1], v]; }, true)} />
       </SubSection>
     </ModuleAccordion>
   );

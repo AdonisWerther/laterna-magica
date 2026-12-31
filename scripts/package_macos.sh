@@ -34,15 +34,45 @@ if [ -f "THIRD_PARTY_NOTICES.md" ]; then
   cp "THIRD_PARTY_NOTICES.md" "$RES_DIR/THIRD_PARTY_NOTICES.md"
 fi
 
-# Optionally bundle Homebrew FFmpeg and ONNX Runtime if present on build host
-if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+# Optionally bundle FFmpeg only if portable (no Homebrew/local dynamic dylib deps)
+if [ -n "${MACOS_FFMPEG_DIR:-}" ] && [ -x "$MACOS_FFMPEG_DIR/ffmpeg" ] && [ -x "$MACOS_FFMPEG_DIR/ffprobe" ]; then
   mkdir -p "$RES_DIR/ffmpeg"
-  cp "$(command -v ffmpeg)" "$RES_DIR/ffmpeg/ffmpeg"
-  cp "$(command -v ffprobe)" "$RES_DIR/ffmpeg/ffprobe"
+  cp -R "$MACOS_FFMPEG_DIR"/. "$RES_DIR/ffmpeg/"
   chmod +x "$RES_DIR/ffmpeg/ffmpeg" "$RES_DIR/ffmpeg/ffprobe"
+elif command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+  FF_BIN="$(command -v ffmpeg)"
+  FP_BIN="$(command -v ffprobe)"
+  if command -v otool >/dev/null 2>&1 && otool -L "$FF_BIN" "$FP_BIN" 2>/dev/null | grep -Eq '/opt/homebrew/|/usr/local/opt/'; then
+    echo "INFO: Skipping dynamic Homebrew FFmpeg bundle (would fail on Macs without Homebrew)."
+  else
+    mkdir -p "$RES_DIR/ffmpeg"
+    cp "$FF_BIN" "$RES_DIR/ffmpeg/ffmpeg"
+    cp "$FP_BIN" "$RES_DIR/ffmpeg/ffprobe"
+    chmod +x "$RES_DIR/ffmpeg/ffmpeg" "$RES_DIR/ffmpeg/ffprobe"
+  fi
 fi
-if [ -f "$ROOT/packaging/onnxruntime/libonnxruntime.dylib" ]; then
-  cp "$ROOT/packaging/onnxruntime/libonnxruntime.dylib" "$RES_DIR/libonnxruntime.dylib"
+
+# Bundle ONNX Runtime (CoreML) for AI Depth Bokeh if staged or downloadable
+ORT_DYLIB="$ROOT/packaging/onnxruntime/libonnxruntime.dylib"
+if [ ! -f "$ORT_DYLIB" ] && [ "$(uname -m)" = "arm64" ]; then
+  echo "INFO: Attempting best-effort staging of onnxruntime-osx-arm64-1.22.1..."
+  ORT_TMP="$(mktemp -d)"
+  if curl -fL --retry 2 --retry-delay 2 -sS -o "$ORT_TMP/ort.tgz" \
+      "https://github.com/microsoft/onnxruntime/releases/download/v1.22.1/onnxruntime-osx-arm64-1.22.1.tgz"; then
+    if tar -xzf "$ORT_TMP/ort.tgz" -C "$ORT_TMP"; then
+      FOUND_DYLIB="$(find "$ORT_TMP" -type f -name 'libonnxruntime*.dylib' | head -n 1 || true)"
+      if [ -n "$FOUND_DYLIB" ]; then
+        mkdir -p "$ROOT/packaging/onnxruntime"
+        cp "$FOUND_DYLIB" "$ORT_DYLIB"
+      fi
+    fi
+  else
+    echo "WARN: Could not download onnxruntime-osx-arm64-1.22.1.tgz; continuing without bundled CoreML runtime."
+  fi
+  rm -rf "$ORT_TMP"
+fi
+if [ -f "$ORT_DYLIB" ]; then
+  cp "$ORT_DYLIB" "$RES_DIR/libonnxruntime.dylib"
 fi
 
 cat > "$CONTENTS/Info.plist" <<EOF

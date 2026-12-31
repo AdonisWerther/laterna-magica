@@ -84,14 +84,14 @@ export function LutModule({
         options={[
           { value: "spektrafilm", label: "Film" },
           { value: "spektrafilm_plus_lut", label: "+ LUT" },
-          { value: "lut_plus_analog_optics", label: "Nur LUT" },
+          { value: "lut_plus_analog_optics", label: t("lut.mode_only", "Nur LUT") },
         ]}
         onChange={(m) => updateRecipe((r) => { r.mode = m; }, true)}
       />
 
       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
         <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-          Eingangsfarbraum (Override){snapshot.detectedIcc ? ` · ICC: ${snapshot.detectedIcc}` : ""}
+          {t("lut.input_override", "Eingangsfarbraum (Override)")}{snapshot.detectedIcc ? ` · ICC: ${snapshot.detectedIcc}` : ""}
         </span>
         <select
           className="glass-select"
@@ -172,8 +172,8 @@ export function LutModule({
             rgb={RGB}
             value={recipe.lut.placement}
             options={[
-              { value: "pre_film", label: "Vor Film" },
-              { value: "post_film", label: "Nach Film" },
+              { value: "pre_film", label: t("lut.pre_film", "Vor Film") },
+              { value: "post_film", label: t("lut.post_film", "Nach Film") },
             ]}
             onChange={(p) => updateRecipe((r) => { r.lut.placement = p; }, true)}
           />

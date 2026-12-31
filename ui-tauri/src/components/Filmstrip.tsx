@@ -81,7 +81,7 @@ export function Filmstrip({
               className="mini-chip is-active"
               style={{ "--m-rgb": "230, 169, 74", display: "inline-flex", alignItems: "center", gap: 5 } as React.CSSProperties}
               onClick={onClearBatch}
-              title="Auswahl aufheben"
+              title={t("batch.clear_sel", "Auswahl aufheben")}
             >
               <Check size={11} strokeWidth={2.6} />
               <span>{t("batch.active_count", `Batch aktiv · ${batchCount} Fotos ausgewählt`, { count: batchCount })}</span>
@@ -93,7 +93,7 @@ export function Filmstrip({
                 className={`strip-icon-btn ${active?.flagged ? "is-active" : ""}`}
                 disabled={!active}
                 onClick={() => active && onToggleFlag(active.id, !active.flagged)}
-                title="Favorit"
+                title={t("strip.favorite", "Favorit")}
               >
                 <Heart size={13} fill={active?.flagged ? "currentColor" : "none"} />
               </button>
@@ -132,16 +132,16 @@ export function Filmstrip({
               <span>{t("batch.apply_look", "Look übertragen")}</span>
             </button>
           )}
-          <button type="button" className="strip-icon-btn" disabled={!snapshot.canUndo} onClick={onUndo} title="Rückgängig (Ctrl+Z)">
+          <button type="button" className="strip-icon-btn" disabled={!snapshot.canUndo} onClick={onUndo} title={t("strip.undo", "Rückgängig (Ctrl+Z)")}>
             <Undo2 size={13} />
           </button>
-          <button type="button" className="strip-icon-btn" disabled={!snapshot.canRedo} onClick={onRedo} title="Wiederholen (Ctrl+Y)">
+          <button type="button" className="strip-icon-btn" disabled={!snapshot.canRedo} onClick={onRedo} title={t("strip.redo", "Wiederholen (Ctrl+Y)")}>
             <Redo2 size={13} />
           </button>
-          <button type="button" className="strip-icon-btn" disabled={!active} onClick={() => onRotate("ccw")} title="90° links">
+          <button type="button" className="strip-icon-btn" disabled={!active} onClick={() => onRotate("ccw")} title={t("strip.rot_ccw", "90° links")}>
             <RotateCcw size={12.5} />
           </button>
-          <button type="button" className="strip-icon-btn" disabled={!active} onClick={() => onRotate("cw")} title="90° rechts">
+          <button type="button" className="strip-icon-btn" disabled={!active} onClick={() => onRotate("cw")} title={t("strip.rot_cw", "90° rechts")}>
             <RotateCw size={12.5} />
           </button>
           <button
@@ -149,7 +149,7 @@ export function Filmstrip({
             className={`strip-icon-btn ${snapshot.cropMode ? "is-active" : ""}`}
             disabled={!active}
             onClick={onToggleCrop}
-            title="Zuschneiden"
+            title={t("strip.crop", "Zuschneiden")}
           >
             <Crop size={13} />
           </button>
@@ -170,7 +170,7 @@ export function Filmstrip({
             className={`strip-icon-btn ${splitEnabled ? "is-active" : ""}`}
             disabled={!active}
             onClick={onToggleSplit}
-            title="Vorher / Nachher"
+            title={t("strip.split", "Vorher / Nachher")}
           >
             <Columns2 size={13.5} />
           </button>
@@ -181,11 +181,11 @@ export function Filmstrip({
             onMouseDown={() => onHoldOriginalChange(true)}
             onMouseUp={() => onHoldOriginalChange(false)}
             onMouseLeave={() => onHoldOriginalChange(false)}
-            title="Original halten (Leertaste)"
+            title={t("strip.hold_original", "Original halten (Leertaste)")}
           >
             <Eye size={13.5} />
           </button>
-          <button type="button" className="strip-icon-btn" onClick={onOpenMedia} title="Medien hinzufügen">
+          <button type="button" className="strip-icon-btn" onClick={onOpenMedia} title={t("strip.add_media", "Medien hinzufügen")}>
             <Plus size={14} />
           </button>
         </div>
@@ -198,7 +198,7 @@ export function Filmstrip({
             <div
               key={s.id}
               className={`strip-tile ${isActive ? "is-active" : ""} ${s.batchSelected ? "is-batch" : ""}`}
-              title={`${s.displayName} (Strg/Umschalt für Batch)`}
+              title={`${s.displayName} (${t("strip.batch_hint", "Strg/Umschalt für Batch")})`}
               onClick={(e) => {
                 if (e.ctrlKey || e.metaKey || e.shiftKey) {
                   onToggleBatch(s.id, e.shiftKey);
@@ -238,7 +238,7 @@ export function Filmstrip({
                   e.stopPropagation();
                   onCloseSession(s.id);
                 }}
-                title="Schließen"
+                title={t("common.close", "Schließen")}
               >
                 <X size={10} strokeWidth={2.5} />
               </button>

@@ -66,18 +66,18 @@ export function MatchModule({
 
   const sharpnessLabel = sig
     ? sig.sharpness.sharpness_score < 0.35
-      ? "Weich"
+      ? t("match.sharp_soft", "Weich")
       : sig.sharpness.sharpness_score < 0.65
-      ? "Mittel"
-      : "Scharf"
+      ? t("match.sharp_med", "Mittel")
+      : t("match.sharp_sharp", "Scharf")
     : "";
 
   const grainLabel = sig
     ? sig.grain.grain_rms_luma >= 0.028
-      ? "Starkes Korn"
+      ? t("match.grain_heavy", "Starkes Korn")
       : sig.grain.grain_rms_luma >= 0.012
-      ? "Mittleres Korn"
-      : "Feines Korn"
+      ? t("match.grain_med", "Mittleres Korn")
+      : t("match.grain_fine", "Feines Korn")
     : "";
 
   return (
@@ -100,10 +100,10 @@ export function MatchModule({
         </button>
         {snapshot.referencePath && (
           <>
-            <button type="button" className="mini-chip" style={{ width: 28, height: 28, display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }} onClick={onRerun} title="Neu analysieren">
+            <button type="button" className="mini-chip" style={{ width: 28, height: 28, display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }} onClick={onRerun} title={t("match.rerun", "Neu analysieren")}>
               <RefreshCw size={12} />
             </button>
-            <button type="button" className="mini-chip" style={{ width: 28, height: 28, display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }} onClick={onClear} title="Entfernen">
+            <button type="button" className="mini-chip" style={{ width: 28, height: 28, display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }} onClick={onClear} title={t("match.remove", "Entfernen")}>
               <Trash2 size={12} />
             </button>
           </>
@@ -133,11 +133,11 @@ export function MatchModule({
       {/* Detected analog signature traits */}
       {sig && (
         <div className="info-badge-row">
-          <span className="info-badge is-accent">{sig.color.is_monochrome ? "S/W" : "Farbe"}</span>
-          <span className="info-badge">Schärfe: {sharpnessLabel}</span>
+          <span className="info-badge is-accent">{sig.color.is_monochrome ? t("film.cat_bw", "S/W") : t("match.color", "Farbe")}</span>
+          <span className="info-badge">{t("match.sharpness_prefix", "Schärfe")}: {sharpnessLabel}</span>
           <span className="info-badge">{grainLabel}</span>
-          {sig.halation.halation_detected && <span className="info-badge">Halation erkannt</span>}
-          {(sig.color.black_floor ?? 0) > 0.075 && <span className="info-badge">Gehobene Schatten</span>}
+          {sig.halation.halation_detected && <span className="info-badge">{t("match.halation_found", "Halation erkannt")}</span>}
+          {(sig.color.black_floor ?? 0) > 0.075 && <span className="info-badge">{t("match.lifted_blacks", "Gehobene Schatten")}</span>}
         </div>
       )}
 
@@ -172,7 +172,7 @@ export function MatchModule({
         </div>
       )}
 
-      <span className="rgb-group-label">Transfer-Intensität</span>
+      <span className="rgb-group-label">{t("match.transfer_intensity", "Transfer-Intensität")}</span>
       <SliderRow
         label={t("match.color_fidelity", "Farbtreue")}
         value={ctrl.color_fidelity * 100}
@@ -192,7 +192,7 @@ export function MatchModule({
       />
       {ctrl.apply_softness && (
         <SliderRow
-          label="Weichheit-Anteil"
+          label={t("match.softness_amount", "Weichheit-Anteil")}
           value={ctrl.softness_amount * 100}
           min={0}
           max={150}
@@ -211,7 +211,7 @@ export function MatchModule({
       />
       {ctrl.apply_grain_halation && (
         <SliderRow
-          label="Korn/Hal.-Anteil"
+          label={t("match.grain_amount", "Korn/Hal.-Anteil")}
           value={ctrl.grain_halation_amount * 100}
           min={0}
           max={150}
@@ -247,11 +247,11 @@ export function MatchModule({
           </div>
           <div style={{ display: "flex", gap: 5 }}>
             <button type="button" className="mini-chip" style={{ flex: 1 }} onClick={onJumpToLut}>
-              Als LUT exportieren…
+              {t("match.export_lut", "Als LUT exportieren…")}
             </button>
             {grade.active && (
               <button type="button" className="mini-chip" style={{ flex: 0.7 }} onClick={onToggleGrade}>
-                Grade aus
+                {t("match.grade_off", "Grade aus")}
               </button>
             )}
           </div>

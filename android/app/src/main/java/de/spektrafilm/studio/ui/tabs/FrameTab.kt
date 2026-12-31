@@ -40,11 +40,30 @@ private val FRAME_ASPECTS = listOf(
     "ratio3x2" to "3:2",
     "ratio2x3" to "2:3",
     "ratio4x3" to "4:3",
+    "ratio3x4" to "3:4",
+    "ratio7x6" to "7:6",
+    "ratio6x7" to "6:7",
     "ratio16x9" to "16:9",
+    "ratio9x16" to "9:16",
+    "x_pan" to "XPan",
+    "ratio6x12" to "6×12",
+    "ratio6x17" to "6×17",
+    "din_a" to "DIN A",
+    "din_a_portrait" to "DIN A Hoch",
+    "cinema_academy" to "Academy",
+    "cinema_flat" to "Flat 1.85",
+    "cinema_scope" to "Scope 2.39",
     "polaroid600" to "Polaroid 600",
     "instax_mini" to "Instax Mini",
     "instax_square" to "Instax Square",
     "instax_wide" to "Instax Wide"
+)
+
+private val FRAME_STYLES = listOf(
+    "classic" to "Klassisch",
+    "negative_carrier" to "Carrier",
+    "film_strip35mm" to "35mm",
+    "slide_mount" to "Dia"
 )
 
 private val QUICK_FRAME_COLORS = listOf(
@@ -67,8 +86,34 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
     val fitMode = ed.getString("paper_frame", "fit_mode", default = "contain")
     val colorMode = ed.getString("paper_frame", "color_mode", default = "selected_paper")
     val finish = ed.getString("paper_frame", "surface_finish", default = "baryta_fiber")
+    val frameStyle = ed.getString("paper_frame", "style", default = "classic")
+    val rotation = ed.getString("rotation", default = "deg0")
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 0. Non-destructive 90° Rotation Card
+        StudioCard(
+            title = "Rotation (90°)",
+            subtitle = "Verlustfreie Drehung vor Optik, Film & Rahmen"
+        ) {
+            val rotLabel = when (rotation) {
+                "deg90" -> "90°"
+                "deg180" -> "180°"
+                "deg270" -> "270°"
+                else -> "0°"
+            }
+            Text("Aktuell: $rotLabel", color = palette.accent, fontSize = 11.5.sp)
+            Spacer(Modifier.height(6.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PillChip(label = "-90°", selected = false, onClick = { vm.rotate90("ccw") })
+                PillChip(label = "+90°", selected = false, onClick = { vm.rotate90("cw") })
+                PillChip(label = "180°", selected = false, onClick = { vm.rotate90("180") })
+                PillChip(label = "0° Reset", selected = rotation == "deg0", onClick = { vm.rotate90("reset") })
+            }
+        }
+
         StudioCard(
             title = tr("frame.card_preset_title"),
             subtitle = tr("frame.card_preset_sub")
@@ -111,6 +156,24 @@ fun FrameTab(state: StudioUiState, vm: StudioViewModel) {
                 title = tr("frame.card_geom_title"),
                 subtitle = tr("frame.card_geom_sub")
             ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for ((id, label) in FRAME_STYLES) {
+                        PillChip(
+                            label = label,
+                            selected = frameStyle == id,
+                            onClick = {
+                                vm.editRecipe {
+                                    it.setString(id, "paper_frame", "style")
+                                    it.setString("custom", "paper_frame", "preset_id")
+                                }
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)

@@ -1,4 +1,4 @@
-name: Build & Release (Windows + Android)
+name: Build & Release (Windows + macOS + Android)
 
 on:
   push:

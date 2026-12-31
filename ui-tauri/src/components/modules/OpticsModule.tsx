@@ -208,7 +208,7 @@ export function OpticsModule({
               key={p.id}
               type="button"
               className={`mini-chip ${vb.active && vb.style === p.params.style ? "is-active" : ""}`}
-              title={p.description}
+              title={t(`catalog.bokeh.${p.id}.desc`, p.description)}
               onClick={() =>
                 updateRecipe((r) => {
                   r.vintage_bokeh = {
@@ -223,7 +223,7 @@ export function OpticsModule({
                 }, true)
               }
             >
-              {p.label}
+              {t(`catalog.bokeh.${p.id}.label`, p.label)}
             </button>
           ))}
         </div>
@@ -361,7 +361,7 @@ export function OpticsModule({
             {t("optics.load_depth", "Map…")}
           </button>
           {snapshot.depthMapName && (
-            <button type="button" className="mini-chip" onClick={onClearDepthMap} title="Tiefenkarte entfernen">
+            <button type="button" className="mini-chip" onClick={onClearDepthMap} title={t("optics.clear_depth", "Tiefenkarte entfernen")}>
               ×
             </button>
           )}
@@ -372,9 +372,9 @@ export function OpticsModule({
             rgb={RGB}
             value={vb.depth_source}
             options={[
-              { value: "radial_zone", label: "Radial" },
-              { value: "auto_ai", label: "KI-Tiefe" },
-              { value: "external_map", label: "Extern" },
+              { value: "radial_zone", label: t("optics.depth_radial", "Radial") },
+              { value: "auto_ai", label: t("optics.depth_ai_short", "KI-Tiefe") },
+              { value: "external_map", label: t("optics.depth_external", "Extern") },
             ]}
             onChange={(src) => updateRecipe((r) => { r.vintage_bokeh.depth_source = src; }, true)}
           />
@@ -427,14 +427,14 @@ export function OpticsModule({
               key={p.id}
               type="button"
               className={`mini-chip ${ca.preset_id === p.id && ca.active ? "is-active" : ""}`}
-              title={p.description}
+              title={t(`catalog.ca.${p.id}.desc`, p.description)}
               onClick={() =>
                 updateRecipe((r) => {
                   r.chromatic_aberration = { ...p.params };
                 }, true)
               }
             >
-              {p.label}
+              {t(`catalog.ca.${p.id}.label`, p.label)}
             </button>
           ))}
         </div>

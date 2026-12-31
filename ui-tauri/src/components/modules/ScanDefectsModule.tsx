@@ -18,15 +18,15 @@ import { ModuleAccordion, SegmentedBar, SliderRow, SubSection, ToggleRow } from 
 
 const RGB = "166, 98, 246";
 
-const LEAK_EDGES: { value: LightLeakEdge; label: string }[] = [
-  { value: "right", label: "Rechts" },
-  { value: "left", label: "Links" },
-  { value: "top", label: "Oben" },
-  { value: "bottom", label: "Unten" },
-  { value: "corner_top_left", label: "Ecke OL" },
-  { value: "corner_bottom_right", label: "Ecke UR" },
-  { value: "vertical_hinge_band", label: "Scharnier" },
-  { value: "sprocket_edge", label: "Perforation" },
+const LEAK_EDGES: { value: LightLeakEdge; key: string; fb: string }[] = [
+  { value: "right", key: "defects.edge.right", fb: "Rechts" },
+  { value: "left", key: "defects.edge.left", fb: "Links" },
+  { value: "top", key: "defects.edge.top", fb: "Oben" },
+  { value: "bottom", key: "defects.edge.bottom", fb: "Unten" },
+  { value: "corner_top_left", key: "defects.edge.corner_tl", fb: "Ecke OL" },
+  { value: "corner_bottom_right", key: "defects.edge.corner_br", fb: "Ecke UR" },
+  { value: "vertical_hinge_band", key: "defects.edge.hinge", fb: "Scharnier" },
+  { value: "sprocket_edge", key: "defects.edge.sprocket", fb: "Perforation" },
 ];
 
 interface ScanDefectsModuleProps {
@@ -158,7 +158,7 @@ export function ScanDefectsModule({
       {/* Scanner-Optik, Rauschen, Glare & Kalibrierung */}
       <SubSection title={t("scanner.optics_section", "Scanner-Optik, Rauschen, Glare & Kalibrierung")}>
         <SliderRow
-          label="Scanner-Unschärfe"
+          label={t("scanner.blur", "Scanner-Unschärfe")}
           value={scn.lens_blur}
           min={0}
           max={3.0}
@@ -169,7 +169,7 @@ export function ScanDefectsModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.scanner.lens_blur = v; }, true)}
         />
         <SliderRow
-          label="USM-Radius"
+          label={t("grain.usm_radius", "USM-Radius")}
           value={scn.unsharp_mask[0]}
           min={0}
           max={2.5}
@@ -180,7 +180,7 @@ export function ScanDefectsModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.scanner.unsharp_mask = [v, r.runtime.scanner.unsharp_mask[1]]; }, true)}
         />
         <SliderRow
-          label="USM-Stärke"
+          label={t("scanner.usm_strength", "USM-Stärke")}
           value={scn.unsharp_mask[1]}
           min={0}
           max={2.0}
@@ -191,9 +191,9 @@ export function ScanDefectsModule({
           onCommit={(v) => updateRecipe((r) => { r.runtime.scanner.unsharp_mask = [r.runtime.scanner.unsharp_mask[0], v]; }, true)}
         />
 
-        <span className="rgb-group-label">Scanner-Sensorrauschen (Photon / Read)</span>
+        <span className="rgb-group-label">{t("scanner.noise_group", "Scanner-Sensorrauschen (Photon / Read)")}</span>
         <SliderRow
-          label="Licht-Rauschen"
+          label={t("scanner.light_noise", "Licht-Rauschen")}
           value={sfx.light_noise_amount * 100}
           min={0}
           max={100}
@@ -204,7 +204,7 @@ export function ScanDefectsModule({
           onCommit={(v) => updateRecipe((r) => { r.scanner_fx.light_noise_amount = v / 100; r.scanner_fx.preset_id = "custom"; }, true)}
         />
         <SliderRow
-          label="Schatten-Rauschen"
+          label={t("scanner.shadow_noise", "Schatten-Rauschen")}
           value={sfx.shadow_noise_amount * 100}
           min={0}
           max={100}
@@ -215,7 +215,7 @@ export function ScanDefectsModule({
           onCommit={(v) => updateRecipe((r) => { r.scanner_fx.shadow_noise_amount = v / 100; r.scanner_fx.preset_id = "custom"; }, true)}
         />
         <SliderRow
-          label="Farbrausch-Anteil"
+          label={t("scanner.chroma_noise", "Farbrausch-Anteil")}
           value={sfx.chroma_noise_ratio * 100}
           min={0}
           max={100}
@@ -226,9 +226,9 @@ export function ScanDefectsModule({
           onCommit={(v) => updateRecipe((r) => { r.scanner_fx.chroma_noise_ratio = v / 100; r.scanner_fx.preset_id = "custom"; }, true)}
         />
 
-        <span className="rgb-group-label">Betrachtungs-Glare (Film & Papier synchron)</span>
+        <span className="rgb-group-label">{t("scanner.glare_group", "Betrachtungs-Glare (Film & Papier synchron)")}</span>
         <ToggleRow
-          label="Glare aktiv"
+          label={t("scanner.glare_active", "Glare aktiv")}
           checked={glare.active}
           small
           onChange={(v) => syncGlare((g) => { g.active = v; }, true)}
@@ -236,7 +236,7 @@ export function ScanDefectsModule({
         {glare.active && (
           <>
             <SliderRow
-              label="Glare-Prozent"
+              label={t("scanner.glare_pct", "Glare-Prozent")}
               value={glare.percent}
               min={0}
               max={0.5}
@@ -247,7 +247,7 @@ export function ScanDefectsModule({
               onCommit={(v) => syncGlare((g) => { g.percent = v; }, true)}
             />
             <SliderRow
-              label="Glare-Rauigkeit"
+              label={t("scanner.glare_roughness", "Glare-Rauigkeit")}
               value={glare.roughness}
               min={0}
               max={2.0}
@@ -258,7 +258,7 @@ export function ScanDefectsModule({
               onCommit={(v) => syncGlare((g) => { g.roughness = v; }, true)}
             />
             <SliderRow
-              label="Glare-Blur"
+              label={t("scanner.glare_blur", "Glare-Blur")}
               value={glare.blur}
               min={0}
               max={5.0}
@@ -271,16 +271,16 @@ export function ScanDefectsModule({
           </>
         )}
 
-        <span className="rgb-group-label">Weiß- / Schwarzpunkt-Kalibrierung</span>
+        <span className="rgb-group-label">{t("scanner.wb_group", "Weiß- / Schwarzpunkt-Kalibrierung")}</span>
         <ToggleRow
-          label="Weißpunkt-Korrektur"
+          label={t("scanner.white_corr", "Weißpunkt-Korrektur")}
           checked={scn.white_correction}
           small
           onChange={(v) => updateRecipe((r) => { r.runtime.scanner.white_correction = v; }, true)}
         />
         {scn.white_correction && (
           <SliderRow
-            label="Weiß-Pegel"
+            label={t("scanner.white_level", "Weiß-Pegel")}
             value={scn.white_level}
             min={0.8}
             max={1.0}
@@ -292,14 +292,14 @@ export function ScanDefectsModule({
           />
         )}
         <ToggleRow
-          label="Schwarzpunkt-Korrektur"
+          label={t("scanner.black_corr", "Schwarzpunkt-Korrektur")}
           checked={scn.black_correction}
           small
           onChange={(v) => updateRecipe((r) => { r.runtime.scanner.black_correction = v; }, true)}
         />
         {scn.black_correction && (
           <SliderRow
-            label="Schwarz-Pegel"
+            label={t("scanner.black_level", "Schwarz-Pegel")}
             value={scn.black_level}
             min={0.0}
             max={0.15}
@@ -333,7 +333,7 @@ export function ScanDefectsModule({
           </button>
         </div>
         <ToggleRow
-          label="Auto-Zufall pro Bild/Export"
+          label={t("defects.auto_seed", "Auto-Zufall pro Bild/Export")}
           checked={ll.auto_randomize_seed}
           small
           onChange={(v) => updateRecipe((r) => { r.analog_defects.light_leaks.auto_randomize_seed = v; }, true)}
@@ -389,11 +389,11 @@ export function ScanDefectsModule({
                 value={ll.motion_mode}
                 onChange={(e) => updateRecipe((r) => { r.analog_defects.light_leaks.motion_mode = e.target.value as LightLeakMotionMode; }, true)}
               >
-                <option value="static">Statisch</option>
-                <option value="door_seal_drift">Dichtungs-Drift</option>
-                <option value="reel_pulse">Rollen-Puls</option>
-                <option value="film_burn_flash">Film-Burn Flash</option>
-                <option value="light_piping">Light Piping</option>
+                <option value="static">{t("defects.motion.static", "Statisch")}</option>
+                <option value="door_seal_drift">{t("defects.motion.drift", "Dichtungs-Drift")}</option>
+                <option value="reel_pulse">{t("defects.motion.pulse", "Rollen-Puls")}</option>
+                <option value="film_burn_flash">{t("defects.motion.burn", "Film-Burn Flash")}</option>
+                <option value="light_piping">{t("defects.motion.piping", "Light Piping")}</option>
               </select>
             </div>
             <div className="chip-row">
@@ -404,7 +404,7 @@ export function ScanDefectsModule({
                   className={`mini-chip ${ll.edge === ed.value ? "is-active" : ""}`}
                   onClick={() => updateRecipe((r) => { r.analog_defects.light_leaks.edge = ed.value; r.analog_defects.light_leaks.preset_id = "custom"; }, true)}
                 >
-                  {ed.label}
+                  {t(ed.key, ed.fb)}
                 </button>
               ))}
             </div>
@@ -420,7 +420,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.light_leaks.intensity = v / 100; }, true)}
             />
             <SliderRow
-              label="Position"
+              label={t("defects.position", "Position")}
               value={ll.position * 100}
               min={0}
               max={100}
@@ -431,7 +431,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.light_leaks.position = v / 100; }, true)}
             />
             <SliderRow
-              label="Breite"
+              label={t("defects.width", "Breite")}
               value={ll.width * 100}
               min={5}
               max={85}
@@ -442,7 +442,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.light_leaks.width = v / 100; }, true)}
             />
             <SliderRow
-              label="Farbwärme"
+              label={t("defects.warmth", "Farbwärme")}
               value={ll.warmth * 100}
               min={-100}
               max={100}
@@ -453,7 +453,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.light_leaks.warmth = v / 100; }, true)}
             />
             <SliderRow
-              label="Streuung (Flare)"
+              label={t("defects.flare", "Streuung (Flare)")}
               value={ll.flare_spread * 100}
               min={0}
               max={100}
@@ -464,7 +464,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.light_leaks.flare_spread = v / 100; }, true)}
             />
             <SliderRow
-              label="Organik / Rauigkeit"
+              label={t("defects.organic", "Organik / Rauigkeit")}
               value={ll.organic_roughness * 100}
               min={0}
               max={100}
@@ -476,9 +476,9 @@ export function ScanDefectsModule({
             />
             {ll.motion_mode !== "static" && (
               <>
-                <span className="rgb-group-label">Dynamische Video-Bewegung</span>
+                <span className="rgb-group-label">{t("defects.motion_group", "Dynamische Video-Bewegung")}</span>
                 <SliderRow
-                  label="Geschwindigkeit"
+                  label={t("defects.motion_speed", "Geschwindigkeit")}
                   value={ll.motion_speed}
                   min={0.1}
                   max={4.0}
@@ -489,7 +489,7 @@ export function ScanDefectsModule({
                   onCommit={(v) => updateRecipe((r) => { r.analog_defects.light_leaks.motion_speed = v; }, true)}
                 />
                 <SliderRow
-                  label="Bewegungs-Stärke"
+                  label={t("defects.motion_amount", "Bewegungs-Stärke")}
                   value={ll.motion_amount * 100}
                   min={0}
                   max={100}
@@ -500,7 +500,7 @@ export function ScanDefectsModule({
                   onCommit={(v) => updateRecipe((r) => { r.analog_defects.light_leaks.motion_amount = v / 100; }, true)}
                 />
                 <SliderRow
-                  label="Start-Phase"
+                  label={t("defects.motion_phase", "Start-Phase")}
                   value={ll.motion_phase_sec}
                   min={0}
                   max={10.0}
@@ -537,7 +537,7 @@ export function ScanDefectsModule({
           </button>
         </div>
         <ToggleRow
-          label="Auto-Zufall pro Bild/Export"
+          label={t("defects.auto_seed", "Auto-Zufall pro Bild/Export")}
           checked={sc.auto_randomize_seed}
           small
           onChange={(v) => updateRecipe((r) => { r.analog_defects.scratches.auto_randomize_seed = v; }, true)}
@@ -579,10 +579,10 @@ export function ScanDefectsModule({
               rgb={RGB}
               value={sc.polarity}
               options={[
-                { value: "auto", label: "Auto" },
-                { value: "bright", label: "Hell" },
-                { value: "dark", label: "Dunkel" },
-                { value: "mixed", label: "Gem." },
+                { value: "auto", label: t("defects.pol.auto", "Auto") },
+                { value: "bright", label: t("defects.pol.bright", "Hell") },
+                { value: "dark", label: t("defects.pol.dark", "Dunkel") },
+                { value: "mixed", label: t("defects.pol.mixed", "Gem.") },
               ]}
               onChange={(pol) => updateRecipe((r) => { r.analog_defects.scratches.polarity = pol; }, true)}
             />
@@ -609,7 +609,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.scratches.scratch_density = v / 100; }, true)}
             />
             <SliderRow
-              label="Kratzer-Intensität"
+              label={t("defects.scratch_intensity", "Kratzer-Intensität")}
               value={sc.scratch_intensity * 100}
               min={0}
               max={100}
@@ -620,7 +620,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.scratches.scratch_intensity = v / 100; }, true)}
             />
             <SliderRow
-              label="Kratzer-Breite"
+              label={t("defects.scratch_width", "Kratzer-Breite")}
               value={sc.scratch_width}
               min={0.25}
               max={2.5}
@@ -631,7 +631,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.scratches.scratch_width = v; }, true)}
             />
             <SliderRow
-              label="Farb-Emulsionskr."
+              label={t("defects.emulsion_scratches", "Farb-Emulsionskr.")}
               value={sc.emulsion_color_scratches * 100}
               min={0}
               max={100}
@@ -642,7 +642,7 @@ export function ScanDefectsModule({
               onCommit={(v) => updateRecipe((r) => { r.analog_defects.scratches.emulsion_color_scratches = v / 100; }, true)}
             />
             <SliderRow
-              label="Haare & Fussel"
+              label={t("defects.hairs", "Haare & Fussel")}
               value={sc.hair_fibers * 100}
               min={0}
               max={100}
@@ -677,7 +677,7 @@ export function ScanDefectsModule({
           </button>
         </div>
         <ToggleRow
-          label="Auto-Zufall pro Bild/Export"
+          label={t("defects.auto_seed", "Auto-Zufall pro Bild/Export")}
           checked={tx.auto_randomize_seed}
           small
           onChange={(v) => updateRecipe((r) => { r.analog_defects.textures.auto_randomize_seed = v; }, true)}

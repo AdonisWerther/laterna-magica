@@ -64,17 +64,17 @@ export function ModuleAccordion({
               type="button"
               className={`mod-icon-btn ${active ? "" : "is-off"}`}
               onClick={onToggleActive}
-              title={active ? "Deaktivieren" : "Aktivieren"}
+              title={active ? "Disable" : "Enable"}
             >
               {active ? <Eye size={13.5} strokeWidth={1.9} /> : <EyeOff size={13.5} strokeWidth={1.9} />}
             </button>
           )}
           {onReset && (
-            <button type="button" className="mod-icon-btn" onClick={onReset} title="Zurücksetzen">
+            <button type="button" className="mod-icon-btn" onClick={onReset} title="Reset">
               <RotateCcw size={12.5} strokeWidth={1.9} />
             </button>
           )}
-          <button type="button" className="mod-icon-btn" onClick={onToggleExpand} title="Einklappen">
+          <button type="button" className="mod-icon-btn" onClick={onToggleExpand} title="Collapse">
             <ChevronUp size={14} strokeWidth={1.9} />
           </button>
         </div>

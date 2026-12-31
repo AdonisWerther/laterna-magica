@@ -181,7 +181,7 @@ export function VideoModule({
             onChange={(std) => updateRecipe((r) => { r.analog_video.vhs_phys.standard = std; }, true)}
           />
           <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-            <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>Aufnahmeröhre (Camera Tube)</span>
+            <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{t("video.camera_tube", "Aufnahmeröhre (Camera Tube)")}</span>
             <select
               className="glass-select"
               value={av.vhs_phys.camera_tube}
@@ -212,7 +212,7 @@ export function VideoModule({
             <button
               type="button"
               className="mini-chip"
-              title="Neu würfeln"
+              title={t("defects.randomize", "Neu würfeln")}
               onClick={() => updateRecipe((r) => { r.analog_video.vhs_phys.seed = randomSeed(); }, true)}
             >
               <Dices size={12} />
@@ -220,10 +220,10 @@ export function VideoModule({
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>Experten TOML-Overrides</span>
+              <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{t("video.toml_overrides", "Experten TOML-Overrides")}</span>
               {tomlDraft !== av.vhs_phys.extra_toml && (
                 <button type="button" className="mini-chip is-active" onClick={commitToml}>
-                  Anwenden
+                  {t("common.apply", "Anwenden")}
                 </button>
               )}
             </div>
@@ -239,7 +239,7 @@ export function VideoModule({
       ) : (
         <>
           <ToggleRow
-            label="Magnetband-Simulation (ntsc-rs)"
+            label={t("video.ntsc_tape", "Magnetband-Simulation (ntsc-rs)")}
             checked={av.tape.enabled}
             small
             onChange={(on) => updateRecipe((r) => { r.analog_video.tape.enabled = on; r.analog_video.enabled = true; }, true)}
@@ -295,7 +295,7 @@ export function VideoModule({
                 <button
                   type="button"
                   className="mini-chip"
-                  title="Neu würfeln"
+                  title={t("defects.randomize", "Neu würfeln")}
                   onClick={() => updateRecipe((r) => { r.analog_video.tape.seed = randomSeed(); }, true)}
                 >
                   <Dices size={12} />
@@ -311,7 +311,7 @@ export function VideoModule({
               small
               onChange={(on) => updateRecipe((r) => { r.analog_video.crt.enabled = on; }, true)}
             />
-            <SliderRow label="Wölbung" value={av.crt.curvature * 100} min={0} max={100} step={1} defaultValue={8} format={(x) => `${Math.round(x)}%`} onChange={(x) => updateRecipe((r) => { r.analog_video.crt.curvature = x / 100; })} onCommit={(x) => updateRecipe((r) => { r.analog_video.crt.curvature = x / 100; }, true)} />
+            <SliderRow label={t("video.crt_curvature", "Wölbung")} value={av.crt.curvature * 100} min={0} max={100} step={1} defaultValue={8} format={(x) => `${Math.round(x)}%`} onChange={(x) => updateRecipe((r) => { r.analog_video.crt.curvature = x / 100; })} onCommit={(x) => updateRecipe((r) => { r.analog_video.crt.curvature = x / 100; }, true)} />
             <SliderRow label="Scanlines" value={av.crt.scanline_strength * 100} min={0} max={100} step={1} defaultValue={15} format={(x) => `${Math.round(x)}%`} onChange={(x) => updateRecipe((r) => { r.analog_video.crt.scanline_strength = x / 100; })} onCommit={(x) => updateRecipe((r) => { r.analog_video.crt.scanline_strength = x / 100; }, true)} />
             <SliderRow label="Scanline-Anzahl" value={av.crt.scanline_count} min={60} max={1080} step={2} defaultValue={240} format={(x) => `${Math.round(x)}`} onChange={(x) => updateRecipe((r) => { r.analog_video.crt.scanline_count = x; })} onCommit={(x) => updateRecipe((r) => { r.analog_video.crt.scanline_count = x; }, true)} />
             <SliderRow label="Aperture Grille" value={av.crt.aperture_grille * 100} min={0} max={100} step={1} defaultValue={0} format={(x) => `${Math.round(x)}%`} onChange={(x) => updateRecipe((r) => { r.analog_video.crt.aperture_grille = x / 100; })} onCommit={(x) => updateRecipe((r) => { r.analog_video.crt.aperture_grille = x / 100; }, true)} />
@@ -328,7 +328,7 @@ export function VideoModule({
 
       {/* Video-Only: Clip, Trim & Preview Resolution */}
       {isVideo && (
-        <SubSection title="Clip, Trim & Vorschau">
+        <SubSection title={t("video.clip_section", "Clip, Trim & Vorschau")}>
           {v.info && (
             <div className="info-badge-row">
               <span className="info-badge">{v.info.width}×{v.info.height}</span>
@@ -338,20 +338,20 @@ export function VideoModule({
             </div>
           )}
           <div style={{ display: "flex", gap: 4 }}>
-            <button type="button" className="mini-chip" title="Vorheriges Frame" onClick={() => onUpdateVideoState({ frame: Math.max(0, v.frame - 1) })}>
+            <button type="button" className="mini-chip" title={t("video.prev_frame", "Vorheriges Frame")} onClick={() => onUpdateVideoState({ frame: Math.max(0, v.frame - 1) })}>
               <ChevronLeft size={12} />
             </button>
             <span className="mini-chip tabular" style={{ flex: 1, textAlign: "center" }}>F {v.frame}</span>
-            <button type="button" className="mini-chip" title="Nächstes Frame" onClick={() => onUpdateVideoState({ frame: totalFrames > 0 ? Math.min(totalFrames - 1, v.frame + 1) : v.frame + 1 })}>
+            <button type="button" className="mini-chip" title={t("video.next_frame", "Nächstes Frame")} onClick={() => onUpdateVideoState({ frame: totalFrames > 0 ? Math.min(totalFrames - 1, v.frame + 1) : v.frame + 1 })}>
               <ChevronRight size={12} />
             </button>
           </div>
           <div style={{ display: "flex", gap: 4 }}>
             <button type="button" className="mini-chip" style={{ flex: 1 }} onClick={() => onUpdateVideoState({ trimIn: v.frame })}>
-              In setzen
+              {t("video.set_in", "In setzen")}
             </button>
             <button type="button" className="mini-chip" style={{ flex: 1 }} onClick={() => onUpdateVideoState({ trimOut: Math.max(v.trimIn + 1, v.frame) })}>
-              Out setzen
+              {t("video.set_out", "Out setzen")}
             </button>
             <button type="button" className="mini-chip" onClick={() => onUpdateVideoState({ trimIn: 0, trimOut: null })}>
               Reset
@@ -502,7 +502,7 @@ export function VideoModule({
             )}
           </SubSection>
 
-          <SubSection title="Film-Schäden (Staub, Haare, Kratzer)">
+          <SubSection title={t("video.damage_section", "Film-Schäden (Staub, Haare, Kratzer)")}>
             <ToggleRow
               label={t("video.damage", "Film-Schäden aktiv")}
               checked={temp.film_damage.enabled}
@@ -515,10 +515,10 @@ export function VideoModule({
                   rgb={RGB}
                   value={temp.film_damage.polarity}
                   options={[
-                    { value: "auto", label: "Auto" },
-                    { value: "bright", label: "Hell" },
-                    { value: "dark", label: "Dunkel" },
-                    { value: "mixed", label: "Gemischt" },
+                    { value: "auto", label: t("defects.pol.auto", "Auto") },
+                    { value: "bright", label: t("defects.pol.bright", "Hell") },
+                    { value: "dark", label: t("defects.pol.dark", "Dunkel") },
+                    { value: "mixed", label: t("defects.pol.mixed", "Gemischt") },
                   ]}
                   onChange={(pol) => updateTemp((tm) => { tm.film_damage.polarity = pol; })}
                 />

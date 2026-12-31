@@ -13,7 +13,7 @@ use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, jstring};
 use once_cell::sync::Lazy;
 use serde::Serialize;
-use spektrafilm_lut::LutColorSpace;
+use spektrafilm_lut::{LutColorSpace, LutFileFormat};
 use spektrafilm_math::image::ImageBuf;
 use spektrafilm_studio::{
     DepthMapBuf, DoubleExposureContext, ExportBackend, LoadedImage, PreparedStudioRender,
@@ -22,8 +22,9 @@ use spektrafilm_studio::{
     compose_matched_recipe, crop_aspect_presets, double_exposure_presets,
     encode_linear_rec2020_to_u8_rgba, film_format_presets, frame_presets, halation_presets,
     import_profile_json, import_spektrafilm_archive, light_leak_presets, load_image,
-    match_reference_look, read_overlay_manifest, render_image_tiled_with_context, reset_overlay,
-    rollback_overlay, save_image, scanner_presets, scratch_presets, starter_looks,
+    lut_bake::bake_universal_lut, match_reference_look, read_overlay_manifest,
+    render_image_tiled_with_context, reset_overlay, rollback_overlay, save_image, scanner_presets,
+    scratch_presets, starter_looks, texture_presets, toning_presets,
 };
 
 struct BridgeSession {
@@ -92,6 +93,8 @@ fn build_catalog_payload(engine: &StudioEngine, store: &UserStore) -> Result<ser
         "ca_presets": ca_presets(),
         "light_leak_presets": light_leak_presets(),
         "scratch_presets": scratch_presets(),
+        "texture_presets": texture_presets(),
+        "toning_presets": toning_presets(),
         "frame_presets": frame_presets(),
         "crop_aspect_presets": crop_aspect_presets(),
         "double_exposure_presets": double_exposure_presets(),
@@ -461,6 +464,39 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeGetCatalogJ
     to_jstring(&mut env, &s)
 }
 
+fn parse_working_color_space(s: &str) -> WorkingColorSpace {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "srgb" => WorkingColorSpace::Srgb,
+        "display_p3" | "displayp3" | "p3" => WorkingColorSpace::DisplayP3,
+        _ => WorkingColorSpace::AdobeRgb,
+    }
+}
+
+fn parse_lut_color_space(s: &str) -> LutColorSpace {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "vlog" | "v-log" | "v_log" => LutColorSpace::VLog,
+        "slog3" | "s-log3" | "s_log3" => LutColorSpace::SLog3,
+        "clog3" | "c-log3" | "c_log3" => LutColorSpace::CLog3,
+        "nlog" | "n-log" | "n_log" => LutColorSpace::NLog,
+        "flog2" | "f-log2" | "f_log2" => LutColorSpace::FLog2,
+        "applelog" | "apple-log" | "apple_log" => LutColorSpace::AppleLog,
+        "display_p3" | "displayp3" | "p3" => LutColorSpace::DisplayP3,
+        "adobergb" | "adobe_rgb" | "adobe-rgb" => LutColorSpace::AdobeRgb,
+        _ => LutColorSpace::Srgb,
+    }
+}
+
+fn parse_lut_file_format(s: &str) -> LutFileFormat {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "vlt" => LutFileFormat::Vlt,
+        "3dl" | "dl3" => LutFileFormat::Dl3,
+        "csp" => LutFileFormat::Csp,
+        "look" => LutFileFormat::Look,
+        "clf" => LutFileFormat::Clf,
+        _ => LutFileFormat::Cube,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeLoadImage(
     mut env: JNIEnv,
@@ -472,11 +508,7 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeLoadImage(
     let res = (|| -> Result<String> {
         let p = PathBuf::from(jstr(&mut env, image_path)?);
         let cs_str = jstr(&mut env, fallback_color_space)?;
-        let cs = if cs_str.eq_ignore_ascii_case("srgb") {
-            WorkingColorSpace::Srgb
-        } else {
-            WorkingColorSpace::AdobeRgb
-        };
+        let cs = parse_working_color_space(&cs_str);
         let meta = load_image_into_session(&p, max_preview_dim.max(0) as u32, cs)?;
         Ok(ok_json(&meta))
     })();
@@ -657,6 +689,37 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeImportPrese
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeExportUniversalLut(
+    mut env: JNIEnv,
+    _cls: JClass,
+    recipe_json: JString,
+    input_space: JString,
+    output_space: JString,
+    size: jint,
+    format: JString,
+    out_path: JString,
+) -> jstring {
+    let res = (|| -> Result<String> {
+        let rec = StudioRecipe::from_json_str(&jstr(&mut env, recipe_json)?)?;
+        let in_space = parse_lut_color_space(&jstr(&mut env, input_space)?);
+        let out_space = parse_working_color_space(&jstr(&mut env, output_space)?);
+        let fmt = parse_lut_file_format(&jstr(&mut env, format)?);
+        let out = PathBuf::from(jstr(&mut env, out_path)?);
+        let (engine, store) = {
+            let guard = SESSION.lock().map_err(|_| anyhow!("lock poisoned"))?;
+            let sess = guard.as_ref().ok_or_else(|| anyhow!("not initialized"))?;
+            (sess.engine.clone(), sess.store.clone())
+        };
+        bake_universal_lut(&engine, &rec, &store, in_space, out_space, size.clamp(9, 65) as usize, fmt, &out)?;
+        Ok(ok_json(&serde_json::json!({ "path": out.display().to_string() })))
+    })();
+    match res {
+        Ok(s) => to_jstring(&mut env, &s),
+        Err(e) => to_jstring(&mut env, &err_json(e)),
+    }
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeExportLumixS9Lut(
     mut env: JNIEnv,
     _cls: JClass,
@@ -802,11 +865,7 @@ pub extern "system" fn Java_de_spektrafilm_studio_NativeBridge_nativeLoadSecondE
     let res = (|| -> Result<String> {
         let p = PathBuf::from(jstr(&mut env, image_path)?);
         let cs_str = jstr(&mut env, fallback_color_space)?;
-        let cs = if cs_str.eq_ignore_ascii_case("srgb") {
-            WorkingColorSpace::Srgb
-        } else {
-            WorkingColorSpace::AdobeRgb
-        };
+        let cs = parse_working_color_space(&cs_str);
         let meta = load_second_exposure_into_session(&p, max_preview_dim.max(0) as u32, cs)?;
         Ok(ok_json(&meta))
     })();
@@ -1170,6 +1229,78 @@ mod tests {
         }
 
         clear_second_exposure_in_session().expect("clear exp2");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_ffi_v120_textures_tonings_display_p3_and_universal_lut() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let data_dir = repo_root.join("data");
+        let tmp = std::env::temp_dir().join(format!("sf_ffi_v120_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let src_png = tmp.join("src.png");
+        let mut rgb = image::RgbImage::new(32, 24);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            *px = image::Rgb([(x * 7) as u8, (y * 10) as u8, 128]);
+        }
+        rgb.save(&src_png).unwrap();
+
+        let cat = init_session(&data_dir, &tmp.join("user")).expect("init ffi");
+        assert_eq!(cat["texture_presets"].as_array().unwrap().len(), 8);
+        assert_eq!(cat["toning_presets"].as_array().unwrap().len(), 7);
+
+        load_image_into_session(&src_png, 32, WorkingColorSpace::DisplayP3).expect("load p3");
+        let mut rec = StudioRecipe::default();
+        rec.film_profile = "kodak_portra_400".into();
+        rec.runtime.film_render.grain.active = false;
+        rec.runtime.film_render.halation.active = false;
+        rec.export.output_color_space = WorkingColorSpace::DisplayP3;
+        rec.export.format = spektrafilm_studio::ExportFormat::Png8;
+        let out_p3 = tmp.join("out_p3.png");
+        let exp = export_full_res(&rec.to_json_pretty().unwrap(), &out_p3, 32).expect("export p3");
+        assert_eq!(exp["width"], 32);
+        assert!(out_p3.is_file());
+
+        let (engine, store) = {
+            let guard = SESSION.lock().unwrap();
+            let sess = guard.as_ref().unwrap();
+            (sess.engine.clone(), sess.store.clone())
+        };
+        let cube_path = tmp.join("test.cube");
+        let vlt_path = tmp.join("test.vlt");
+        bake_universal_lut(
+            &engine,
+            &rec,
+            &store,
+            LutColorSpace::SLog3,
+            WorkingColorSpace::DisplayP3,
+            9,
+            LutFileFormat::Cube,
+            &cube_path,
+        )
+        .expect("bake cube");
+        bake_universal_lut(
+            &engine,
+            &rec,
+            &store,
+            LutColorSpace::VLog,
+            WorkingColorSpace::Srgb,
+            9,
+            LutFileFormat::Vlt,
+            &vlt_path,
+        )
+        .expect("bake vlt");
+        assert!(cube_path.is_file());
+        assert!(vlt_path.is_file());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

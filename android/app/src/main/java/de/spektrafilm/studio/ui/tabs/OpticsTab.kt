@@ -579,5 +579,115 @@ fun OpticsTab(
                 }
             }
         }
+
+        // 6. Creative Optics (Vignette, Soft Focus / Pro-Mist, Blur Vignette)
+        StudioCard(
+            title = "Kreative Optik",
+            subtitle = "Vignette, Orton/Soft-Focus & Randunschärfe"
+        ) {
+            val coActive = ed.getBool("creative_optics", "active", default = false)
+            StudioToggleRow(
+                label = "Kreative Optik aktiv",
+                checked = coActive,
+                onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "creative_optics", "active") } }
+            )
+            if (coActive) {
+                StudioSlider(
+                    label = "Vignette",
+                    value = ed.getFloat("creative_optics", "vignette_amount", default = 0f) * 100f,
+                    valueRange = -100f..100f,
+                    defaultValue = 0f,
+                    decimals = 0,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "creative_optics", "vignette_amount") } }
+                )
+                StudioSlider(
+                    label = "Mittelpunkt",
+                    value = ed.getFloat("creative_optics", "vignette_midpoint", default = 0.5f) * 100f,
+                    valueRange = 0f..100f,
+                    defaultValue = 50f,
+                    unit = " %",
+                    decimals = 0,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "creative_optics", "vignette_midpoint") } }
+                )
+                StudioSlider(
+                    label = "Weichheit",
+                    value = ed.getFloat("creative_optics", "vignette_feather", default = 0.6f) * 100f,
+                    valueRange = 0f..100f,
+                    defaultValue = 60f,
+                    unit = " %",
+                    decimals = 0,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "creative_optics", "vignette_feather") } }
+                )
+                StudioSlider(
+                    label = "Soft Focus",
+                    value = ed.getFloat("creative_optics", "soft_focus_amount", default = 0f) * 100f,
+                    valueRange = 0f..100f,
+                    defaultValue = 0f,
+                    unit = " %",
+                    decimals = 0,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "creative_optics", "soft_focus_amount") } }
+                )
+                StudioSlider(
+                    label = "Soft-Focus Radius",
+                    value = ed.getFloat("creative_optics", "soft_focus_radius", default = 0.014f),
+                    valueRange = 0.004f..0.045f,
+                    defaultValue = 0.014f,
+                    decimals = 3,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v, "creative_optics", "soft_focus_radius") } }
+                )
+                StudioSlider(
+                    label = "Blur-Vignette",
+                    value = ed.getFloat("creative_optics", "blur_vignette_amount", default = 0f) * 100f,
+                    valueRange = 0f..100f,
+                    defaultValue = 0f,
+                    unit = " %",
+                    decimals = 0,
+                    onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "creative_optics", "blur_vignette_amount") } }
+                )
+            }
+        }
+
+        // 7. Optical UV / IR Cut Filters
+        StudioCard(
+            title = "UV / IR-Sperrfilter",
+            subtitle = "Spektrale Bandbegrenzung vor der Emulsion"
+        ) {
+            val uvStr = ed.getArrayFloat(0, "runtime", "camera", "filter_uv", default = 0f)
+            val uvCut = ed.getArrayFloat(1, "runtime", "camera", "filter_uv", default = 410f)
+            val irStr = ed.getArrayFloat(0, "runtime", "camera", "filter_ir", default = 0f)
+            val irCut = ed.getArrayFloat(1, "runtime", "camera", "filter_ir", default = 675f)
+            StudioSlider(
+                label = "UV-Stärke",
+                value = uvStr,
+                valueRange = 0f..1f,
+                defaultValue = 0f,
+                onValueChange = { v -> vm.editRecipe { it.setArrayFloat(0, v, "runtime", "camera", "filter_uv") } }
+            )
+            StudioSlider(
+                label = "UV-Grenze",
+                value = uvCut,
+                valueRange = 360f..450f,
+                defaultValue = 410f,
+                unit = " nm",
+                decimals = 0,
+                onValueChange = { v -> vm.editRecipe { it.setArrayFloat(1, v, "runtime", "camera", "filter_uv") } }
+            )
+            StudioSlider(
+                label = "IR-Stärke",
+                value = irStr,
+                valueRange = 0f..1f,
+                defaultValue = 0f,
+                onValueChange = { v -> vm.editRecipe { it.setArrayFloat(0, v, "runtime", "camera", "filter_ir") } }
+            )
+            StudioSlider(
+                label = "IR-Grenze",
+                value = irCut,
+                valueRange = 620f..720f,
+                defaultValue = 675f,
+                unit = " nm",
+                decimals = 0,
+                onValueChange = { v -> vm.editRecipe { it.setArrayFloat(1, v, "runtime", "camera", "filter_ir") } }
+            )
+        }
     }
 }

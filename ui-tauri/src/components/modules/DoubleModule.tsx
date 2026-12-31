@@ -77,7 +77,7 @@ export function DoubleModule({
             {snapshot.filmThumbOrigGen > 0 ? (
               <img src={protocolUrl("/film-thumb-orig", snapshot.filmThumbOrigGen)} alt="1. Belichtung" />
             ) : (
-              <span style={{ fontSize: 10, color: "var(--text-muted)" }}>Basis</span>
+              <span style={{ fontSize: 10, color: "var(--text-muted)" }}>{t("double.base", "Basis")}</span>
             )}
           </div>
           <span style={{ fontSize: 10, color: "rgba(236,239,244,0.7)" }}>{t("double.exp1", "1. Belichtung (Basis)")}</span>
@@ -101,7 +101,7 @@ export function DoubleModule({
                 <span className="de-change-pill">{t("common.change", "Ändern")}</span>
               </>
             ) : (
-              <span style={{ fontSize: 10, color: "var(--text-muted)" }}>+ Laden</span>
+              <span style={{ fontSize: 10, color: "var(--text-muted)" }}>+ {t("double.load_short", "Laden")}</span>
             )}
           </div>
           <span style={{ fontSize: 10, color: "rgba(236,239,244,0.7)" }}>{t("double.exp2", "2. Belichtung")}</span>
@@ -129,7 +129,7 @@ export function DoubleModule({
       />
 
       {/* Spectral Optical Gels — BOTH Exposure 1 & Exposure 2 (all 10 gels!) */}
-      <span className="de-gel-label">Optisches Gel — 2. Belichtung</span>
+      <span className="de-gel-label">{t("double.gel_exp2", "Optisches Gel — 2. Belichtung")}</span>
       <div className="de-gel-row">
         {GELS.map((g) => (
           <button
@@ -144,7 +144,7 @@ export function DoubleModule({
       </div>
       {de.exp2_filter !== "none" && (
         <SliderRow
-          label="Gel-Stärke Exp 2"
+          label={t("double.gel_strength_2", "Gel-Stärke Exp 2")}
           value={de.exp2_filter_strength * 100}
           min={0}
           max={100}
@@ -156,7 +156,7 @@ export function DoubleModule({
         />
       )}
 
-      <span className="de-gel-label">Optisches Gel — 1. Belichtung (Basis)</span>
+      <span className="de-gel-label">{t("double.gel_exp1", "Optisches Gel — 1. Belichtung (Basis)")}</span>
       <div className="de-gel-row">
         {GELS.map((g) => (
           <button
@@ -171,7 +171,7 @@ export function DoubleModule({
       </div>
       {de.exp1_filter !== "none" && (
         <SliderRow
-          label="Gel-Stärke Exp 1"
+          label={t("double.gel_strength_1", "Gel-Stärke Exp 1")}
           value={de.exp1_filter_strength * 100}
           min={0}
           max={100}
@@ -183,7 +183,7 @@ export function DoubleModule({
         />
       )}
       <ToggleRow
-        label="Filterfaktor-Kompensation"
+        label={t("double.filter_factor_comp", "Filterfaktor-Kompensation")}
         checked={de.filter_factor_comp}
         small
         onChange={(v) => updateRecipe((r) => { r.double_exposure.filter_factor_comp = v; }, true)}
@@ -197,7 +197,7 @@ export function DoubleModule({
               key={p.id}
               type="button"
               className={`mini-chip ${de.preset_id === p.id ? "is-active" : ""}`}
-              title={p.description}
+              title={t(`catalog.double_preset.${p.id}.desc`, p.description)}
               onClick={() =>
                 updateRecipe((r) => {
                   r.double_exposure = {
@@ -226,7 +226,7 @@ export function DoubleModule({
                 }, true)
               }
             >
-              {p.label}
+              {t(`catalog.double_preset.${p.id}.label`, p.label)}
             </button>
           ))}
         </div>
@@ -237,7 +237,7 @@ export function DoubleModule({
           onChange={(v) => updateRecipe((r) => { r.double_exposure.swap_exposures = v; }, true)}
         />
         <ToggleRow
-          label="Auto-EV-Balance"
+          label={t("double.auto_ev_balance", "Auto-EV-Balance")}
           checked={de.auto_balance_ev}
           small
           onChange={(v) => updateRecipe((r) => { r.double_exposure.auto_balance_ev = v; }, true)}
@@ -265,7 +265,7 @@ export function DoubleModule({
           onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp2_ev = v; }, true)}
         />
         <SliderRow
-          label="SDR-Lichter-Exp."
+          label={t("double.sdr_expand", "SDR-Lichter-Exp.")}
           value={de.sdr_highlight_expand * 100}
           min={0}
           max={100}
@@ -302,7 +302,7 @@ export function DoubleModule({
           onCommit={(v) => updateRecipe((r) => { r.double_exposure.reciprocity_p = v; }, true)}
         />
         <SliderRow
-          label="Clayden-Desens."
+          label={t("double.clayden", "Clayden-Desens.")}
           value={de.clayden_desensitize * 100}
           min={0}
           max={85}
@@ -313,7 +313,7 @@ export function DoubleModule({
           onCommit={(v) => updateRecipe((r) => { r.double_exposure.clayden_desensitize = v / 100; }, true)}
         />
         <SliderRow
-          label="Grundschleier (Fog)"
+          label={t("double.preflash_fog", "Grundschleier (Fog)")}
           value={de.pre_flash_fog}
           min={0}
           max={0.08}
@@ -338,7 +338,7 @@ export function DoubleModule({
 
       {/* 3. Dunkelkammer (Mode B Sandwich / Mode C Split-Print) */}
       {de.mode !== "in_camera_emulsion" && (
-        <SubSection title="Dunkelkammer (Sandwich / Split-Print)" defaultOpen>
+        <SubSection title={t("double.darkroom_section", "Dunkelkammer (Sandwich / Split-Print)")} defaultOpen>
           <select
             className="glass-select"
             value={de.second_film_profile ?? ""}
@@ -348,7 +348,7 @@ export function DoubleModule({
               }, true)
             }
           >
-            <option value="">2. Filmstock: Gleicher Film</option>
+            <option value="">{t("double.film2_same", "2. Filmstock: Gleicher Film")}</option>
             {snapshot.filmCatalog.map((f) => (
               <option key={f.id} value={f.id}>{f.display_name}</option>
             ))}
@@ -365,7 +365,7 @@ export function DoubleModule({
             onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp2_density_gamma = v; }, true)}
           />
           <SliderRow
-            label="Vergrößerer-Komp."
+            label={t("double.enlarger_comp", "Vergrößerer-Komp.")}
             value={de.darkroom_enlarger_comp_ev}
             min={-2.0}
             max={3.0}
@@ -378,7 +378,7 @@ export function DoubleModule({
           {de.mode === "negative_sandwich" ? (
             <>
               <SliderRow
-                label="Dichte-Balance"
+                label={t("double.density_balance", "Dichte-Balance")}
                 value={de.sandwich_density_balance}
                 min={0.25}
                 max={1.75}
@@ -389,7 +389,7 @@ export function DoubleModule({
                 onCommit={(v) => updateRecipe((r) => { r.double_exposure.sandwich_density_balance = v; }, true)}
               />
               <SliderRow
-                label="Träger-Schichten"
+                label={t("double.base_layers", "Träger-Schichten")}
                 value={de.sandwich_base_layers}
                 min={1.0}
                 max={2.0}
@@ -402,7 +402,7 @@ export function DoubleModule({
             </>
           ) : (
             <SliderRow
-              label="Split-Verhältnis"
+              label={t("double.split_ratio", "Split-Verhältnis")}
               value={de.paper_split_ratio * 100}
               min={10}
               max={90}
@@ -429,7 +429,7 @@ export function DoubleModule({
           onChange={(fm) => updateRecipe((r) => { r.double_exposure.fit_mode = fm; }, true)}
         />
         <SliderRow
-          label="Versatz X"
+          label={t("double.offset_x", "Versatz X")}
           value={de.offset_x * 100}
           min={-50}
           max={50}
@@ -440,7 +440,7 @@ export function DoubleModule({
           onCommit={(v) => updateRecipe((r) => { r.double_exposure.offset_x = v / 100; }, true)}
         />
         <SliderRow
-          label="Versatz Y"
+          label={t("double.offset_y", "Versatz Y")}
           value={de.offset_y * 100}
           min={-50}
           max={50}
@@ -451,7 +451,7 @@ export function DoubleModule({
           onCommit={(v) => updateRecipe((r) => { r.double_exposure.offset_y = v / 100; }, true)}
         />
         <SliderRow
-          label="Skalierung"
+          label={t("double.scale", "Skalierung")}
           value={de.scale}
           min={0.5}
           max={2.0}
@@ -473,7 +473,7 @@ export function DoubleModule({
           onCommit={(v) => updateRecipe((r) => { r.double_exposure.rotation_deg = v; }, true)}
         />
         <SliderRow
-          label="Weichzeichnung Exp 2"
+          label={t("double.softness_exp2", "Weichzeichnung Exp 2")}
           value={de.exp2_softness_sigma}
           min={0}
           max={8.0}
@@ -490,7 +490,7 @@ export function DoubleModule({
             style={{ flex: 1 }}
             onClick={() => updateRecipe((r) => { r.double_exposure.flip_horizontal = !r.double_exposure.flip_horizontal; }, true)}
           >
-            Spiegeln H
+            {t("double.flip_h", "Spiegeln H")}
           </button>
           <button
             type="button"
@@ -498,7 +498,7 @@ export function DoubleModule({
             style={{ flex: 1 }}
             onClick={() => updateRecipe((r) => { r.double_exposure.flip_vertical = !r.double_exposure.flip_vertical; }, true)}
           >
-            Spiegeln V
+            {t("double.flip_v", "Spiegeln V")}
           </button>
         </div>
 
@@ -506,9 +506,9 @@ export function DoubleModule({
         <div className="chip-row">
           {(
             [
-              ["off", "Aus"],
+              ["off", t("common.off", "Aus")],
               ["left_right", "L/R"],
-              ["top_bottom", "O/U"],
+              ["top_bottom", "T/B"],
               ["diagonal", "Diag"],
               ["radial_center", "Radial"],
             ] as [SplitzerMode, string][]
@@ -526,7 +526,7 @@ export function DoubleModule({
         {de.splitzer_mode !== "off" && (
           <>
             <SliderRow
-              label="Splitzer-Position"
+              label={t("double.splitzer_pos", "Splitzer-Position")}
               value={de.splitzer_position * 100}
               min={10}
               max={90}
@@ -537,7 +537,7 @@ export function DoubleModule({
               onCommit={(v) => updateRecipe((r) => { r.double_exposure.splitzer_position = v / 100; }, true)}
             />
             <SliderRow
-              label="Splitzer-Weichheit"
+              label={t("double.splitzer_feather", "Splitzer-Weichheit")}
               value={de.splitzer_feather * 100}
               min={0}
               max={45}
@@ -548,7 +548,7 @@ export function DoubleModule({
               onCommit={(v) => updateRecipe((r) => { r.double_exposure.splitzer_feather = v / 100; }, true)}
             />
             <ToggleRow
-              label="Masken-Seiten tauschen"
+              label={t("double.splitzer_swap", "Masken-Seiten tauschen")}
               checked={de.splitzer_swap}
               small
               onChange={(v) => updateRecipe((r) => { r.double_exposure.splitzer_swap = v; }, true)}
@@ -571,7 +571,7 @@ export function DoubleModule({
             }, true)
           }
         >
-          Ausrichtung zurücksetzen
+          {t("double.reset_align", "Ausrichtung zurücksetzen")}
         </button>
       </SubSection>
     </ModuleAccordion>

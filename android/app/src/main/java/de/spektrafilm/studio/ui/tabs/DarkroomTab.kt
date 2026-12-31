@@ -31,7 +31,8 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
     val isPositive = state.catalog.films.firstOrNull { it.id == filmId }?.isPositive == true
     val forcePrintPos = ed.getBool("force_print_positive", default = false)
     val scanFilm = ed.getBool("scan_film", default = false)
-    val printingActive = if (isPositive) forcePrintPos else !scanFilm
+    val directNegScan = ed.getBool("direct_negative_scan", default = false)
+    val printingActive = if (isPositive) forcePrintPos else (!scanFilm && !directNegScan)
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioCard(
@@ -53,7 +54,22 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                 StudioToggleRow(
                     label = tr("darkroom.scan_direct"),
                     checked = scanFilm,
-                    onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "scan_film") } }
+                    onCheckedChange = { b ->
+                        vm.editRecipe {
+                            it.setBool(b, "scan_film")
+                            if (b) it.setBool(false, "direct_negative_scan")
+                        }
+                    }
+                )
+                StudioToggleRow(
+                    label = "Negativ-Scan direkt invertieren",
+                    checked = directNegScan,
+                    onCheckedChange = { b ->
+                        vm.editRecipe {
+                            it.setBool(b, "direct_negative_scan")
+                            if (b) it.setBool(false, "scan_film")
+                        }
+                    }
                 )
             }
 
@@ -192,6 +208,70 @@ fun DarkroomTab(state: StudioUiState, vm: StudioViewModel) {
                             vm.editRecipe { it.setFloat(v, "runtime", "print_render", "density_curves_morph", "developer_exhaustion") }
                         }
                     )
+                }
+            }
+        }
+
+        // 3. Darkroom Split/Paper Toning (pointwise, LUT-compatible)
+        if (state.catalog.toningPresets.isNotEmpty()) {
+            StudioCard(
+                title = "Dunkelkammer-Tonung",
+                subtitle = "Sepia, Selen, Cyanotypie & benutzerdefinierte RGB-Gains"
+            ) {
+                val tonActive = ed.getBool("darkroom_toning", "active", default = false)
+                val tonPresetId = ed.getString("darkroom_toning", "preset_id", default = "off")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (tp in state.catalog.toningPresets) {
+                        val sel = if (tp.id == "off") !tonActive else (tonActive && tonPresetId == tp.id)
+                        PillChip(
+                            label = tp.label,
+                            selected = sel,
+                            onClick = { vm.applyToningPreset(tp) }
+                        )
+                    }
+                }
+                if (tonActive) {
+                    Spacer(Modifier.height(6.dp))
+                    StudioSlider(
+                        label = "Tonungs-Stärke",
+                        value = ed.getFloat("darkroom_toning", "strength", default = 0.65f) * 100f,
+                        valueRange = 0f..100f,
+                        defaultValue = 65f,
+                        unit = " %",
+                        decimals = 0,
+                        onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "darkroom_toning", "strength") } }
+                    )
+                    for ((idx, ch) in listOf(0 to "R", 1 to "G", 2 to "B")) {
+                        StudioSlider(
+                            label = "Schatten $ch",
+                            value = ed.getArrayFloat(idx, "darkroom_toning", "shadow_tint", default = 1f),
+                            valueRange = 0.1f..1.4f,
+                            defaultValue = 1f,
+                            onValueChange = { v ->
+                                vm.editRecipe {
+                                    it.setArrayFloat(idx, v, "darkroom_toning", "shadow_tint")
+                                    it.setString("custom", "darkroom_toning", "preset_id")
+                                }
+                            }
+                        )
+                    }
+                    for ((idx, ch) in listOf(0 to "R", 1 to "G", 2 to "B")) {
+                        StudioSlider(
+                            label = "Lichter $ch",
+                            value = ed.getArrayFloat(idx, "darkroom_toning", "highlight_tint", default = 1f),
+                            valueRange = 0.1f..1.4f,
+                            defaultValue = 1f,
+                            onValueChange = { v ->
+                                vm.editRecipe {
+                                    it.setArrayFloat(idx, v, "darkroom_toning", "highlight_tint")
+                                    it.setString("custom", "darkroom_toning", "preset_id")
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }

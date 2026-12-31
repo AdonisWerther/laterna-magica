@@ -230,6 +230,88 @@ def write_icns(img1024, out_path):
         f.write(b"icns" + struct.pack(">I", 8 + len(body)) + body)
 
 
+def render_laterna_prism_foreground(s=1024):
+    """Transparent-background Prism-Rainbow Laterna Magica artwork for Android Adaptive Icon foreground."""
+    beam = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(beam)
+    lx = int(s * 0.49)
+    ly = int(s * 0.54)
+    n = len(PRISM_COLORS)
+    top_y_end = int(s * 0.16)
+    bot_y_end = int(s * 0.90)
+    x_end = int(s * 0.94)
+    lens_half_h = int(s * 0.068)
+    for i, col in enumerate(PRISM_COLORS):
+        t0 = i / n
+        t1 = (i + 1) / n
+        sy0 = int(ly - lens_half_h + t0 * 2 * lens_half_h)
+        sy1 = int(ly - lens_half_h + t1 * 2 * lens_half_h)
+        ey0 = int(top_y_end + t0 * (bot_y_end - top_y_end))
+        ey1 = int(top_y_end + t1 * (bot_y_end - top_y_end))
+        skew = int(s * 0.04)
+        poly = [(lx, sy0), (x_end, ey0 - skew), (x_end, ey1 - skew), (lx, sy1)]
+        bd.polygon(poly, fill=col)
+
+    lamp = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+    ld = ImageDraw.Draw(lamp)
+    draw_rounded_box(lamp, (int(s * 0.21), int(s * 0.19), int(s * 0.37), int(s * 0.255)), int(s * 0.025), (218, 224, 236, 255))
+    ld.rectangle([int(s * 0.235), int(s * 0.245), int(s * 0.345), int(s * 0.37)], fill=(158, 166, 184, 255))
+    draw_rounded_box(lamp, (int(s * 0.22), int(s * 0.315), int(s * 0.36), int(s * 0.355)), int(s * 0.015), (235, 240, 248, 255))
+    body_box = (int(s * 0.145), int(s * 0.345), int(s * 0.435), int(s * 0.745))
+    draw_rounded_box(lamp, body_box, int(s * 0.055), (34, 38, 48, 255), outline=(228, 233, 242, 255), outline_width=int(s * 0.018))
+    draw_rounded_box(lamp, (int(s * 0.19), int(s * 0.415), int(s * 0.39), int(s * 0.675)), int(s * 0.028), (22, 25, 33, 255), outline=(120, 130, 150, 140), outline_width=int(s * 0.008))
+    draw_rounded_box(lamp, (int(s * 0.265), int(s * 0.48), int(s * 0.315), int(s * 0.61)), int(s * 0.018), (248, 214, 118, 220))
+    draw_rounded_box(lamp, (int(s * 0.415), int(s * 0.42), int(s * 0.468), int(s * 0.66)), int(s * 0.018), (196, 204, 218, 255))
+    draw_rounded_box(lamp, (int(s * 0.455), int(s * 0.455), int(s * 0.518), int(s * 0.625)), int(s * 0.016), (236, 240, 248, 255))
+    ld.ellipse([int(s * 0.485), int(s * 0.478), int(s * 0.542), int(s * 0.602)], fill=(255, 252, 244, 255), outline=(245, 198, 92, 255), width=max(2, int(s * 0.008)))
+    draw_rounded_box(lamp, (int(s * 0.13), int(s * 0.725), int(s * 0.45), int(s * 0.775)), int(s * 0.022), (218, 224, 236, 255))
+
+    return Image.alpha_composite(beam, lamp)
+
+
+def generate_android_icons(laterna_sq, resample):
+    res_dir = os.path.join(ROOT, "android", "app", "src", "main", "res")
+    # 1. Adaptive Icon foreground (432x432 transparent canvas, art strictly inside 66/108 dp safe zone ~264px)
+    fg_art = render_laterna_prism_foreground(1024).resize((268, 268), resample)
+    fg_canvas = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+    offset = (432 - 268) // 2
+    fg_canvas.paste(fg_art, (offset, offset), fg_art)
+    fg_dir = os.path.join(res_dir, "drawable-nodpi")
+    os.makedirs(fg_dir, exist_ok=True)
+    fg_canvas.save(os.path.join(fg_dir, "ic_launcher_foreground.png"))
+
+    # 2. Adaptive Icon background matching obsidian squircle (#0C0E13)
+    bg_xml = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+    os.makedirs(os.path.dirname(bg_xml), exist_ok=True)
+    with open(bg_xml, "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0C0E13</color>\n</resources>\n')
+
+    # 3. Perfectly smooth circular round icon (obsidian circle + soft bloom + crisp foreground art)
+    round_mask = Image.new("L", (1024, 1024), 0)
+    rd = ImageDraw.Draw(round_mask)
+    rd.ellipse([24, 24, 1000, 1000], fill=255)
+    round_bg = Image.new("RGBA", (1024, 1024), (12, 14, 19, 255))
+    glow = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse([300, 140, 1140, 920], fill=(45, 52, 86, 95))
+    gd.ellipse([80, 450, 720, 1050], fill=(120, 26, 52, 55))
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=110))
+    round_bg = Image.alpha_composite(round_bg, glow)
+    laterna_fg = render_laterna_prism_foreground(1024)
+    round_fg_small = laterna_fg.resize((780, 780), resample)
+    fg_layer = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    fg_layer.paste(round_fg_small, (122, 122), round_fg_small)
+    round_comp = Image.alpha_composite(round_bg, fg_layer)
+    laterna_round = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+    laterna_round.paste(round_comp, (0, 0), round_mask)
+
+    for density, px in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)]:
+        mdir = os.path.join(res_dir, f"mipmap-{density}")
+        os.makedirs(mdir, exist_ok=True)
+        laterna_sq.resize((px, px), resample).save(os.path.join(mdir, "ic_launcher.png"))
+        laterna_round.resize((px, px), resample).save(os.path.join(mdir, "ic_launcher_round.png"))
+
+
 def main():
     os.makedirs(ICON_DIR, exist_ok=True)
     os.makedirs(SCRATCH, exist_ok=True)
@@ -248,6 +330,7 @@ def main():
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
     write_icns(laterna, os.path.join(ICON_DIR, "laterna_magica.icns"))
+    generate_android_icons(laterna, resample)
     print("ICONS_GENERATED_OK")
 
 

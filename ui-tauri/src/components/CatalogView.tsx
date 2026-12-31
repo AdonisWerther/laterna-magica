@@ -35,7 +35,7 @@ export function CatalogView({
           </span>
           <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
             {snapshot.sessions.length} {t("catalog.items", "Dateien")}
-            {snapshot.batchSelectedCount > 0 ? ` · ${snapshot.batchSelectedCount} ausgewählt` : ""}
+            {snapshot.batchSelectedCount > 0 ? ` · ${snapshot.batchSelectedCount} ${t("catalog.selected", "ausgewählt")}` : ""}
           </span>
         </div>
 

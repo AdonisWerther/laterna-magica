@@ -68,7 +68,7 @@ fun SetupTab(
             }
         }
 
-        // 1. Export Settings (100% Original Resolution, Adobe RGB / sRGB + ICC)
+        // 1. Export Settings (100% Original Resolution, Adobe RGB / Display P3 / sRGB + ICC)
         StudioCard(
             title = tr("setup.export_mobile_title"),
             subtitle = tr("setup.export_mobile_sub")
@@ -84,6 +84,11 @@ fun SetupTab(
                     onClick = { vm.editRecipe { it.setString("adobe_rgb", "export", "output_color_space") } }
                 )
                 PillChip(
+                    label = "Display P3",
+                    selected = cs == "display_p3",
+                    onClick = { vm.editRecipe { it.setString("display_p3", "export", "output_color_space") } }
+                )
+                PillChip(
                     label = "sRGB",
                     selected = cs == "srgb",
                     onClick = { vm.editRecipe { it.setString("srgb", "export", "output_color_space") } }
@@ -96,10 +101,15 @@ fun SetupTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 for ((id, label) in listOf(
-                    "jpeg" to "JPEG (.jpg)",
-                    "png8" to "PNG 8-Bit",
-                    "png16" to "PNG 16-Bit",
-                    "tiff16" to "TIFF 16-Bit"
+                    "jpeg" to "JPEG",
+                    "png8" to "PNG 8",
+                    "png16" to "PNG 16",
+                    "tiff8" to "TIFF 8",
+                    "tiff16" to "TIFF 16",
+                    "webp" to "WebP",
+                    "webp_lossless" to "WebP LL",
+                    "exr" to "OpenEXR",
+                    "bmp" to "BMP"
                 )) {
                     PillChip(
                         label = label,
@@ -108,17 +118,17 @@ fun SetupTab(
                     )
                 }
             }
-            if (fmt == "jpeg") {
+            if (fmt == "jpeg" || fmt == "webp") {
                 Spacer(Modifier.height(6.dp))
                 StudioSlider(
                     label = tr("export.jpeg_quality"),
                     value = ed.getInt("export", "jpeg_quality", default = 95).toFloat(),
-                    valueRange = 75f..100f,
+                    valueRange = 50f..100f,
                     defaultValue = 95f,
                     unit = " %",
                     decimals = 0,
                     onValueChange = { v ->
-                        vm.editRecipe { it.setInt(v.roundToInt().coerceIn(75, 100), "export", "jpeg_quality") }
+                        vm.editRecipe { it.setInt(v.roundToInt().coerceIn(50, 100), "export", "jpeg_quality") }
                     }
                 )
             }

@@ -41,6 +41,21 @@ private val DEFECT_POLARITIES = listOf(
     "mixed" to "defects.pol_mixed"
 )
 
+private val LEAK_STYLES = listOf(
+    "classic_warm" to "Classic Warm",
+    "white_overexposure" to "White Burn",
+    "sprocket_holes" to "Sprocket Holes",
+    "prism_spectrum" to "Prism Spectrum",
+    "soft_haze" to "Soft Haze"
+)
+
+private val VHS_PRESETS = listOf(
+    "pristine", "good", "worn", "bad", "ruined",
+    "dry-caps", "dirty-heads", "mistracked", "stretched",
+    "humid-attic", "phone-buzz", "ham-radio", "am-station",
+    "ground-loop", "magnet-screen", "magnet-head", "dimmer"
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DefectsTab(state: StudioUiState, vm: StudioViewModel) {
@@ -115,6 +130,27 @@ fun DefectsTab(state: StudioUiState, vm: StudioViewModel) {
                             onClick = {
                                 vm.editRecipe {
                                     it.setString(id, "analog_defects", "light_leaks", "edge")
+                                    it.setString("custom", "analog_defects", "light_leaks", "preset_id")
+                                }
+                            }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                val llStyle = ed.getString("analog_defects", "light_leaks", "style", default = "classic_warm")
+                Text("Lichtleck-Stil", color = palette.textMuted, fontSize = 11.5.sp)
+                Spacer(Modifier.height(4.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for ((id, label) in LEAK_STYLES) {
+                        PillChip(
+                            label = label,
+                            selected = llStyle == id,
+                            onClick = {
+                                vm.editRecipe {
+                                    it.setString(id, "analog_defects", "light_leaks", "style")
                                     it.setString("custom", "analog_defects", "light_leaks", "preset_id")
                                 }
                             }
@@ -344,6 +380,110 @@ fun DefectsTab(state: StudioUiState, vm: StudioViewModel) {
                         }
                     }
                 )
+            }
+        }
+
+        // 3. Textures & Aging (Wasserflecken, Chemie-Schlieren, Knicke, Papierfaser)
+        if (state.catalog.texturePresets.isNotEmpty()) {
+            StudioCard(
+                title = "Texturen & Alterung",
+                subtitle = "B&W-sichere Wasserflecken, Knicke & Papierfaser"
+            ) {
+                val txActive = ed.getBool("analog_defects", "textures", "active", default = false)
+                val txPresetId = ed.getString("analog_defects", "textures", "preset_id", default = "off")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (preset in state.catalog.texturePresets) {
+                        val pAct = preset.paramsJson.optBoolean("active", false)
+                        PillChip(
+                            label = preset.label,
+                            selected = txPresetId == preset.id && txActive == pAct,
+                            onClick = { vm.applyTexturePreset(preset) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                StudioToggleRow(
+                    label = "Texturen aktiv",
+                    checked = txActive,
+                    onCheckedChange = { b ->
+                        vm.editRecipe {
+                            it.setBool(b, "analog_defects", "textures", "active")
+                            if (b && txPresetId == "off") it.setString("custom", "analog_defects", "textures", "preset_id")
+                        }
+                    }
+                )
+                if (txActive) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PillChip(label = tr("defects.reroll"), selected = false, onClick = { vm.randomizeTextureSeed() })
+                    }
+                    StudioToggleRow(
+                        label = tr("defects.auto_seed"),
+                        checked = ed.getBool("analog_defects", "textures", "auto_randomize_seed", default = true),
+                        onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "analog_defects", "textures", "auto_randomize_seed") } }
+                    )
+                    StudioSlider(label = "Wasserflecken", value = ed.getFloat("analog_defects", "textures", "water_stains", default = 0f), valueRange = 0f..1f, defaultValue = 0f, onValueChange = { v -> vm.editRecipe { it.setFloat(v, "analog_defects", "textures", "water_stains") } })
+                    StudioSlider(label = "Chemie-Schlieren", value = ed.getFloat("analog_defects", "textures", "chemical_stains", default = 0f), valueRange = 0f..1f, defaultValue = 0f, onValueChange = { v -> vm.editRecipe { it.setFloat(v, "analog_defects", "textures", "chemical_stains") } })
+                    StudioSlider(label = "Knicke", value = ed.getFloat("analog_defects", "textures", "paper_creases", default = 0f), valueRange = 0f..1f, defaultValue = 0f, onValueChange = { v -> vm.editRecipe { it.setFloat(v, "analog_defects", "textures", "paper_creases") } })
+                    StudioSlider(label = "Papierfaser", value = ed.getFloat("analog_defects", "textures", "paper_grain", default = 0f), valueRange = 0f..1f, defaultValue = 0f, onValueChange = { v -> vm.editRecipe { it.setFloat(v, "analog_defects", "textures", "paper_grain") } })
+                }
+            }
+        }
+
+        // 4. Unified Analog Video (VHS-Phys / ntsc-rs + CRT for Photos)
+        StudioCard(
+            title = "Analog-Video & VHS (Foto)",
+            subtitle = "Physikalisches VHS-Phys & ntsc-rs + CRT auch für Standbilder"
+        ) {
+            val avEnabled = ed.getBool("analog_video", "enabled", default = false)
+            val avModel = ed.getString("analog_video", "model", default = "vhs_phys")
+            StudioToggleRow(
+                label = "Analog-Video aktiv",
+                checked = avEnabled,
+                onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "analog_video", "enabled") } }
+            )
+            if (avEnabled) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PillChip(label = "VHS-Phys", selected = avModel == "vhs_phys", onClick = { vm.editRecipe { it.setString("vhs_phys", "analog_video", "model") } })
+                    PillChip(label = "ntsc-rs + CRT", selected = avModel == "ntsc_rs", onClick = { vm.editRecipe { it.setString("ntsc_rs", "analog_video", "model") } })
+                }
+                Spacer(Modifier.height(6.dp))
+                if (avModel == "vhs_phys") {
+                    val vpPreset = ed.getString("analog_video", "vhs_phys", "preset", default = "worn")
+                    val vpStd = ed.getString("analog_video", "vhs_phys", "standard", default = "ntsc")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (p in VHS_PRESETS) {
+                            PillChip(label = p, selected = vpPreset == p, onClick = { vm.editRecipe { it.setString(p, "analog_video", "vhs_phys", "preset") } })
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for ((id, lbl) in listOf("ntsc" to "NTSC", "pal" to "PAL", "pal60" to "PAL-60")) {
+                            PillChip(label = lbl, selected = vpStd == id, onClick = { vm.editRecipe { it.setString(id, "analog_video", "vhs_phys", "standard") } })
+                        }
+                    }
+                } else {
+                    val tpPreset = ed.getString("analog_video", "tape", "preset", default = "vhs_good")
+                    val tpSpeed = ed.getString("analog_video", "tape", "tape_speed", default = "sp")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (p in listOf("clean", "vhs_good", "vhs_worn", "vhs_damaged")) {
+                            PillChip(label = p.replace("_", " "), selected = tpPreset == p, onClick = { vm.editRecipe { it.setString(p, "analog_video", "tape", "preset") } })
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (sp in listOf("sp", "lp", "ep")) {
+                            PillChip(label = sp.uppercase(), selected = tpSpeed == sp, onClick = { vm.editRecipe { it.setString(sp, "analog_video", "tape", "tape_speed") } })
+                        }
+                    }
+                    StudioSlider(label = "Verschleiß", value = ed.getFloat("analog_video", "tape", "wear", default = 1f), valueRange = 0f..3f, defaultValue = 1f, unit = "×", onValueChange = { v -> vm.editRecipe { it.setFloat(v, "analog_video", "tape", "wear") } })
+                    StudioToggleRow(label = "CRT aktiv", checked = ed.getBool("analog_video", "crt", "enabled", default = true), onCheckedChange = { b -> vm.editRecipe { it.setBool(b, "analog_video", "crt", "enabled") } })
+                    StudioSlider(label = "Scanlines", value = ed.getFloat("analog_video", "crt", "scanline_strength", default = 0.15f) * 100f, valueRange = 0f..100f, defaultValue = 15f, unit = " %", decimals = 0, onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "analog_video", "crt", "scanline_strength") } })
+                    StudioSlider(label = "Wölbung", value = ed.getFloat("analog_video", "crt", "curvature", default = 0.08f) * 100f, valueRange = 0f..100f, defaultValue = 8f, unit = " %", decimals = 0, onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "analog_video", "crt", "curvature") } })
+                    StudioSlider(label = "Bloom", value = ed.getFloat("analog_video", "crt", "bloom", default = 0.15f) * 100f, valueRange = 0f..100f, defaultValue = 15f, unit = " %", decimals = 0, onValueChange = { v -> vm.editRecipe { it.setFloat(v / 100f, "analog_video", "crt", "bloom") } })
+                }
             }
         }
     }
