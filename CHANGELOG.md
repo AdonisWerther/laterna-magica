@@ -2,6 +2,22 @@
 
 All notable changes to **Laterna Magica** are documented in this file.
 
+## [1.1.0] - 2026-12-31
+
+### Added
+- **3-Layer Milchglas-UI (Windows `egui 0.31`):** Replaced the old v1 Classic docked layout and 12-pill inspector strip completely with the approved frosted darkroom interface:
+  - **Layer 01 (Ambient Photo):** Full-window softly blurred active photograph behind the app (`ambient_bg_opacity`, default `6%`, tunable `0–15%` in Settings).
+  - **Layer 02 (Frosted Milchglas Panels):** Real CPU-blurred backdrop textures (`glass.rs`: `ambient_tex` + live `canvas_blur_tex` slice sampling with screen-space cover UVs, milky smoked-glass tint, 1 px top specular highlight, 1 px frosted rim).
+  - **Layer 03 (7-Color Module System):** Fixed top-bar workspace tabs (`Katalog | Entwickeln | Match | Doppel | Export`), pinned top-of-Right-Bar filled **RGB Histogram** (`egui::Mesh` `WHITE_UV`), and **9 color-coded accordion modules** across **7 module accents** (`Film` Amber `#E6A94A`, `Optics` Cyan `#38B6FF`, `Grain & Halation` Coral `#E45C5C`, `Match & Double` Violet `#A862F5`, `Lab, Crop & Frame` Emerald `#2ECC9E`, `Video & VHS` Indigo `#6C7AF5`, `Scan & Defects / LUT` Silver-Slate `#9AA8BC`).
+- **Live Film-Preview Tile Grid:** Background CPU-only worker (`spektrafilm-film-thumb-worker`, zero GPU contention, prioritized visible category stocks) rendering 2×3 / 3×3 live film preview tiles with category underline tabs, search bar, and `[≈]` filter.
+- **Upgraded Module Controls:** Interactive mini focus-zone preview pad + `Helios-Look` toggle (Optics), `Lichthof`/`Korn` toggles with moved Halation & Diffusion (Grain & Halation), side-by-side 1./2. Double Exposure cards + segmented modes + clickable circular spectral gel swatches, visual painted Polaroid/Instax/Gallery/XPan frame swatches, and Setup/Updates frosted modal dialog.
+- **Interactive On-Canvas Drag-Box Crop Overlay:** Darkened outer mask, Rule-of-Thirds 3×3 grid, 8 resize handles + draw-new-box + aspect lock (15 presets incl. XPan, 6×17, 6×7, DIN A), floating mini action bar (`Übernehmen | Reset | Abbrechen`), uncropped preview while cropping, and shortcuts `C`/`Enter`/`Esc`.
+- **Lightroom-Style Bottom Batch Filmstrip & `Katalog` Grid View:** Multi-document `DocumentSession` support with multi-file `pick_files()`, folder/drop import, 3-slot RAM LRU cache, background photo/video strip thumbnails, analog film **sprocket holes** on active/batch-selected items, flag/star ratings, `Ctrl/Shift-Click` multi-select, one-click `Look übertragen` / `N Bilder synchronisieren` (preserving target rotation/crop & salting defect seeds), selected-batch export, cross-session unsaved-changes guard, and `←`/`→` session switching.
+- **Localization:** Expanded all 5 catalogs (`data/i18n/{de,en,fr,es,it}.json`) with 68 new aligned keys for the v1.1.0 Milchglas workspace (1,263 keys total).
+
+### Removed
+- Classic docked darkroom UI layout, 12-pill `InspectorTab` strip, and `glass_ui` toggle (legacy `ui_theme.json` files remain deserialization-compatible).
+
 ## [1.0.3] - 2026-12-30
 
 ### Added

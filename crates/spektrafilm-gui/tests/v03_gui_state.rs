@@ -1,26 +1,28 @@
-use spektrafilm_gui::state::{InspectorTab, StudioAppState};
+use spektrafilm_gui::state::{AccordionModule, MediaMode, StudioAppState, WorkspaceView};
+use spektrafilm_gui::theme::ModuleAccent;
 use spektrafilm_studio::{BokehStyle, UserStore, WorkflowMode, bokeh_presets};
 
 #[test]
-fn test_defects_tab_exists_and_stays_enabled_in_mode3() {
-    assert_eq!(InspectorTab::ALL.len(), 12);
-    assert_eq!(InspectorTab::Video.label(), "Video");
-    assert_eq!(InspectorTab::Match.label(), "Match");
-    assert_eq!(InspectorTab::Double.label(), "Doppel");
-    assert_eq!(InspectorTab::Defects.label(), "Defekte");
-    assert_eq!(InspectorTab::Frame.label(), "Rahmen");
+fn test_accordions_workspace_views_and_7_module_colors() {
+    assert_eq!(WorkspaceView::ALL.len(), 5);
+    assert_eq!(AccordionModule::ALL.len(), 9);
+    assert_eq!(ModuleAccent::ALL.len(), 7);
+    assert_eq!(ModuleAccent::VideoVhs.rgb(), [108, 122, 245]);
+    assert_eq!(AccordionModule::VideoVhs.accent(), ModuleAccent::VideoVhs);
+    assert_eq!(AccordionModule::ScannerDefects.accent(), ModuleAccent::ScanLut);
+    assert_eq!(AccordionModule::Lut.accent(), ModuleAccent::ScanLut);
 
-    let tmp = std::env::temp_dir().join(format!("sf_gui_v03_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("sf_gui_v110_{}", std::process::id()));
     let store = UserStore::new(&tmp);
     let mut state = StudioAppState::new(store, vec![], vec![]);
 
-    state.active_tab = InspectorTab::Defects;
+    state.set_workspace_view(WorkspaceView::Match);
+    assert!(state.expanded_modules.contains(&AccordionModule::ReferenceMatch));
+    state.set_workspace_view(WorkspaceView::Double);
+    assert!(state.expanded_modules.contains(&AccordionModule::DoubleExposure));
+
     state.set_mode(WorkflowMode::LutPlusAnalogOptics);
-    assert_eq!(
-        state.active_tab,
-        InspectorTab::Defects,
-        "Defekte tab must remain active in Mode 3 (LUT + Analog-Optik)"
-    );
+    assert!(state.expanded_modules.contains(&AccordionModule::Lut));
 
     assert!(!state.focus_pick_mode);
     assert!(state.show_focus_overlay);
@@ -224,7 +226,8 @@ fn test_language_defaults_to_auto_and_persists_legacy_theme_json() {
     state.theme.save(&state.store.ui_theme_path()).unwrap();
     assert_eq!(state.lang(), ResolvedLanguage::Fr);
     assert_eq!(state.tr("tab.darkroom"), "Labo");
-    assert_eq!(InspectorTab::Darkroom.label_for(state.lang()), "Labo");
+    assert_eq!(WorkspaceView::Develop.label_for(state.lang()), "Développer");
+    assert_eq!(AccordionModule::VideoVhs.label_for(state.lang()), "Vidéo & VHS");
     assert_eq!(state.active_film_display_name(), "Sans film (Original)");
 
     let reloaded = StudioThemeConfig::load_or_default(&state.store.ui_theme_path());
@@ -574,6 +577,61 @@ fn test_rotation_undo_redo_crop_transform_and_update_theme_defaults() {
     let reloaded = StudioThemeConfig::load_or_default(&state.store.ui_theme_path());
     assert!(!reloaded.auto_check_app_updates);
     assert!(!reloaded.auto_download_app_updates);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_multi_document_sessions_batch_sync_cross_session_unsaved_and_crop_mode() {
+    use std::path::PathBuf;
+    use spektrafilm_studio::{CropAspectPreset, CropOrientation, Rotation90};
+
+    let tmp = std::env::temp_dir().join(format!("lm_gui_sessions_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let store = UserStore::new(&tmp);
+    let mut state = StudioAppState::new(store, vec![], vec![]);
+
+    let s1 = state.register_or_activate_session(PathBuf::from("a.jpg"), MediaMode::Photo, true);
+    let s2 = state.register_or_activate_session(PathBuf::from("b.jpg"), MediaMode::Photo, false);
+    assert_eq!(state.sessions.len(), 2);
+    assert_eq!(state.active_session_id, Some(s1));
+    assert!(!state.has_unsaved_changes());
+
+    // Edit session 2 rotation & crop while session 1 stays clean
+    state.activate_session(s2);
+    state.image_dims = Some((4000, 3000));
+    state.enter_crop_mode();
+    assert!(state.crop_mode);
+    state.set_crop_aspect(CropAspectPreset::XPan, CropOrientation::Landscape);
+    state.apply_crop_draft();
+    assert!(!state.crop_mode);
+    assert!(state.recipe.crop.is_active());
+    state.set_rotation(Rotation90::Deg90);
+    let s2_crop = state.recipe.crop;
+    assert!(state.has_unsaved_changes());
+
+    // Switch back to session 1 -> cross-session unsaved guard MUST stay true!
+    state.activate_session(s1);
+    assert!(!state.active_has_unsaved_changes());
+    assert!(state.has_unsaved_changes(), "background session s2 still has unsaved changes");
+
+    // Apply film look on s1 and batch-sync onto s2 -> preserves s2 rotation & crop!
+    state.select_film_profile("fujifilm_velvia_50");
+    state.toggle_batch_select(s2, false);
+    assert_eq!(state.batch_selected_count(), 1);
+    let synced = state.sync_active_look_to_batch_selected();
+    assert_eq!(synced, 1);
+
+    state.activate_session(s2);
+    assert!(state.recipe.film_active);
+    assert_eq!(state.recipe.film_profile, "fujifilm_velvia_50");
+    assert_eq!(state.recipe.rotation, Rotation90::Deg90);
+    assert_eq!(state.recipe.crop, s2_crop);
+
+    // Module reset clears optics/frame cleanly
+    state.reset_module(AccordionModule::Frame);
+    assert_eq!(state.recipe.rotation, Rotation90::Deg0);
+    assert!(!state.recipe.crop.is_active());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

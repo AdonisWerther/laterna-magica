@@ -20,7 +20,72 @@ fn default_recessed() -> [u8; 3] {
 }
 
 fn default_glass_opacity() -> f32 {
-    0.78
+    0.74
+}
+
+fn default_ambient_bg_opacity() -> f32 {
+    0.06
+}
+
+/// 7-color module accent system matching the Laterna Magica v1.1.0 Milchglas design sheets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModuleAccent {
+    Film,
+    Optics,
+    GrainHalation,
+    MatchDouble,
+    LabFrame,
+    VideoVhs,
+    ScanLut,
+}
+
+impl ModuleAccent {
+    pub const ALL: &'static [ModuleAccent] = &[
+        Self::Film,
+        Self::Optics,
+        Self::GrainHalation,
+        Self::MatchDouble,
+        Self::LabFrame,
+        Self::VideoVhs,
+        Self::ScanLut,
+    ];
+
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Film => [230, 169, 74],           // Amber #E6A94A
+            Self::Optics => [56, 182, 255],         // Cyan #38B6FF
+            Self::GrainHalation => [228, 92, 92],   // Coral #E45C5C
+            Self::MatchDouble => [168, 98, 245],    // Violet #A862F5
+            Self::LabFrame => [46, 204, 158],       // Emerald #2ECC9E
+            Self::VideoVhs => [108, 122, 245],      // Indigo #6C7AF5
+            Self::ScanLut => [154, 168, 188],       // Silver/Slate #9AA8BC
+        }
+    }
+
+    pub fn color(self) -> Color32 {
+        let [r, g, b] = self.rgb();
+        Color32::from_rgb(r, g, b)
+    }
+
+    pub fn header_bg(self, expanded: bool) -> Color32 {
+        let [r, g, b] = self.rgb();
+        Color32::from_rgba_unmultiplied(r, g, b, if expanded { 42 } else { 24 })
+    }
+
+    pub fn body_bg(self) -> Color32 {
+        let [r, g, b] = self.rgb();
+        Color32::from_rgba_unmultiplied(r, g, b, 11)
+    }
+
+    pub fn border(self, expanded: bool) -> Color32 {
+        let [r, g, b] = self.rgb();
+        Color32::from_rgba_unmultiplied(r, g, b, if expanded { 118 } else { 58 })
+    }
+
+    pub fn soft(self) -> Color32 {
+        let [r, g, b] = self.rgb();
+        Color32::from_rgba_unmultiplied(r, g, b, 36)
+    }
 }
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon/laterna_magica_256.png");
@@ -67,9 +132,12 @@ pub struct StudioThemeConfig {
     /// Variante A: App-internal semi-transparent floating smoked-glass UI over the full-bleed canvas.
     #[serde(default = "default_true")]
     pub glass_ui: bool,
-    /// Opacity of the smoked-glass floating panels & menus (`0.45..=1.0`; `0.78` = 22% translucent).
+    /// Opacity of the frosted Milchglas panels & menus (`0.45..=0.96`; `0.74` = 26% translucent).
     #[serde(default = "default_glass_opacity")]
     pub glass_opacity: f32,
+    /// Subtle blurred ambient photo visibility behind the entire app (`0.0..=0.20`; default `0.06`).
+    #[serde(default = "default_ambient_bg_opacity")]
+    pub ambient_bg_opacity: f32,
     /// Display language preference (`auto` = OS language, or `de`/`en`/`fr`/`es`/`it`).
     #[serde(default)]
     pub language: AppLanguage,
@@ -104,13 +172,14 @@ impl StudioThemeConfig {
             accent_secondary: [110, 178, 212],
             text_primary: [236, 234, 228],
             text_muted: [145, 150, 158],
-            corner_radius: 9,
+            corner_radius: 10,
             font_scale: 1.0,
-            sidebar_width: 376.0,
+            sidebar_width: 364.0,
             tactile_shadows: false,
             canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
+            ambient_bg_opacity: default_ambient_bg_opacity(),
             language: AppLanguage::Auto,
             auto_check_app_updates: true,
             auto_download_app_updates: true,
@@ -132,13 +201,14 @@ impl StudioThemeConfig {
             accent_secondary: [116, 182, 210],
             text_primary: [238, 240, 238],
             text_muted: [144, 150, 156],
-            corner_radius: 9,
+            corner_radius: 10,
             font_scale: 1.0,
-            sidebar_width: 376.0,
+            sidebar_width: 364.0,
             tactile_shadows: false,
             canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
+            ambient_bg_opacity: default_ambient_bg_opacity(),
             language: AppLanguage::Auto,
             auto_check_app_updates: true,
             auto_download_app_updates: true,
@@ -160,13 +230,14 @@ impl StudioThemeConfig {
             accent_secondary: [120, 186, 162],
             text_primary: [240, 241, 244],
             text_muted: [150, 154, 164],
-            corner_radius: 8,
+            corner_radius: 10,
             font_scale: 1.0,
-            sidebar_width: 376.0,
+            sidebar_width: 364.0,
             tactile_shadows: false,
             canvas_card_shadow: false,
             glass_ui: true,
             glass_opacity: default_glass_opacity(),
+            ambient_bg_opacity: default_ambient_bg_opacity(),
             language: AppLanguage::Auto,
             auto_check_app_updates: true,
             auto_download_app_updates: true,
@@ -219,38 +290,30 @@ impl StudioThemeConfig {
     pub fn c_text(&self) -> Color32 { rgb(self.text_primary) }
     pub fn c_muted(&self) -> Color32 { rgb(self.text_muted) }
     pub fn c_bevel_light(&self) -> Color32 {
-        Color32::from_rgba_unmultiplied(255, 255, 255, if self.glass_ui { 34 } else { 22 })
+        Color32::from_rgba_unmultiplied(255, 255, 255, 36)
     }
     pub fn c_shadow_cast(&self) -> Color32 {
         Color32::from_rgba_unmultiplied(0, 0, 0, 128)
     }
 
     fn glass_alpha(&self, scale: f32) -> u8 {
-        if !self.glass_ui {
-            255
-        } else {
-            ((self.glass_opacity.clamp(0.45, 1.0) * scale).clamp(0.32, 0.98) * 255.0).round() as u8
-        }
+        ((self.glass_opacity.clamp(0.45, 0.96) * scale).clamp(0.32, 0.96) * 255.0).round() as u8
     }
 
     pub fn c_topbar_surface(&self) -> Color32 {
-        rgba(self.bg_topbar, self.glass_alpha(1.02))
+        rgba(self.bg_topbar, self.glass_alpha(0.98))
     }
     pub fn c_panel_surface(&self) -> Color32 {
-        rgba(self.bg_panel, self.glass_alpha(0.96))
+        rgba(self.bg_panel, self.glass_alpha(0.92))
     }
     pub fn c_card_surface(&self) -> Color32 {
-        rgba(self.bg_card, self.glass_alpha(0.84))
+        rgba(self.bg_card, self.glass_alpha(0.76))
     }
     pub fn c_elevated_surface(&self) -> Color32 {
-        rgba(self.bg_elevated, self.glass_alpha(0.94))
+        rgba(self.bg_elevated, self.glass_alpha(0.88))
     }
     pub fn c_glass_border(&self) -> Color32 {
-        if self.glass_ui {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 34)
-        } else {
-            self.c_border()
-        }
+        Color32::from_rgba_unmultiplied(255, 255, 255, 32)
     }
 }
 

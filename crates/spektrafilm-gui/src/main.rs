@@ -16,12 +16,18 @@ use egui::{
     TextureHandle, TextureOptions, Vec2,
 };
 use spektrafilm_gui::canvas;
-use spektrafilm_gui::components::{ASCII_LOGO_COMPACT, accent_button, pill_button, pill_button_enabled};
+use spektrafilm_gui::catalog_view::{self, CatalogAction};
+use spektrafilm_gui::components::{
+    ASCII_LOGO_COMPACT, accent_button, icon_button, pill_button, top_workspace_tab,
+};
 use spektrafilm_gui::export_dialog::{self, DialogAction};
+use spektrafilm_gui::filmstrip::{self, FILMSTRIP_HEIGHT, FilmstripAction};
+use spektrafilm_gui::glass::{self, GlassBackdrop};
 use spektrafilm_gui::histogram::PreviewHistogram;
 use spektrafilm_gui::panels::{self, PanelAction};
 use spektrafilm_gui::state::{
-    AppUpdatePhase, CompareMode, DroppedFileKind, MediaMode, StudioAppState, classify_dropped_file,
+    AppUpdatePhase, CompareMode, DroppedFileKind, MediaMode, StudioAppState, WorkspaceView,
+    classify_dropped_file,
 };
 use spektrafilm_gui::theme::{self, StudioThemeConfig};
 use spektrafilm_gui::video_transport::{self, VideoTransportAction};
@@ -133,7 +139,27 @@ enum WorkerMsg {
         generation: u64,
         error: String,
     },
+    FilmThumbReady {
+        generation: u64,
+        profile_id: String,
+        image: ColorImage,
+    },
+    StripThumbReady {
+        session_id: u64,
+        image: ColorImage,
+    },
 }
+
+struct FilmThumbRequest {
+    generation: u64,
+    base_thumb: Arc<ImageBuf>,
+    films: Vec<spektrafilm_studio::ProfileSummary>,
+    store: UserStore,
+    cancel: Arc<AtomicBool>,
+    ctx: egui::Context,
+}
+
+type StripThumbJob = (u64, PathBuf, MediaMode, WorkingColorSpace, egui::Context);
 
 struct PlaybackRequest {
     generation: u64,
@@ -220,6 +246,12 @@ struct SpektrafilmStudioApp {
     playback_slot: Arc<(Mutex<Option<PlaybackRequest>>, Condvar)>,
     playback: PlaybackUi,
     video_transport_height: f32,
+    backdrop: GlassBackdrop,
+    film_thumb_slot: Arc<(Mutex<Option<FilmThumbRequest>>, Condvar)>,
+    film_thumb_cancel: Arc<AtomicBool>,
+    film_thumb_gen: u64,
+    strip_thumb_tx: Sender<StripThumbJob>,
+    photo_lru: Vec<(u64, Arc<LoadedImage>, Arc<ImageBuf>, ColorImage)>,
 }
 
 impl SpektrafilmStudioApp {
@@ -680,6 +712,127 @@ impl SpektrafilmStudioApp {
                 .expect("failed to spawn playback worker thread");
         }
 
+        // Dedicated CPU-only film-preview thumbnail worker (zero GPU contention).
+        let film_thumb_slot: Arc<(Mutex<Option<FilmThumbRequest>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
+        {
+            let worker_slot = film_thumb_slot.clone();
+            let worker_tx = tx.clone();
+            let thumb_data_dir = data_dir.clone();
+            std::thread::Builder::new()
+                .name("spektrafilm-film-thumb-worker".to_string())
+                .spawn(move || {
+                    let cpu_engine = match StudioEngine::new_cpu_only(&thumb_data_dir) {
+                        Ok(e) => e,
+                        Err(_) => return,
+                    };
+                    let mut prepared = cpu_engine.prepare_render();
+                    let (lock, cvar) = &*worker_slot;
+                    loop {
+                        let req = {
+                            let mut guard = match lock.lock() {
+                                Ok(g) => g,
+                                Err(p) => p.into_inner(),
+                            };
+                            while guard.is_none() {
+                                guard = match cvar.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(p) => p.into_inner(),
+                                };
+                            }
+                            guard.take().unwrap()
+                        };
+                        if req.cancel.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        for film in &req.films {
+                            if req.cancel.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if let Ok(rendered) =
+                                prepared.render_film_thumbnail(&req.base_thumb, film, &req.store)
+                            {
+                                if req.cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let img = imagebuf_to_egui_color_image(&rendered);
+                                let _ = worker_tx.send(WorkerMsg::FilmThumbReady {
+                                    generation: req.generation,
+                                    profile_id: film.id.clone(),
+                                    image: img,
+                                });
+                                req.ctx.request_repaint();
+                            }
+                        }
+                    }
+                })
+                .expect("failed to spawn film thumbnail worker");
+        }
+
+        // Dedicated background strip thumbnail generator for photos & videos.
+        let (strip_thumb_tx, strip_thumb_rx) = mpsc::channel::<StripThumbJob>();
+        {
+            let worker_tx = tx.clone();
+            std::thread::Builder::new()
+                .name("spektrafilm-strip-thumb-worker".to_string())
+                .spawn(move || {
+                    while let Ok((session_id, path, kind, cs, ctx)) = strip_thumb_rx.recv() {
+                        let img_opt = match kind {
+                            MediaMode::Photo => load_image(&path, cs).ok().map(|loaded| {
+                                let small = spektrafilm_studio::engine::resize_max_dim(
+                                    &loaded.linear_rec2020,
+                                    160,
+                                );
+                                imagebuf_to_egui_color_image(&small)
+                            }),
+                            MediaMode::Video => {
+                                probe_video_file(&path, None).ok().and_then(|_info| {
+                                    let tmp = std::env::temp_dir().join(format!(
+                                        "lm_strip_{}_{}.png",
+                                        std::process::id(),
+                                        session_id
+                                    ));
+                                    let tools = spektrafilm_video::FfmpegTools::discover(None).ok()?;
+                                    let mut cmd = std::process::Command::new(&tools.ffmpeg);
+                                    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+                                        .arg(&path)
+                                        .args(["-frames:v", "1", "-vf", "scale='min(160,iw)':-2"])
+                                        .arg(&tmp);
+                                    #[cfg(windows)]
+                                    {
+                                        use std::os::windows::process::CommandExt;
+                                        cmd.creation_flags(0x0800_0000);
+                                    }
+                                    let ok = cmd.status().is_ok_and(|s| s.success());
+                                    let res = if ok {
+                                        image::open(&tmp).ok().map(|dyn_img| {
+                                            let rgba = dyn_img.to_rgba8();
+                                            let (w, h) = rgba.dimensions();
+                                            ColorImage::from_rgba_unmultiplied(
+                                                [w as usize, h as usize],
+                                                rgba.as_raw(),
+                                            )
+                                        })
+                                    } else {
+                                        None
+                                    };
+                                    let _ = std::fs::remove_file(&tmp);
+                                    res
+                                })
+                            }
+                        };
+                        if let Some(image) = img_opt {
+                            let _ = worker_tx.send(WorkerMsg::StripThumbReady {
+                                session_id,
+                                image,
+                            });
+                            ctx.request_repaint();
+                        }
+                    }
+                })
+                .expect("failed to spawn strip thumbnail worker");
+        }
+
         let mut app = Self {
             engine,
             state,
@@ -719,6 +872,12 @@ impl SpektrafilmStudioApp {
                 last_frame_ms: None,
             },
             video_transport_height: 84.0,
+            backdrop: GlassBackdrop::default(),
+            film_thumb_slot,
+            film_thumb_cancel: Arc::new(AtomicBool::new(false)),
+            film_thumb_gen: 0,
+            strip_thumb_tx,
+            photo_lru: Vec::new(),
         };
 
         app.state.app_update_portable_install =
@@ -830,9 +989,157 @@ impl SpektrafilmStudioApp {
         }
     }
 
+    fn push_photo_lru(
+        &mut self,
+        session_id: u64,
+        loaded: Arc<LoadedImage>,
+        preview_input: Arc<ImageBuf>,
+        display: ColorImage,
+    ) {
+        self.photo_lru.retain(|(id, _, _, _)| *id != session_id);
+        self.photo_lru
+            .push((session_id, loaded, preview_input, display));
+        while self.photo_lru.len() > 3 {
+            self.photo_lru.remove(0);
+        }
+    }
+
+    fn enqueue_strip_thumb(&self, session_id: u64, path: PathBuf, kind: MediaMode, ctx: &egui::Context) {
+        let cs = self
+            .state
+            .recipe
+            .input_color_space_override
+            .unwrap_or(self.state.recipe.export.output_color_space);
+        let _ = self
+            .strip_thumb_tx
+            .send((session_id, path, kind, cs, ctx.clone()));
+    }
+
+    fn update_ambient_backdrop(&mut self, ctx: &egui::Context, source_display: &ColorImage) {
+        let blurred = glass::build_blurred_color_image(source_display, 160, 10, 3);
+        if let Some(tex) = &mut self.backdrop.ambient_tex {
+            tex.set(blurred, TextureOptions::LINEAR);
+        } else {
+            self.backdrop.ambient_tex =
+                Some(ctx.load_texture("ambient_backdrop", blurred, TextureOptions::LINEAR));
+        }
+    }
+
+    fn update_canvas_blur_backdrop(&mut self, ctx: &egui::Context, processed_display: &ColorImage) {
+        let blurred = glass::build_blurred_color_image(processed_display, 140, 8, 3);
+        if let Some(tex) = &mut self.backdrop.canvas_blur_tex {
+            tex.set(blurred, TextureOptions::LINEAR);
+        } else {
+            self.backdrop.canvas_blur_tex =
+                Some(ctx.load_texture("canvas_blur_backdrop", blurred, TextureOptions::LINEAR));
+        }
+    }
+
+    fn schedule_film_thumbs(&mut self, ctx: &egui::Context, base_input: &ImageBuf) {
+        let base_small = Arc::new(spektrafilm_studio::engine::resize_max_dim(base_input, 128));
+        let base_display = imagebuf_to_egui_color_image(&base_small);
+        if let Some(tex) = &mut self.state.film_thumb_base_tex {
+            tex.set(base_display, TextureOptions::LINEAR);
+        } else {
+            self.state.film_thumb_base_tex =
+                Some(ctx.load_texture("film_thumb_orig", base_display, TextureOptions::LINEAR));
+        }
+        self.state.film_thumb_textures.clear();
+
+        self.film_thumb_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.film_thumb_cancel = cancel.clone();
+        self.film_thumb_gen = self.film_thumb_gen.wrapping_add(1);
+
+        // Prioritize currently visible category stocks first for instant perceived speed.
+        let cat = self.state.film_category_filter.clone();
+        let mut films = self.state.film_catalog.clone();
+        films.sort_by_key(|f| {
+            let visible = cat == "all" || f.category_key() == cat;
+            (if visible { 0u8 } else { 1u8 }, f.display_name.to_lowercase())
+        });
+
+        let (lock, cvar) = &*self.film_thumb_slot;
+        let mut guard = match lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        *guard = Some(FilmThumbRequest {
+            generation: self.film_thumb_gen,
+            base_thumb: base_small,
+            films,
+            store: self.state.store.clone(),
+            cancel,
+            ctx: ctx.clone(),
+        });
+        cvar.notify_one();
+    }
+
+    fn activate_session_with_reload(&mut self, session_id: u64, ctx: &egui::Context) {
+        let Some((path, kind)) = self
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| (s.path.clone(), s.media_kind))
+        else {
+            return;
+        };
+        if !self.state.activate_session(session_id) {
+            return;
+        }
+        self.stop_playback(false);
+        match kind {
+            MediaMode::Photo => {
+                if let Some((_, loaded, preview_in, disp)) = self
+                    .photo_lru
+                    .iter()
+                    .find(|(id, _, _, _)| *id == session_id)
+                    .cloned()
+                {
+                    let rot_disp = if self.state.recipe.rotation.is_identity() {
+                        disp.clone()
+                    } else {
+                        let r = spektrafilm_studio::rotate_image(
+                            &preview_in,
+                            self.state.recipe.rotation,
+                        );
+                        imagebuf_to_egui_color_image(&r)
+                    };
+                    if let Some(tex) = &mut self.original_tex {
+                        tex.set(rot_disp, TextureOptions::LINEAR);
+                    } else {
+                        self.original_tex = Some(ctx.load_texture(
+                            "original_preview",
+                            rot_disp,
+                            TextureOptions::LINEAR,
+                        ));
+                    }
+                    self.original_tex_rotation = self.state.recipe.rotation;
+                    self.update_ambient_backdrop(ctx, &disp);
+                    self.loaded_image = Some(loaded);
+                    self.preview_input = Some(preview_in.clone());
+                    self.schedule_film_thumbs(ctx, &preview_in);
+                    self.spawn_preview_render(ctx.clone());
+                } else {
+                    self.spawn_load_image(path, ctx.clone());
+                }
+            }
+            MediaMode::Video => {
+                if self.state.video.info.is_none() || self.state.video.path.as_ref() != Some(&path)
+                {
+                    self.open_video(path, ctx);
+                } else {
+                    self.state.video.preview_dirty = true;
+                    self.state.video.force_preview = true;
+                }
+            }
+        }
+    }
+
     fn pick_media_file(&mut self, ctx: &egui::Context) {
         let lang = self.state.lang();
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(paths) = rfd::FileDialog::new()
             .add_filter(
                 tr(lang, "dialog.filter_all_media"),
                 &[
@@ -851,10 +1158,122 @@ impl SpektrafilmStudioApp {
                 tr(lang, "dialog.filter_video"),
                 &["mp4", "mov", "mkv", "webm", "m4v", "avi"],
             )
-            .pick_file()
+            .pick_files()
         {
-            self.handle_file_path(&path, ctx);
+            for (idx, path) in paths.iter().enumerate() {
+                if idx == 0 {
+                    self.handle_file_path(path, ctx);
+                } else {
+                    match classify_dropped_file(path) {
+                        DroppedFileKind::Image => {
+                            let sid = self.state.register_or_activate_session(
+                                path.clone(),
+                                MediaMode::Photo,
+                                false,
+                            );
+                            self.enqueue_strip_thumb(sid, path.clone(), MediaMode::Photo, ctx);
+                        }
+                        DroppedFileKind::Video => {
+                            let sid = self.state.register_or_activate_session(
+                                path.clone(),
+                                MediaMode::Video,
+                                false,
+                            );
+                            self.enqueue_strip_thumb(sid, path.clone(), MediaMode::Video, ctx);
+                        }
+                        _ => self.handle_file_path(path, ctx),
+                    }
+                }
+            }
         }
+    }
+
+    fn pick_media_folder(&mut self, ctx: &egui::Context) {
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                let mut paths: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && matches!(
+                                classify_dropped_file(p),
+                                DroppedFileKind::Image | DroppedFileKind::Video
+                            )
+                    })
+                    .collect();
+                paths.sort();
+                let had_active = self.state.active_session_id.is_some();
+                for (i, p) in paths.into_iter().take(200).enumerate() {
+                    let kind = if classify_dropped_file(&p) == DroppedFileKind::Video {
+                        MediaMode::Video
+                    } else {
+                        MediaMode::Photo
+                    };
+                    if !had_active && i == 0 {
+                        self.handle_file_path(&p, ctx);
+                    } else {
+                        let sid = self.state.register_or_activate_session(p.clone(), kind, false);
+                        self.enqueue_strip_thumb(sid, p, kind, ctx);
+                    }
+                }
+            }
+        }
+    }
+
+    fn spawn_selected_batch_export(&mut self, ctx: egui::Context) {
+        let selected_photos: Vec<(PathBuf, StudioRecipe)> = self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| s.batch_selected && s.media_kind == MediaMode::Photo)
+            .map(|s| (s.path.clone(), s.recipe.clone()))
+            .collect();
+        if selected_photos.is_empty() {
+            self.state.show_batch_dialog = true;
+            return;
+        }
+        let Some(out_dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let engine = self.engine.clone();
+        let store = self.state.store.clone();
+        let tx = self.tx.clone();
+        let cancel = self.cancel_export.clone();
+        cancel.store(false, Ordering::Relaxed);
+        let lang = self.state.lang();
+        self.busy_export = true;
+        self.state.status_message = tr(lang, "status.batch_running").to_string();
+        std::thread::spawn(move || {
+            let total = selected_photos.len();
+            let mut done = 0usize;
+            for (idx, (src, recipe)) in selected_photos.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("photo");
+                let ext = recipe.export.format.extension();
+                let dst = out_dir.join(format!("{stem}_analog.{ext}"));
+                let _ = engine.render_file_to_file(
+                    &src,
+                    &dst,
+                    &recipe,
+                    &store,
+                    None,
+                    Some(recipe.export.backend),
+                    true,
+                );
+                done += 1;
+                let _ = tx.send(WorkerMsg::ExportProgress((idx + 1) as f32 / total.max(1) as f32));
+                ctx.request_repaint();
+            }
+            let ds = done.to_string();
+            let _ = tx.send(WorkerMsg::JobFinished {
+                message: tr_fmt(lang, "status.batch_done", &[("done", &ds)]),
+                mark_saved: false,
+            });
+            ctx.request_repaint();
+        });
     }
 
     fn set_video_preview_texture(&mut self, ctx: &egui::Context, image: ColorImage) {
@@ -1027,7 +1446,20 @@ impl SpektrafilmStudioApp {
 
     fn open_video(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.stop_playback(false);
+        let sid = self
+            .state
+            .register_or_activate_session(path.clone(), MediaMode::Video, true);
+        if self
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .is_some_and(|s| s.strip_thumb_tex.is_none())
+        {
+            self.enqueue_strip_thumb(sid, path.clone(), MediaMode::Video, ctx);
+        }
         self.state.media_mode = MediaMode::Video;
+        self.state.workspace_view = WorkspaceView::Develop;
         self.state.video.loading = true;
         self.state.video.error = None;
         self.state.video.info = None;
@@ -1091,12 +1523,16 @@ impl SpektrafilmStudioApp {
         if self.state.recipe.double_exposure.active {
             config.second_exposure = self.second_exposure_preview.clone();
         }
+        let mut recipe = self.state.recipe.clone();
+        if self.state.crop_mode {
+            recipe.crop.active = false;
+        }
         let req = VideoPreviewRequest {
             generation,
             cache_epoch: self.preview_cache_epoch,
             path,
             frame: self.state.video.frame,
-            recipe: self.state.recipe.clone(),
+            recipe,
             config,
             engine: self.engine.clone(),
             store: self.state.store.clone(),
@@ -1236,7 +1672,11 @@ impl SpektrafilmStudioApp {
 
         self.render_gen += 1;
         let generation = self.render_gen;
-        let recipe = self.state.recipe.clone();
+        let mut recipe = self.state.recipe.clone();
+        // Always preview the uncropped rotated image while the interactive crop overlay is open.
+        if self.state.crop_mode {
+            recipe.crop.active = false;
+        }
         let store = self.state.store.clone();
         let depth_map = self.depth_map.as_ref().map(|(_, dm)| dm.clone());
         let second_exposure = self.second_exposure_preview.clone();
@@ -1756,6 +2196,19 @@ impl SpektrafilmStudioApp {
                     original_display,
                 } => {
                     self.stop_playback(false);
+                    let existing_sid = self.state.find_session_by_path(&path);
+                    let sid = if let Some(eid) = existing_sid {
+                        self.state.activate_session(eid);
+                        eid
+                    } else {
+                        let new_id = self.state.register_or_activate_session(
+                            path.clone(),
+                            MediaMode::Photo,
+                            true,
+                        );
+                        self.state.reset_to_original_for_import();
+                        new_id
+                    };
                     self.state.media_mode = MediaMode::Photo;
                     self.state.current_image_path = Some(path.clone());
                     self.state.image_dims = Some((
@@ -1763,22 +2216,52 @@ impl SpektrafilmStudioApp {
                         loaded.metadata.original_height,
                     ));
                     self.state.detected_icc = loaded.metadata.detected_icc;
-                    // Start every imported image in clean neutral Original state (no film applied yet)
-                    self.depth_map = None;
-                    self.state.reset_to_original_for_import();
-                    self.state.reset_view();
-                    self.original_tex_rotation = Rotation90::Deg0;
+                    if existing_sid.is_none() {
+                        self.depth_map = None;
+                        self.state.reset_view();
+                    }
+                    self.state.sync_active_into_session();
+                    self.original_tex_rotation = self.state.recipe.rotation;
+                    let rot_disp = if self.state.recipe.rotation.is_identity() {
+                        original_display.clone()
+                    } else {
+                        let r = spektrafilm_studio::rotate_image(
+                            &preview_input,
+                            self.state.recipe.rotation,
+                        );
+                        imagebuf_to_egui_color_image(&r)
+                    };
                     if let Some(tex) = &mut self.original_tex {
-                        tex.set(original_display, TextureOptions::LINEAR);
+                        tex.set(rot_disp, TextureOptions::LINEAR);
                     } else {
                         self.original_tex = Some(ctx.load_texture(
                             "original_preview",
-                            original_display,
+                            rot_disp,
                             TextureOptions::LINEAR,
                         ));
                     }
-                    self.loaded_image = Some(Arc::from(loaded));
-                    self.preview_input = Some(preview_input);
+                    let loaded_arc: Arc<LoadedImage> = Arc::from(loaded);
+                    self.loaded_image = Some(loaded_arc.clone());
+                    self.preview_input = Some(preview_input.clone());
+                    self.push_photo_lru(sid, loaded_arc, preview_input.clone(), original_display.clone());
+                    if self
+                        .state
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == sid)
+                        .is_some_and(|s| s.strip_thumb_tex.is_none())
+                    {
+                        let thumb_img = glass::build_blurred_color_image(&original_display, 160, 0, 0);
+                        if let Some(s) = self.state.sessions.iter_mut().find(|s| s.id == sid) {
+                            s.strip_thumb_tex = Some(ctx.load_texture(
+                                format!("strip_thumb_{sid}"),
+                                thumb_img,
+                                TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                    self.update_ambient_backdrop(ctx, &original_display);
+                    self.schedule_film_thumbs(ctx, &preview_input);
                     let fname = path.file_name().unwrap_or_default().to_string_lossy().to_string();
                     let w_s = self.state.image_dims.unwrap().0.to_string();
                     let h_s = self.state.image_dims.unwrap().1.to_string();
@@ -1796,6 +2279,7 @@ impl SpektrafilmStudioApp {
                     backend,
                 } => {
                     if generation == self.render_gen {
+                        self.update_canvas_blur_backdrop(ctx, &image);
                         if let Some(tex) = &mut self.processed_tex {
                             tex.set(image, TextureOptions::LINEAR);
                         } else {
@@ -1809,6 +2293,29 @@ impl SpektrafilmStudioApp {
                         self.state.last_render_ms = Some(elapsed_ms);
                         self.state.last_backend = backend;
                         self.state.preview_rendering = false;
+                    }
+                }
+                WorkerMsg::FilmThumbReady {
+                    generation,
+                    profile_id,
+                    image,
+                } => {
+                    if generation == self.film_thumb_gen {
+                        let tex = ctx.load_texture(
+                            format!("film_thumb_{profile_id}"),
+                            image,
+                            TextureOptions::LINEAR,
+                        );
+                        self.state.film_thumb_textures.insert(profile_id, tex);
+                    }
+                }
+                WorkerMsg::StripThumbReady { session_id, image } => {
+                    if let Some(s) = self.state.sessions.iter_mut().find(|s| s.id == session_id) {
+                        s.strip_thumb_tex = Some(ctx.load_texture(
+                            format!("strip_thumb_{session_id}"),
+                            image,
+                            TextureOptions::LINEAR,
+                        ));
                     }
                 }
                 WorkerMsg::ExportProgress(p) => {
@@ -2002,6 +2509,8 @@ impl SpektrafilmStudioApp {
                     backend,
                 } => {
                     if generation == self.video_preview_gen && !self.playback.playing {
+                        self.update_ambient_backdrop(ctx, &image);
+                        self.update_canvas_blur_backdrop(ctx, &image);
                         self.video_histogram = Some(PreviewHistogram::from_color_image(&image));
                         self.set_video_preview_texture(ctx, image);
                         self.state.video.preview_busy = false;
@@ -2104,141 +2613,89 @@ impl SpektrafilmStudioApp {
 
     fn show_top_bar_contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, theme_cfg: &StudioThemeConfig) {
         let lang = self.state.lang();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        let avail_w = ui.available_width().max(240.0);
+        let has_media = self.loaded_image.is_some() || self.state.video.info.is_some();
+
+        let paint_left = |app: &mut Self, ui: &mut egui::Ui| {
             ui.label(
                 RichText::new(ASCII_LOGO_COMPACT)
                     .monospace()
                     .strong()
-                    .size(12.2)
+                    .size(11.8)
                     .color(theme_cfg.c_accent()),
             );
             ui.label(
-                RichText::new("LATERNA MAGICA")
+                RichText::new("Laterna Magica")
                     .strong()
-                    .size(13.5)
+                    .size(13.2)
                     .color(theme_cfg.c_text()),
             );
-            ui.add_space(4.0);
-
-            if pill_button(ui, theme_cfg, tr(lang, "app.open"), false)
-                .on_hover_text(tr(lang, "app.open_media_tip"))
-                .clicked()
-            {
-                self.pick_media_file(ctx);
+            if icon_button(ui, theme_cfg, "+", false, true, tr(lang, "app.open_media_tip")).clicked() {
+                app.pick_media_file(ctx);
             }
-            if pill_button(ui, theme_cfg, tr(lang, "app.batch"), false).clicked() {
-                self.state.show_batch_dialog = true;
-            }
-
-            let undo_cnt = self.state.undo_count().to_string();
+            let undo_cnt = app.state.undo_count().to_string();
             let tip_undo = tr_fmt(lang, "app.undo_tip", &[("count", &undo_cnt)]);
-            if pill_button_enabled(ui, theme_cfg, "↶", false, self.state.can_undo())
-                .on_hover_text(tip_undo)
-                .clicked()
-            {
-                self.state.undo();
+            if icon_button(ui, theme_cfg, "↶", false, app.state.can_undo(), &tip_undo).clicked() {
+                app.state.undo();
             }
-            let redo_cnt = self.state.redo_count().to_string();
+            let redo_cnt = app.state.redo_count().to_string();
             let tip_redo = tr_fmt(lang, "app.redo_tip", &[("count", &redo_cnt)]);
-            if pill_button_enabled(ui, theme_cfg, "↷", false, self.state.can_redo())
-                .on_hover_text(tip_redo)
-                .clicked()
-            {
-                self.state.redo();
+            if icon_button(ui, theme_cfg, "↷", false, app.state.can_redo(), &tip_redo).clicked() {
+                app.state.redo();
             }
-            if pill_button(ui, theme_cfg, "↺", false)
-                .on_hover_text(tr(lang, "app.reset_all_tip"))
-                .clicked()
-            {
-                self.state.reset_recipe_keep_export();
+            if icon_button(ui, theme_cfg, "⟲", false, has_media, tr(lang, "app.rotate_ccw_tip")).clicked() {
+                app.state.rotate_90_ccw();
             }
-            let has_media = self.loaded_image.is_some() || self.state.video.info.is_some();
-            if pill_button_enabled(ui, theme_cfg, "⟲", false, has_media)
-                .on_hover_text(tr(lang, "app.rotate_ccw_tip"))
-                .clicked()
-            {
-                self.state.rotate_90_ccw();
+            if icon_button(ui, theme_cfg, "⟳", false, has_media, tr(lang, "app.rotate_cw_tip")).clicked() {
+                app.state.rotate_90_cw();
             }
-            if pill_button_enabled(ui, theme_cfg, "⟳", false, has_media)
-                .on_hover_text(tr(lang, "app.rotate_cw_tip"))
-                .clicked()
-            {
-                self.state.rotate_90_cw();
-            }
-
-            let split_active = self.state.compare_mode == CompareMode::Split;
-            if pill_button(ui, theme_cfg, tr(lang, "app.split"), split_active)
-                .on_hover_text(tr(lang, "app.split_tip"))
-                .clicked()
-            {
-                self.state.compare_mode = if split_active {
-                    CompareMode::Off
+            if icon_button(ui, theme_cfg, "⌗", app.state.crop_mode, has_media, tr(lang, "crop.enter_mode")).clicked() {
+                if app.state.crop_mode {
+                    app.state.cancel_crop_mode();
                 } else {
-                    CompareMode::Split
-                };
-            }
-            if pill_button(ui, theme_cfg, tr(lang, "app.fit"), false).clicked() {
-                self.state.reset_view();
-            }
-            if pill_button(ui, theme_cfg, tr(lang, "app.actual_pixels"), false).clicked() {
-                self.state.zoom_to_actual_pixels();
-            }
-            if pill_button(ui, theme_cfg, tr(lang, "app.hist"), self.state.show_histogram)
-                .on_hover_text(tr(lang, "app.hist_tip"))
-                .clicked()
-            {
-                self.state.show_histogram = !self.state.show_histogram;
-            }
-
-            ComboBox::from_id_salt("top_color_space")
-                .selected_text(self.state.recipe.export.output_color_space.display_name())
-                .truncate()
-                .width(136.0)
-                .show_ui(ui, |ui| {
-                    let mut cs = self.state.recipe.export.output_color_space;
-                    ui.selectable_value(
-                        &mut cs,
-                        WorkingColorSpace::AdobeRgb,
-                        "Adobe RGB (1998)",
-                    );
-                    ui.selectable_value(&mut cs, WorkingColorSpace::Srgb, "sRGB");
-                    self.state.set_color_space(cs);
-                });
-
-            let video_mode = self.state.media_mode == MediaMode::Video;
-            let export_enabled = if video_mode {
-                self.state.video.path.is_some() && !self.state.video.exporting
-            } else {
-                self.loaded_image.is_some() && !self.busy_export
-            };
-            let export_label = if video_mode {
-                tr(lang, "video.export_top")
-            } else {
-                tr(lang, "app.export_100")
-            };
-            if accent_button(ui, theme_cfg, export_label, export_enabled).clicked() {
-                if video_mode {
-                    self.state.video.show_export_dialog = true;
-                } else {
-                    self.state.show_export_dialog = true;
+                    app.state.enter_crop_mode();
                 }
             }
-            if theme_cfg.glass_ui {
-                let panel_lbl = if self.state.inspector_collapsed {
-                    tr(lang, "app.panel_show")
-                } else {
-                    tr(lang, "app.panel_hide")
-                };
-                if pill_button(ui, theme_cfg, panel_lbl, !self.state.inspector_collapsed)
-                    .on_hover_text(tr(lang, "app.panel_tip"))
-                    .clicked()
-                {
-                    self.state.inspector_collapsed = !self.state.inspector_collapsed;
+            let split_active = app.state.compare_mode == CompareMode::Split;
+            if icon_button(ui, theme_cfg, "◧", split_active, has_media, tr(lang, "app.split_tip")).clicked() {
+                app.state.compare_mode = if split_active { CompareMode::Off } else { CompareMode::Split };
+            }
+        };
+
+        let paint_tabs = |app: &mut Self, ui: &mut egui::Ui| {
+            for &view in WorkspaceView::ALL {
+                let active = app.state.workspace_view == view;
+                if top_workspace_tab(ui, theme_cfg, view.label_for(lang), active).clicked() {
+                    app.state.set_workspace_view(view);
                 }
             }
-            if let Some(badge) = match &self.state.app_update_phase {
-                AppUpdatePhase::Available => self
+        };
+
+        let paint_right = |app: &mut Self, ui: &mut egui::Ui| {
+            let batch_cnt = app.state.batch_selected_count();
+            if batch_cnt > 0 {
+                let cnt_s = batch_cnt.to_string();
+                let lbl = tr_fmt(lang, "topbar.sync_count", &[("count", &cnt_s)]);
+                if accent_button(ui, theme_cfg, &lbl, true).clicked() {
+                    app.state.sync_active_look_to_batch_selected();
+                }
+            } else {
+                let video_mode = app.state.media_mode == MediaMode::Video;
+                let export_enabled = if video_mode {
+                    app.state.video.path.is_some() && !app.state.video.exporting
+                } else {
+                    app.loaded_image.is_some() && !app.busy_export
+                };
+                if accent_button(ui, theme_cfg, tr(lang, "topbar.export_btn"), export_enabled).clicked() {
+                    if video_mode {
+                        app.state.video.show_export_dialog = true;
+                    } else {
+                        app.state.show_export_dialog = true;
+                    }
+                }
+            }
+            if let Some(badge) = match &app.state.app_update_phase {
+                AppUpdatePhase::Available => app
                     .state
                     .app_update_release
                     .as_ref()
@@ -2247,7 +2704,7 @@ impl SpektrafilmStudioApp {
                     let pct = ((p.clamp(0.0, 1.0) * 100.0).round() as u32).to_string();
                     Some(tr_fmt(lang, "app.update_badge_dl", &[("pct", &pct)]))
                 }
-                AppUpdatePhase::ReadyToInstall => self
+                AppUpdatePhase::ReadyToInstall => app
                     .state
                     .app_update_staged
                     .as_ref()
@@ -2255,23 +2712,57 @@ impl SpektrafilmStudioApp {
                 _ => None,
             } {
                 let highlight = matches!(
-                    self.state.app_update_phase,
+                    app.state.app_update_phase,
                     AppUpdatePhase::ReadyToInstall | AppUpdatePhase::Available
                 );
                 if pill_button(ui, theme_cfg, &badge, highlight)
                     .on_hover_text(tr(lang, "app.update_badge_tip"))
                     .clicked()
                 {
-                    self.state.show_app_update_dialog = true;
+                    app.state.show_app_update_dialog = true;
                 }
             }
-            if pill_button(ui, theme_cfg, "?", false)
-                .on_hover_text(tr(lang, "app.about_tip"))
+            if icon_button(
+                ui,
+                theme_cfg,
+                "⚙",
+                app.state.show_setup_dialog,
+                true,
+                tr(lang, "setup.modal_title"),
+            )
+            .clicked()
+            {
+                app.state.show_setup_dialog = !app.state.show_setup_dialog;
+            }
+            if icon_button(ui, theme_cfg, "?", app.state.show_about_dialog, true, tr(lang, "app.about_tip"))
                 .clicked()
             {
-                self.state.show_about_dialog = true;
+                app.state.show_about_dialog = true;
             }
-        });
+        };
+
+        if avail_w >= 1040.0 {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
+                paint_left(self, ui);
+                let rem = ui.available_width();
+                let tabs_est = 390.0_f32;
+                let side_gap = ((rem - tabs_est) * 0.35).max(8.0);
+                ui.add_space(side_gap);
+                paint_tabs(self, ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
+                    paint_right(self, ui);
+                });
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+                paint_left(self, ui);
+                paint_tabs(self, ui);
+                paint_right(self, ui);
+            });
+        }
     }
 
     fn show_status_bar_contents(&mut self, ui: &mut egui::Ui, theme_cfg: &StudioThemeConfig) {
@@ -2710,7 +3201,7 @@ impl eframe::App for SpektrafilmStudioApp {
             self.state.theme_dirty = false;
         }
 
-        // Handle Drag & Drop anywhere on the window
+        // Handle Drag & Drop anywhere on the window (multi-file & folder expansion)
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -2718,8 +3209,48 @@ impl eframe::App for SpektrafilmStudioApp {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        for p in dropped {
-            self.handle_file_path(&p, ctx);
+        if !dropped.is_empty() {
+            let mut expanded: Vec<PathBuf> = Vec::new();
+            for p in dropped {
+                if p.is_dir() {
+                    if let Ok(rd) = std::fs::read_dir(&p) {
+                        let mut dir_paths: Vec<PathBuf> = rd
+                            .flatten()
+                            .map(|e| e.path())
+                            .filter(|c| c.is_file())
+                            .collect();
+                        dir_paths.sort();
+                        expanded.extend(dir_paths);
+                    }
+                } else {
+                    expanded.push(p);
+                }
+            }
+            let mut opened_media = self.state.active_session_id.is_some();
+            for p in expanded.into_iter().take(200) {
+                let kind = classify_dropped_file(&p);
+                match kind {
+                    DroppedFileKind::Image | DroppedFileKind::Video => {
+                        let media_mode = if kind == DroppedFileKind::Video {
+                            MediaMode::Video
+                        } else {
+                            MediaMode::Photo
+                        };
+                        if !opened_media {
+                            self.handle_file_path(&p, ctx);
+                            opened_media = true;
+                        } else {
+                            let sid = self.state.register_or_activate_session(
+                                p.clone(),
+                                media_mode,
+                                false,
+                            );
+                            self.enqueue_strip_thumb(sid, p, media_mode, ctx);
+                        }
+                    }
+                    _ => self.handle_file_path(&p, ctx),
+                }
+            }
         }
 
         // Global keyboard shortcuts (ignored while typing in text fields).
@@ -2733,6 +3264,9 @@ impl eframe::App for SpektrafilmStudioApp {
                 do_rot_ccw,
                 open_file,
                 export_file,
+                toggle_crop,
+                apply_crop,
+                escape_key,
                 space,
                 left,
                 right,
@@ -2752,15 +3286,35 @@ impl eframe::App for SpektrafilmStudioApp {
                             || (i.modifiers.shift && i.key_pressed(egui::Key::R))),
                     cmd && i.key_pressed(egui::Key::O),
                     cmd && i.key_pressed(egui::Key::E),
+                    has_media && !cmd && i.key_pressed(egui::Key::C),
+                    self.state.crop_mode && i.key_pressed(egui::Key::Enter),
+                    i.key_pressed(egui::Key::Escape),
                     video_mode && i.key_pressed(egui::Key::Space),
-                    video_mode && !cmd && i.key_pressed(egui::Key::ArrowLeft),
-                    video_mode && !cmd && i.key_pressed(egui::Key::ArrowRight),
+                    !cmd && i.key_pressed(egui::Key::ArrowLeft),
+                    !cmd && i.key_pressed(egui::Key::ArrowRight),
                     video_mode && !cmd && i.key_pressed(egui::Key::I),
                     video_mode && !cmd && i.key_pressed(egui::Key::O),
                 )
             });
             if open_file {
                 self.pick_media_file(ctx);
+            }
+            if toggle_crop {
+                if self.state.crop_mode {
+                    self.state.cancel_crop_mode();
+                } else {
+                    self.state.enter_crop_mode();
+                }
+            }
+            if apply_crop {
+                self.state.apply_crop_draft();
+            }
+            if escape_key {
+                if self.state.crop_mode {
+                    self.state.cancel_crop_mode();
+                } else if self.state.show_setup_dialog {
+                    self.state.show_setup_dialog = false;
+                }
             }
             if do_rot_cw {
                 self.state.rotate_90_cw();
@@ -2780,10 +3334,34 @@ impl eframe::App for SpektrafilmStudioApp {
                 self.toggle_playback(ctx);
             }
             if left {
-                self.step_frame(-1);
+                if video_mode {
+                    self.step_frame(-1);
+                } else if let Some(pos) = self
+                    .state
+                    .sessions
+                    .iter()
+                    .position(|s| Some(s.id) == self.state.active_session_id)
+                {
+                    if pos > 0 {
+                        let prev_id = self.state.sessions[pos - 1].id;
+                        self.activate_session_with_reload(prev_id, ctx);
+                    }
+                }
             }
             if right {
-                self.step_frame(1);
+                if video_mode {
+                    self.step_frame(1);
+                } else if let Some(pos) = self
+                    .state
+                    .sessions
+                    .iter()
+                    .position(|s| Some(s.id) == self.state.active_session_id)
+                {
+                    if pos + 1 < self.state.sessions.len() {
+                        let next_id = self.state.sessions[pos + 1].id;
+                        self.activate_session_with_reload(next_id, ctx);
+                    }
+                }
             }
             if set_in {
                 self.set_trim_in_here();
@@ -2805,40 +3383,76 @@ impl eframe::App for SpektrafilmStudioApp {
         let panel_min = 260.0_f32.min((win_w * 0.45).max(200.0));
         let panel_max = (win_w * 0.46).clamp(panel_min, 480.0);
         let panel_default = self.state.theme.sidebar_width.clamp(panel_min, panel_max);
-
-        if theme_cfg.glass_ui {
-            // === VARIANTE A: Full-bleed Canvas + Floating Semi-Transparent Smoked-Glass UI ===
-            let glass_shadow = if theme_cfg.tactile_shadows {
-                egui::epaint::Shadow {
-                    offset: [0, 8],
-                    blur: 22,
-                    spread: 0,
-                    color: Color32::from_black_alpha(120),
-                }
+        let glass_r = CornerRadius::same(theme_cfg.corner_radius.saturating_add(2));
+        let top_bar_est_h = if win_w < 1040.0 { 76.0 } else { 44.0 };
+        let bot_bar_h = 26.0_f32;
+        let show_right = matches!(
+            self.state.workspace_view,
+            WorkspaceView::Develop | WorkspaceView::Match | WorkspaceView::Double
+        );
+        let show_strip = self.state.show_filmstrip && win_h >= 420.0;
+        let strip_h = if show_strip { FILMSTRIP_HEIGHT + 8.0 } else { 0.0 };
+        let right_inset = if show_right { panel_default + 16.0 } else { 8.0 };
+        let bottom_inset = bot_bar_h
+            + strip_h
+            + if self.state.media_mode == MediaMode::Video && show_right {
+                self.video_transport_height + 16.0
             } else {
-                egui::epaint::Shadow::NONE
-            };
-            let glass_r = CornerRadius::same(theme_cfg.corner_radius.saturating_add(4));
-            let top_bar_est_h = if win_w < 1180.0 { 76.0 } else { 44.0 };
-            let bot_bar_h = 30.0_f32;
-            let right_inset = if self.state.inspector_collapsed {
                 12.0
-            } else {
-                panel_default + 18.0
             };
 
-            let bottom_inset = if self.state.media_mode == MediaMode::Video {
-                bot_bar_h + self.video_transport_height + 22.0
-            } else {
-                bot_bar_h + 14.0
-            };
-
-            // 1. Edge-to-edge full-window canvas underneath all floating smoked-glass overlays
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| {
+        // 1. Layer 01 + Central Workspace (`Catalog` / `Develop|Match|Double` / `Export`)
+        let mut catalog_action = CatalogAction::None;
+        let mut ws_export_action = DialogAction::None;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| match self.state.workspace_view {
+                WorkspaceView::Catalog => {
+                    glass::paint_ambient_background(
+                        ui.painter(),
+                        screen_rect,
+                        &self.backdrop,
+                        &theme_cfg,
+                    );
+                    let inset_top = top_bar_est_h + 14.0;
+                    let inset_bot = bot_bar_h + strip_h + 12.0;
+                    let avail = ui.available_rect_before_wrap();
+                    let sub = egui::Rect::from_min_max(
+                        Pos2::new(avail.left(), avail.top() + inset_top),
+                        Pos2::new(avail.right(), (avail.bottom() - inset_bot).max(avail.top() + inset_top + 80.0)),
+                    );
+                    ui.allocate_ui_at_rect(sub, |ui| {
+                        catalog_action = catalog_view::show_catalog_view(ui, &mut self.state, &self.backdrop);
+                    });
+                    self.backdrop.img_rect = None;
+                }
+                WorkspaceView::Export => {
+                    glass::paint_ambient_background(
+                        ui.painter(),
+                        screen_rect,
+                        &self.backdrop,
+                        &theme_cfg,
+                    );
+                    let inset_top = top_bar_est_h + 14.0;
+                    let inset_bot = bot_bar_h + strip_h + 12.0;
+                    let avail = ui.available_rect_before_wrap();
+                    let sub = egui::Rect::from_min_max(
+                        Pos2::new(avail.left(), avail.top() + inset_top),
+                        Pos2::new(avail.right(), (avail.bottom() - inset_bot).max(avail.top() + inset_top + 80.0)),
+                    );
+                    ui.allocate_ui_at_rect(sub, |ui| {
+                        ws_export_action = export_dialog::show_export_workspace(
+                            ui,
+                            &mut self.state,
+                            &self.backdrop,
+                            self.busy_export,
+                        );
+                    });
+                    self.backdrop.img_rect = None;
+                }
+                WorkspaceView::Develop | WorkspaceView::Match | WorkspaceView::Double => {
                     let video_mode = self.state.media_mode == MediaMode::Video;
-                    canvas::show_canvas(
+                    let img_r = canvas::show_canvas(
                         ui,
                         &mut self.state,
                         if video_mode {
@@ -2852,239 +3466,203 @@ impl eframe::App for SpektrafilmStudioApp {
                             self.original_tex.as_ref()
                         },
                         if video_mode {
-                            self.video_histogram.as_ref()
-                        } else {
-                            self.histogram.as_ref()
-                        },
-                        if video_mode {
                             None
                         } else {
                             self.depth_map.as_ref().map(|(_, dm)| dm.as_ref())
                         },
+                        &self.backdrop,
                         [8.0, top_bar_est_h + 12.0, right_inset, bottom_inset],
                     );
-                });
+                    self.backdrop.img_rect = img_r;
+                }
+            });
 
-            // 2. Floating semi-transparent top bar
-            let top_area = egui::Area::new(egui::Id::new("glass_top_bar"))
-                .fixed_pos(Pos2::new(8.0, 8.0))
-                .order(egui::Order::Middle)
-                .show(ctx, |ui| {
-                    let bar_w = (win_w - 16.0).max(200.0);
-                    Frame::new()
-                        .fill(theme_cfg.c_topbar_surface())
-                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
-                        .corner_radius(glass_r)
-                        .shadow(glass_shadow)
-                        .inner_margin(Margin::symmetric(10, 7))
-                        .show(ui, |ui| {
-                            let inner_w = (bar_w - 22.0).max(160.0);
-                            ui.set_max_width(inner_w);
-                            ui.set_width(inner_w);
-                            self.show_top_bar_contents(ui, ctx, &theme_cfg);
-                        });
-                });
-            let actual_top_bottom = top_area.response.rect.bottom();
-
-            // 3. Floating semi-transparent bottom telemetry bar
-            let bot_y = (win_h - bot_bar_h - 8.0).max(actual_top_bottom + 8.0);
-            egui::Area::new(egui::Id::new("glass_status_bar"))
-                .fixed_pos(Pos2::new(8.0, bot_y))
-                .order(egui::Order::Middle)
-                .show(ctx, |ui| {
-                    let bar_w = (win_w - 16.0).max(200.0);
-                    Frame::new()
-                        .fill(theme_cfg.c_topbar_surface())
-                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
-                        .corner_radius(CornerRadius::same(theme_cfg.corner_radius.saturating_add(2)))
-                        .shadow(glass_shadow)
-                        .inner_margin(Margin::symmetric(12, 5))
-                        .show(ui, |ui| {
-                            let inner_w = (bar_w - 26.0).max(160.0);
-                            ui.set_max_width(inner_w);
-                            ui.set_width(inner_w);
-                            self.show_status_bar_contents(ui, &theme_cfg);
-                        });
-                });
-
-            // 3b. Floating smoked-glass video timeline & transport bar (only in Video mode)
-            if self.state.media_mode == MediaMode::Video {
-                let transport_w = if self.state.inspector_collapsed {
-                    (win_w - 16.0).max(200.0)
+        // Handle Catalog actions
+        match catalog_action {
+            CatalogAction::None => {}
+            CatalogAction::AddFiles => self.pick_media_file(ctx),
+            CatalogAction::AddFolder => self.pick_media_folder(ctx),
+            CatalogAction::OpenSession(sid) => {
+                self.activate_session_with_reload(sid, ctx);
+                self.state.set_workspace_view(WorkspaceView::Develop);
+            }
+            CatalogAction::SyncLookToSelected => {
+                self.state.sync_active_look_to_batch_selected();
+            }
+            CatalogAction::ExportSelectedBatch => {
+                self.spawn_selected_batch_export(ctx.clone());
+            }
+            CatalogAction::LoadPreset(id) => {
+                if let Err(e) = self.state.load_preset_by_id(&id) {
+                    self.state.error_message = Some(format!("{e:#}"));
                 } else {
-                    (win_w - panel_default - 24.0).max(200.0)
-                };
-                let transport_y =
-                    (bot_y - self.video_transport_height - 8.0).max(actual_top_bottom + 8.0);
-                let mut t_action = VideoTransportAction::None;
-                let resp = egui::Area::new(egui::Id::new("glass_video_transport"))
-                    .fixed_pos(Pos2::new(8.0, transport_y))
-                    .order(egui::Order::Middle)
-                    .show(ctx, |ui| {
-                        Frame::new()
-                            .fill(theme_cfg.c_panel_surface())
-                            .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
-                            .corner_radius(glass_r)
-                            .shadow(glass_shadow)
-                            .inner_margin(Margin::symmetric(12, 8))
-                            .show(ui, |ui| {
-                                let inner_w = (transport_w - 26.0).max(160.0);
-                                ui.set_max_width(inner_w);
-                                ui.set_width(inner_w);
-                                t_action = video_transport::show_transport_bar(
-                                    ui,
-                                    &self.state,
-                                    self.playback.playing,
-                                    &mut self.playback.loop_enabled,
-                                );
-                            });
-                    });
-                self.video_transport_height = resp.response.rect.height().clamp(54.0, 160.0);
-                self.handle_video_transport_action(t_action, ctx);
+                    self.state.set_workspace_view(WorkspaceView::Develop);
+                }
             }
-
-            // 4. Floating semi-transparent right studio inspector (collapsible for unobstructed viewing)
-            if !self.state.inspector_collapsed {
-                let insp_top = actual_top_bottom + 8.0;
-                let insp_h = (bot_y - insp_top - 8.0).max(120.0);
-                let insp_w = panel_default;
-                let insp_x = (win_w - insp_w - 8.0).max(8.0);
-                let mut panel_action = PanelAction::None;
-
-                egui::Area::new(egui::Id::new("glass_inspector"))
-                    .fixed_pos(Pos2::new(insp_x, insp_top))
-                    .order(egui::Order::Middle)
-                    .show(ctx, |ui| {
-                        Frame::new()
-                            .fill(theme_cfg.c_panel_surface())
-                            .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
-                            .corner_radius(glass_r)
-                            .shadow(glass_shadow)
-                            .inner_margin(Margin::symmetric(10, 10))
-                            .show(ui, |ui| {
-                                let inner_w = (insp_w - 22.0).max(180.0);
-                                let inner_h = (insp_h - 22.0).max(80.0);
-                                ui.set_max_width(inner_w);
-                                ui.set_width(inner_w);
-                                ui.set_min_height(inner_h);
-                                ui.set_max_height(inner_h);
-                                panel_action = panels::show_right_panel(ui, &mut self.state);
-                            });
-                    });
-                self.handle_panel_action(panel_action, ctx);
-            } else {
-                // Tiny unobtrusive floating glass expand pill at top-right
-                egui::Area::new(egui::Id::new("glass_inspector_pill"))
-                    .anchor(Align2::RIGHT_TOP, Vec2::new(-12.0, actual_top_bottom + 10.0))
-                    .order(egui::Order::Middle)
-                    .show(ctx, |ui| {
-                        Frame::new()
-                            .fill(theme_cfg.c_panel_surface())
-                            .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
-                            .corner_radius(glass_r)
-                            .shadow(glass_shadow)
-                            .inner_margin(Margin::symmetric(6, 5))
-                            .show(ui, |ui| {
-                                if pill_button(ui, &theme_cfg, self.state.tr("app.inspector_show"), false).clicked() {
-                                    self.state.inspector_collapsed = false;
-                                }
-                            });
-                    });
-            }
-        } else {
-            // === CLASSIC DOCKED DARKROOM LAYOUT ===
-            egui::TopBottomPanel::top("top_bar")
-                .frame(
-                    Frame::new()
-                        .fill(theme_cfg.c_topbar())
-                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
-                        .inner_margin(Margin::symmetric(10, 7)),
-                )
-                .show(ctx, |ui| {
-                    self.show_top_bar_contents(ui, ctx, &theme_cfg);
-                });
-
-            egui::TopBottomPanel::bottom("status_bar")
-                .frame(
-                    Frame::new()
-                        .fill(theme_cfg.c_topbar())
-                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
-                        .inner_margin(Margin::symmetric(12, 5)),
-                )
-                .show(ctx, |ui| {
-                    self.show_status_bar_contents(ui, &theme_cfg);
-                });
-
-            let mut panel_action = PanelAction::None;
-            egui::SidePanel::right("controls_panel")
-                .frame(
-                    Frame::new()
-                        .fill(theme_cfg.c_panel())
-                        .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
-                        .inner_margin(Margin::symmetric(10, 10)),
-                )
-                .resizable(true)
-                .default_width(panel_default)
-                .min_width(panel_min)
-                .max_width(panel_max)
-                .show(ctx, |ui| {
-                    panel_action = panels::show_right_panel(ui, &mut self.state);
-                });
-            self.handle_panel_action(panel_action, ctx);
-
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| {
-                    let video_mode = self.state.media_mode == MediaMode::Video;
-                    if video_mode {
-                        let mut t_action = VideoTransportAction::None;
-                        egui::TopBottomPanel::bottom("video_transport_bar")
-                            .frame(
-                                Frame::new()
-                                    .fill(theme_cfg.c_panel())
-                                    .stroke(Stroke::new(1.0_f32, theme_cfg.c_border()))
-                                    .inner_margin(Margin::symmetric(12, 8)),
-                            )
-                            .show_inside(ui, |ui| {
-                                t_action = video_transport::show_transport_bar(
-                                    ui,
-                                    &self.state,
-                                    self.playback.playing,
-                                    &mut self.playback.loop_enabled,
-                                );
-                            });
-                        self.handle_video_transport_action(t_action, ctx);
-                    }
-                    canvas::show_canvas(
-                        ui,
-                        &mut self.state,
-                        if video_mode {
-                            self.video_tex.as_ref()
-                        } else {
-                            self.processed_tex.as_ref()
-                        },
-                        if video_mode {
-                            None
-                        } else {
-                            self.original_tex.as_ref()
-                        },
-                        if video_mode {
-                            self.video_histogram.as_ref()
-                        } else {
-                            self.histogram.as_ref()
-                        },
-                        if video_mode {
-                            None
-                        } else {
-                            self.depth_map.as_ref().map(|(_, dm)| dm.as_ref())
-                        },
-                        [0.0; 4],
-                    );
-                });
         }
 
-        // Modal dialogs
-        match export_dialog::show_dialogs(ctx, &mut self.state, self.busy_export) {
+        // 2. Layer 02: Floating frosted Top Bar
+        let top_area = egui::Area::new(egui::Id::new("glass_top_bar"))
+            .fixed_pos(Pos2::new(8.0, 8.0))
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                let bar_w = (win_w - 16.0).max(200.0);
+                let h = if win_w < 1040.0 { 66.0 } else { 38.0 };
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, h), egui::Sense::hover());
+                glass::paint_frosted_panel(ui.painter(), rect, glass_r, &self.backdrop, &theme_cfg);
+                ui.allocate_ui_at_rect(rect.shrink2(Vec2::new(10.0, 4.0)), |ui| {
+                    self.show_top_bar_contents(ui, ctx, &theme_cfg);
+                });
+            });
+        let actual_top_bottom = top_area.response.rect.bottom();
+
+        // 3. Layer 02: Floating frosted slim bottom status bar
+        let bot_y = (win_h - bot_bar_h - 6.0).max(actual_top_bottom + 8.0);
+        egui::Area::new(egui::Id::new("glass_status_bar"))
+            .fixed_pos(Pos2::new(8.0, bot_y))
+            .order(egui::Order::Middle)
+            .show(ctx, |ui| {
+                let bar_w = (win_w - 16.0).max(200.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, bot_bar_h), egui::Sense::hover());
+                glass::paint_frosted_panel(
+                    ui.painter(),
+                    rect,
+                    CornerRadius::same(theme_cfg.corner_radius),
+                    &self.backdrop,
+                    &theme_cfg,
+                );
+                ui.allocate_ui_at_rect(rect.shrink2(Vec2::new(10.0, 3.0)), |ui| {
+                    self.show_status_bar_contents(ui, &theme_cfg);
+                });
+            });
+
+        // 4. Layer 02: Bottom Lightroom-style frosted Batch Filmstrip
+        let strip_top = if show_strip {
+            let sy = (bot_y - FILMSTRIP_HEIGHT - 6.0).max(actual_top_bottom + 8.0);
+            let mut strip_action = FilmstripAction::None;
+            let strip_w = if show_right {
+                (win_w - panel_default - 24.0).max(200.0)
+            } else {
+                (win_w - 16.0).max(200.0)
+            };
+            egui::Area::new(egui::Id::new("glass_bottom_filmstrip"))
+                .fixed_pos(Pos2::new(8.0, sy))
+                .order(egui::Order::Middle)
+                .show(ctx, |ui| {
+                    ui.set_width(strip_w);
+                    ui.set_max_width(strip_w);
+                    strip_action = filmstrip::show_filmstrip(ui, &mut self.state, &self.backdrop);
+                });
+            match strip_action {
+                FilmstripAction::None => {}
+                FilmstripAction::OpenAddFiles => self.pick_media_file(ctx),
+                FilmstripAction::ActivateSession(sid) => self.activate_session_with_reload(sid, ctx),
+                FilmstripAction::CloseSession(sid) => {
+                    let (was_active, next_id) = self.state.remove_session(sid);
+                    self.photo_lru.retain(|(id, _, _, _)| *id != sid);
+                    if was_active {
+                        if let Some(nid) = next_id {
+                            self.activate_session_with_reload(nid, ctx);
+                        } else {
+                            self.loaded_image = None;
+                            self.preview_input = None;
+                            self.original_tex = None;
+                            self.processed_tex = None;
+                            self.histogram = None;
+                            self.backdrop.ambient_tex = None;
+                            self.backdrop.canvas_blur_tex = None;
+                        }
+                    }
+                }
+                FilmstripAction::SyncLookToSelected => {
+                    self.state.sync_active_look_to_batch_selected();
+                }
+                FilmstripAction::ClearBatchSelection => {
+                    self.state.clear_batch_selection();
+                }
+                FilmstripAction::ExportSelectedBatch => {
+                    self.spawn_selected_batch_export(ctx.clone());
+                }
+            }
+            sy
+        } else {
+            bot_y
+        };
+
+        // 5. Layer 02: Floating frosted video transport bar (only in Video mode)
+        if self.state.media_mode == MediaMode::Video && show_right {
+            let transport_w = (win_w - panel_default - 24.0).max(200.0);
+            let transport_y =
+                (strip_top - self.video_transport_height - 8.0).max(actual_top_bottom + 8.0);
+            let mut t_action = VideoTransportAction::None;
+            let resp = egui::Area::new(egui::Id::new("glass_video_transport"))
+                .fixed_pos(Pos2::new(8.0, transport_y))
+                .order(egui::Order::Middle)
+                .show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(transport_w, self.video_transport_height),
+                        egui::Sense::hover(),
+                    );
+                    glass::paint_frosted_panel(ui.painter(), rect, glass_r, &self.backdrop, &theme_cfg);
+                    ui.allocate_ui_at_rect(rect.shrink2(Vec2::new(10.0, 6.0)), |ui| {
+                        t_action = video_transport::show_transport_bar(
+                            ui,
+                            &self.state,
+                            self.playback.playing,
+                            &mut self.playback.loop_enabled,
+                        );
+                    });
+                });
+            self.video_transport_height = resp.response.rect.height().clamp(54.0, 140.0);
+            self.handle_video_transport_action(t_action, ctx);
+        }
+
+        // 6. Layer 02: Floating frosted Right Bar (pinned RGB Histogram + 9 color-coded accordions)
+        if show_right {
+            let insp_top = actual_top_bottom + 8.0;
+            let insp_h = (bot_y - insp_top - 6.0).max(120.0);
+            let insp_w = panel_default;
+            let insp_x = (win_w - insp_w - 8.0).max(8.0);
+            let mut panel_action = PanelAction::None;
+            let active_hist = if self.state.media_mode == MediaMode::Video {
+                self.video_histogram.as_ref()
+            } else {
+                self.histogram.as_ref()
+            };
+
+            egui::Area::new(egui::Id::new("glass_inspector"))
+                .fixed_pos(Pos2::new(insp_x, insp_top))
+                .order(egui::Order::Middle)
+                .show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(
+                        Vec2::new(insp_w, insp_h),
+                        egui::Sense::hover(),
+                    );
+                    glass::paint_frosted_panel(ui.painter(), rect, glass_r, &self.backdrop, &theme_cfg);
+                    ui.allocate_ui_at_rect(rect.shrink2(Vec2::new(10.0, 10.0)), |ui| {
+                        let inner_w = (insp_w - 22.0).max(180.0);
+                        ui.set_max_width(inner_w);
+                        ui.set_width(inner_w);
+                        panel_action =
+                            panels::show_right_panel(ui, &mut self.state, active_hist);
+                    });
+                });
+            self.handle_panel_action(panel_action, ctx);
+        }
+
+        // 7. Frosted Setup & Updates modal dialog
+        let setup_action = export_dialog::show_setup_modal(ctx, &mut self.state);
+        self.handle_panel_action(setup_action, ctx);
+
+        // Modal dialogs (also dispatch actions returned by the Export workspace view)
+        let dlg_action = match ws_export_action {
+            DialogAction::None => export_dialog::show_dialogs(ctx, &mut self.state, self.busy_export),
+            other => {
+                let _ = export_dialog::show_dialogs(ctx, &mut self.state, self.busy_export);
+                other
+            }
+        };
+        match dlg_action {
             DialogAction::None => {}
             DialogAction::StartFullExport => {
                 let ext = self.state.recipe.export.format.extension();

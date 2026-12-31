@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (e.g. 1.0.3)"
+        description: "Release version without leading v (e.g. 1.1.0)"
         required: false
-        default: "1.0.3"
+        default: "1.1.0"
       publish_release:
         description: "Attach artifacts to GitHub Release v<version> (requires Android signing secrets)"
         type: boolean
@@ -42,7 +42,7 @@ jobs:
       - name: Package Windows portable ZIP
         shell: pwsh
         env:
-          RELEASE_VERSION: ${{ github.event.inputs.version || '1.0.3' }}
+          RELEASE_VERSION: ${{ github.event.inputs.version || '1.1.0' }}
         run: |
           & .\scripts\package_windows.ps1 -Version $env:RELEASE_VERSION
 
@@ -124,7 +124,7 @@ jobs:
       - name: Run Android unit tests & build APK
         shell: bash
         env:
-          RELEASE_VERSION: ${{ github.event.inputs.version || '1.0.3' }}
+          RELEASE_VERSION: ${{ github.event.inputs.version || '1.1.0' }}
           PUBLISH_RELEASE: ${{ github.event.inputs.publish_release || false }}
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           LATERNA_KEYSTORE_PASSWORD: ${{ secrets.LATERNA_KEYSTORE_PASSWORD }}
@@ -180,7 +180,7 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@v2
         env:
-          RELEASE_VERSION: ${{ github.event.inputs.version || '1.0.3' }}
+          RELEASE_VERSION: ${{ github.event.inputs.version || '1.1.0' }}
         with:
-          tag_name: v${{ github.event.inputs.version || '1.0.3' }}
+          tag_name: v${{ github.event.inputs.version || '1.1.0' }}
           files: release-assets/*

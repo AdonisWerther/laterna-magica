@@ -5,9 +5,11 @@ use spektrafilm_studio::{
 };
 
 use crate::components::ASCII_LOGO_HERO;
-use crate::state::{AppUpdatePhase, StudioAppState};
-use crate::tabs::video as video_tab;
-use crate::theme::{ACCENT_AMBER, TEXT_MUTED};
+use crate::glass::{GlassBackdrop, paint_frosted_panel};
+use crate::panels::PanelAction;
+use crate::state::{AppUpdatePhase, MediaMode, StudioAppState};
+use crate::tabs::{setup as setup_tab, video as video_tab};
+use crate::theme::ACCENT_AMBER;
 
 pub enum DialogAction {
     None,
@@ -21,6 +23,196 @@ pub enum DialogAction {
     CancelAppUpdateDownload,
     ApplyAppUpdateAndRestart,
     OpenAppReleaseInBrowser,
+}
+
+const TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(145, 150, 158);
+
+/// Full-workspace Export view for `WorkspaceView::Export` (Photo, Batch & Video export cards).
+pub fn show_export_workspace(
+    ui: &mut egui::Ui,
+    state: &mut StudioAppState,
+    backdrop: &GlassBackdrop,
+    busy_export: bool,
+) -> DialogAction {
+    let mut action = DialogAction::None;
+    let theme = state.theme.clone();
+    let lang = state.lang();
+    let outer = ui.available_rect_before_wrap();
+    let card_rect = outer.shrink2(egui::Vec2::new(10.0, 6.0));
+    paint_frosted_panel(
+        ui.painter(),
+        card_rect,
+        egui::CornerRadius::same(theme.corner_radius.saturating_add(2)),
+        backdrop,
+        &theme,
+    );
+
+    let inner = card_rect.shrink2(egui::Vec2::new(20.0, 16.0));
+    ui.allocate_ui_at_rect(inner, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("export_workspace_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let sw = (inner.width() - 10.0).max(200.0);
+                ui.set_max_width(sw);
+
+                ui.label(
+                    RichText::new(tr(lang, "export.workspace_title"))
+                        .heading()
+                        .strong()
+                        .color(theme.c_text()),
+                );
+                ui.add_space(10.0);
+
+                // Photo single-file export card
+                crate::components::section_card(
+                    ui,
+                    &theme,
+                    tr(lang, "export.dialog_title"),
+                    None,
+                    |ui| {
+                        if let Some((w, h)) = state.image_dims {
+                            let (cw, ch) = spektrafilm_studio::transformed_dimensions(
+                                w,
+                                h,
+                                state.recipe.rotation,
+                                &state.recipe.crop,
+                                false,
+                            );
+                            let (ow, oh) = if state.recipe.paper_frame.active {
+                                spektrafilm_studio::paper_frame::framed_dimensions(
+                                    cw,
+                                    ch,
+                                    &state.recipe.paper_frame,
+                                    false,
+                                )
+                            } else {
+                                (cw, ch)
+                            };
+                            let ws = ow.to_string();
+                            let hs = oh.to_string();
+                            ui.label(
+                                RichText::new(tr_fmt(lang, "export.output_size", &[("w", &ws), ("h", &hs)]))
+                                    .strong()
+                                    .color(ACCENT_AMBER),
+                            );
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(tr(lang, "export.file_format")).small().color(TEXT_MUTED));
+                        ComboBox::from_id_salt("ws_export_fmt")
+                            .selected_text(match state.recipe.export.format {
+                                ExportFormat::Jpeg => "JPEG (.jpg)",
+                                ExportFormat::Png8 => "PNG 8-Bit (.png)",
+                                ExportFormat::Png16 => "PNG 16-Bit (.png)",
+                                ExportFormat::Tiff16 => "TIFF 16-Bit (.tif)",
+                            })
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Jpeg, "JPEG (.jpg)");
+                                ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Png8, "PNG 8-Bit (.png)");
+                                ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Png16, "PNG 16-Bit (.png)");
+                                ui.selectable_value(&mut state.recipe.export.format, ExportFormat::Tiff16, "TIFF 16-Bit (.tif)");
+                            });
+                        if state.recipe.export.format == ExportFormat::Jpeg {
+                            ui.add(
+                                Slider::new(&mut state.recipe.export.jpeg_quality, 70..=100)
+                                    .text(tr(lang, "export.jpeg_quality")),
+                            );
+                        }
+                        ui.label(RichText::new(tr(lang, "export.color_space")).small().color(TEXT_MUTED));
+                        ComboBox::from_id_salt("ws_export_cs")
+                            .selected_text(state.recipe.export.output_color_space.display_name())
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut state.recipe.export.output_color_space, WorkingColorSpace::AdobeRgb, "Adobe RGB (1998)");
+                                ui.selectable_value(&mut state.recipe.export.output_color_space, WorkingColorSpace::Srgb, "sRGB");
+                            });
+                        ui.label(RichText::new(tr(lang, "export.backend")).small().color(TEXT_MUTED));
+                        ComboBox::from_id_salt("ws_export_backend")
+                            .selected_text(match state.recipe.export.backend {
+                                ExportBackend::GpuF32 => tr(lang, "export.backend_gpu"),
+                                ExportBackend::CpuF64 => tr(lang, "export.backend_cpu"),
+                            })
+                            .width(220.0)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut state.recipe.export.backend, ExportBackend::GpuF32, tr(lang, "export.backend_gpu"));
+                                ui.selectable_value(&mut state.recipe.export.backend, ExportBackend::CpuF64, tr(lang, "export.backend_cpu"));
+                            });
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if state.media_mode == MediaMode::Video {
+                                let ready = !busy_export
+                                    && !state.video.exporting
+                                    && state.video.path.is_some()
+                                    && state.video.info.is_some();
+                                if crate::components::accent_button(ui, &theme, tr(lang, "video.export_start"), ready).clicked() {
+                                    action = DialogAction::StartVideoExport;
+                                }
+                            } else {
+                                let ready = !busy_export && state.current_image_path.is_some();
+                                if crate::components::accent_button(ui, &theme, tr(lang, "export.save_as"), ready).clicked() {
+                                    action = DialogAction::StartFullExport;
+                                }
+                            }
+                            if crate::components::pill_button(ui, &theme, tr(lang, "export.batch_title"), false).clicked() {
+                                state.show_batch_dialog = true;
+                            }
+                            if crate::components::pill_button(ui, &theme, tr(lang, "export.s9_title"), false).clicked() {
+                                state.show_s9_lut_dialog = true;
+                            }
+                        });
+                    },
+                );
+
+                // Video encoder card when a video is loaded
+                if state.media_mode == MediaMode::Video || state.video.path.is_some() {
+                    crate::components::section_card(
+                        ui,
+                        &theme,
+                        tr(lang, "video.export_dialog_title"),
+                        Some(tr(lang, "video.export_dialog_desc")),
+                        |ui| {
+                            let _ = video_tab::show_encoder_controls(ui, state);
+                        },
+                    );
+                }
+
+                ui.add_space(12.0);
+            });
+    });
+
+    action
+}
+
+/// Modal frosted Setup & Updates window (`state.show_setup_dialog`).
+pub fn show_setup_modal(ctx: &egui::Context, state: &mut StudioAppState) -> PanelAction {
+    if !state.show_setup_dialog {
+        return PanelAction::None;
+    }
+    let mut panel_action = PanelAction::None;
+    let lang = state.lang();
+    let mut open = true;
+    egui::Window::new(tr(lang, "setup.modal_title"))
+        .id(egui::Id::new("setup_modal_window"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size([460.0, 580.0])
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("setup_modal_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let sw = (ui.available_width() - 8.0).max(200.0);
+                    ui.set_max_width(sw);
+                    panel_action = setup_tab::show(ui, state);
+                });
+        });
+    if !open {
+        state.show_setup_dialog = false;
+    }
+    panel_action
 }
 
 /// Modal dialogs for 100% Full-Res Export, Batch Folder Export, Lumix S9 .cube Export, About/Licenses,

@@ -422,7 +422,7 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
         },
     );
 
-    // 4. Input Color Space Override & UI Theme Customizer (editable ui_theme.json)
+    // 4. Input Color Space Override & Milchglas UI Customizer (editable ui_theme.json)
     section_card(
         ui,
         &theme,
@@ -467,20 +467,16 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             ui.label(RichText::new(tr(lang, "setup.theme_label")).small().color(theme.c_muted()));
             ui.horizontal_wrapped(|ui| {
                 let apply_preset = |state: &mut StudioAppState, next: StudioThemeConfig| {
-                    let (keep_sh, keep_cs, keep_gl, keep_go, keep_lang, keep_uc, keep_ud) = (
-                        state.theme.tactile_shadows,
-                        state.theme.canvas_card_shadow,
-                        state.theme.glass_ui,
+                    let (keep_go, keep_amb, keep_lang, keep_uc, keep_ud) = (
                         state.theme.glass_opacity,
+                        state.theme.ambient_bg_opacity,
                         state.theme.language,
                         state.theme.auto_check_app_updates,
                         state.theme.auto_download_app_updates,
                     );
                     state.theme = next;
-                    state.theme.tactile_shadows = keep_sh;
-                    state.theme.canvas_card_shadow = keep_cs;
-                    state.theme.glass_ui = keep_gl;
                     state.theme.glass_opacity = keep_go;
+                    state.theme.ambient_bg_opacity = keep_amb;
                     state.theme.language = keep_lang;
                     state.theme.auto_check_app_updates = keep_uc;
                     state.theme.auto_download_app_updates = keep_ud;
@@ -498,46 +494,35 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
             });
 
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if pill_button(ui, &theme, tr(lang, "setup.glass_mode"), state.theme.glass_ui)
-                    .on_hover_text(tr(lang, "setup.glass_mode_tip"))
-                    .clicked()
-                {
-                    state.theme.glass_ui = !state.theme.glass_ui;
-                    state.theme_dirty = true;
-                }
-                if pill_button(ui, &theme, tr(lang, "setup.tactile_shadows"), state.theme.tactile_shadows)
-                    .on_hover_text(tr(lang, "setup.tactile_shadows_tip"))
-                    .clicked()
-                {
-                    state.theme.tactile_shadows = !state.theme.tactile_shadows;
-                    state.theme_dirty = true;
-                }
-                if pill_button(ui, &theme, tr(lang, "setup.card_shadow"), state.theme.canvas_card_shadow)
-                    .on_hover_text(tr(lang, "setup.card_shadow_tip"))
-                    .clicked()
-                {
-                    state.theme.canvas_card_shadow = !state.theme.canvas_card_shadow;
-                    state.theme_dirty = true;
-                }
-            });
-
-            if state.theme.glass_ui {
-                let mut opacity_pct = state.theme.glass_opacity * 100.0;
-                if studio_slider_f32(
-                    ui,
-                    &theme,
-                    tr(lang, "setup.glass_opacity"),
-                    &mut opacity_pct,
-                    45.0..=100.0,
-                    78.0,
-                    0,
-                    " %",
-                    tr(lang, "setup.glass_opacity_tip"),
-                ) {
-                    state.theme.glass_opacity = (opacity_pct / 100.0).clamp(0.45, 1.0);
-                    state.theme_dirty = true;
-                }
+            let mut opacity_pct = state.theme.glass_opacity * 100.0;
+            if studio_slider_f32(
+                ui,
+                &theme,
+                tr(lang, "setup.glass_opacity"),
+                &mut opacity_pct,
+                45.0..=96.0,
+                74.0,
+                0,
+                " %",
+                tr(lang, "setup.glass_opacity_tip"),
+            ) {
+                state.theme.glass_opacity = (opacity_pct / 100.0).clamp(0.45, 0.96);
+                state.theme_dirty = true;
+            }
+            let mut amb_pct = state.theme.ambient_bg_opacity * 100.0;
+            if studio_slider_f32(
+                ui,
+                &theme,
+                tr(lang, "setup.ambient_opacity"),
+                &mut amb_pct,
+                0.0..=15.0,
+                6.0,
+                0,
+                " %",
+                tr(lang, "setup.ambient_opacity_tip"),
+            ) {
+                state.theme.ambient_bg_opacity = (amb_pct / 100.0).clamp(0.0, 0.20);
+                state.theme_dirty = true;
             }
 
             ui.add_space(4.0);
@@ -546,18 +531,18 @@ pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
                 if ui.color_edit_button_srgb(&mut state.theme.accent).changed() {
                     state.theme_dirty = true;
                 }
-                ui.checkbox(&mut state.show_histogram, tr(lang, "setup.live_hist"));
+                ui.checkbox(&mut state.show_filmstrip, tr(lang, "setup.show_filmstrip"));
             });
 
             let mut radius = state.theme.corner_radius as f32;
-            if studio_slider_f32(ui, &theme, tr(lang, "setup.corner_radius"), &mut radius, 2.0..=14.0, 9.0, 0, " px", "") {
+            if studio_slider_f32(ui, &theme, tr(lang, "setup.corner_radius"), &mut radius, 2.0..=14.0, 10.0, 0, " px", "") {
                 state.theme.corner_radius = radius.round() as u8;
                 state.theme_dirty = true;
             }
             if studio_slider_f32(ui, &theme, tr(lang, "setup.font_scale"), &mut state.theme.font_scale, 0.85..=1.30, 1.0, 2, "×", "") {
                 state.theme_dirty = true;
             }
-            if studio_slider_f32(ui, &theme, tr(lang, "setup.panel_width"), &mut state.theme.sidebar_width, 300.0..=460.0, 376.0, 0, " px", "") {
+            if studio_slider_f32(ui, &theme, tr(lang, "setup.panel_width"), &mut state.theme.sidebar_width, 300.0..=460.0, 364.0, 0, " px", "") {
                 state.theme_dirty = true;
             }
 

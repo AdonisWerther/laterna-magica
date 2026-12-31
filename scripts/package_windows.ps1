@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.0.3",
+    [string]$Version = "1.1.0",
     [string]$OutDir = "dist\LaternaMagica-win64",
     [string]$FfmpegDir = "",
     [switch]$SkipFfmpegBundle

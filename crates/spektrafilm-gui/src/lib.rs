@@ -1,6 +1,9 @@
 pub mod canvas;
+pub mod catalog_view;
 pub mod components;
 pub mod export_dialog;
+pub mod filmstrip;
+pub mod glass;
 pub mod histogram;
 pub mod panels;
 pub mod state;

@@ -823,6 +823,60 @@ impl PreparedStudioRender {
         )
     }
 
+    /// Render a pure color-science film thumbnail on CPU (`ExportBackend::CpuF64`)
+    /// for the visual film-selector tile grid, reusing the session profile cache
+    /// without touching the GPU device or spatial/stochastic stages.
+    pub fn render_film_thumbnail(
+        &mut self,
+        thumb_linear_rec2020: &ImageBuf,
+        film: &ProfileSummary,
+        store: &UserStore,
+    ) -> Result<ImageBuf> {
+        let mut rec = StudioRecipe::default();
+        crate::catalog::apply_stock_physical_defaults(&mut rec, film);
+        rec.film_active = true;
+        rec.force_print_positive = false;
+        rec.rotation = crate::recipe::Rotation90::Deg0;
+        rec.crop = crate::recipe::CropParams::default();
+        rec.runtime.camera.auto_exposure = false;
+        rec.runtime.camera.lens_blur_um = 0.0;
+        rec.runtime.camera.diffusion_filter.active = false;
+        rec.runtime.film_render.grain.active = false;
+        rec.runtime.film_render.halation.active = false;
+        rec.runtime.enlarger.lens_blur = 0.0;
+        rec.runtime.enlarger.diffusion_filter.active = false;
+        rec.runtime.scanner.lens_blur = 0.0;
+        rec.runtime.scanner.unsharp_mask = [0.0, 0.0];
+        rec.preconditioning.softening_sigma = 0.0;
+        rec.preconditioning.highlight_headroom = 0.0;
+        rec.vintage_bokeh.active = false;
+        rec.chromatic_aberration.active = false;
+        rec.analog_defects.light_leaks.active = false;
+        rec.analog_defects.scratches.active = false;
+        rec.analog_video.enabled = false;
+        rec.paper_frame.active = false;
+        rec.double_exposure.active = false;
+        rec.scanner_fx.light_noise_amount = 0.0;
+        rec.scanner_fx.shadow_noise_amount = 0.0;
+        rec.reference_grade.active = false;
+        rec.runtime.settings.rgb_to_raw_method = "mallett2019".to_string();
+        rec.runtime.settings.use_enlarger_lut = false;
+        rec.runtime.settings.use_scanner_lut = false;
+
+        let res = self
+            .render_image(
+                thumb_linear_rec2020,
+                &rec,
+                store,
+                None,
+                Some(ExportBackend::CpuF64),
+                None,
+                None,
+            )?
+            .context("film thumbnail render cancelled unexpectedly")?;
+        Ok(res.linear_rec2020)
+    }
+
     /// Enable or disable caching the post-film `ImageBuf` checkpoint so edits
     /// to post-film controls (Reference Grade, Scanner noise, Scratches/Dust,
     /// Analog Video, Paper Frame) skip pre-film & film rendering completely.
@@ -2638,6 +2692,69 @@ mod cache_key_tests {
             (fresh_crop.linear_rec2020.width, fresh_crop.linear_rec2020.height)
         );
         assert_eq!(cached_crop.linear_rec2020.data, fresh_crop.linear_rec2020.data);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn render_film_thumbnail_distinguishes_portra_velvia_and_hp5() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data");
+        let engine = StudioEngine::new_cpu_only(data_dir).unwrap();
+        let tmp = std::env::temp_dir().join(format!("sf_film_thumb_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let store = UserStore::new(&tmp);
+
+        let mut img = ImageBuf::new(24, 16);
+        for y in 0..16u32 {
+            for x in 0..24u32 {
+                let u = x as f64 / 23.0;
+                let v = y as f64 / 15.0;
+                img.set(
+                    x,
+                    y,
+                    [
+                        from_f64(0.08 + 0.72 * u),
+                        from_f64(0.12 + 0.55 * v),
+                        from_f64(0.18 + 0.60 * (1.0 - u)),
+                    ],
+                );
+            }
+        }
+
+        let films = engine.list_film_profile_summaries(None).unwrap();
+        let find = |id: &str| {
+            films
+                .iter()
+                .find(|f| f.id == id)
+                .unwrap_or_else(|| panic!("missing profile {id}"))
+                .clone()
+        };
+        let portra = find("kodak_portra_400");
+        let velvia = find("fujifilm_velvia_50");
+        let hp5 = find("ilford_hp5_plus");
+
+        let mut prepared = engine.prepare_render();
+        let out_portra = prepared.render_film_thumbnail(&img, &portra, &store).unwrap();
+        let out_velvia = prepared.render_film_thumbnail(&img, &velvia, &store).unwrap();
+        let out_hp5 = prepared.render_film_thumbnail(&img, &hp5, &store).unwrap();
+
+        for out in [&out_portra, &out_velvia, &out_hp5] {
+            assert_eq!((out.width, out.height), (24, 16));
+        }
+        let mean_abs_diff = |a: &ImageBuf, b: &ImageBuf| -> f64 {
+            a.data
+                .iter()
+                .zip(b.data.iter())
+                .map(|(x, y)| (to_f64(*x) - to_f64(*y)).abs())
+                .sum::<f64>()
+                / a.data.len() as f64
+        };
+        assert!(mean_abs_diff(&out_portra, &out_velvia) > 0.01);
+        assert!(mean_abs_diff(&out_portra, &out_hp5) > 0.01);
+        assert!(mean_abs_diff(&out_velvia, &out_hp5) > 0.01);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

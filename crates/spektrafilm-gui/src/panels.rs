@@ -1,5 +1,6 @@
 use egui::Ui;
 
+use crate::histogram::PreviewHistogram;
 use crate::state::StudioAppState;
 use crate::tabs;
 
@@ -34,7 +35,11 @@ pub enum PanelAction {
     SwitchToVideoMode,
 }
 
-/// Entry point for the modular right studio inspector panel.
-pub fn show_right_panel(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
-    tabs::show_studio_inspector(ui, state)
+/// Entry point for the v1.1.0 Right Bar inspector (pinned RGB Histogram + 9 color-coded accordions).
+pub fn show_right_panel(
+    ui: &mut Ui,
+    state: &mut StudioAppState,
+    histogram: Option<&PreviewHistogram>,
+) -> PanelAction {
+    tabs::show_studio_inspector(ui, state, histogram)
 }

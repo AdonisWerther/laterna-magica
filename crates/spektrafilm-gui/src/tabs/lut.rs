@@ -2,15 +2,30 @@ use egui::{ComboBox, RichText, Ui};
 use spektrafilm_lut::LutColorSpace;
 use spektrafilm_studio::{LutPlacement, WorkflowMode, tr};
 
-use crate::components::{accent_button, pill_button, section_card, studio_slider_f32};
+use crate::components::{accent_button, pill_button, section_card, segmented_tabs, studio_slider_f32};
 use crate::panels::PanelAction;
 use crate::state::StudioAppState;
+use crate::theme::ModuleAccent;
 
 pub fn show(ui: &mut Ui, state: &mut StudioAppState) -> PanelAction {
     let theme = state.theme.clone();
     let lang = state.lang();
     let mut action = PanelAction::None;
     let mut changed = false;
+
+    let modes = [
+        (WorkflowMode::Spektrafilm, tr(lang, "app.mode_spektrafilm")),
+        (WorkflowMode::SpektrafilmPlusLut, tr(lang, "app.mode_film_lut")),
+        (WorkflowMode::LutPlusAnalogOptics, tr(lang, "app.mode_lut_optics")),
+    ];
+    let seg_items: Vec<(&str, bool)> = modes
+        .iter()
+        .map(|(m, lbl)| (*lbl, state.recipe.mode == *m))
+        .collect();
+    if let Some(idx) = segmented_tabs(ui, &theme, ModuleAccent::ScanLut.color(), &seg_items, true) {
+        state.set_mode(modes[idx].0);
+    }
+    ui.add_space(6.0);
 
     section_card(
         ui,

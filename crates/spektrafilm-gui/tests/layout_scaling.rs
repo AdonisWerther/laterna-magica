@@ -1,6 +1,9 @@
 use egui::{CornerRadius, Frame, Margin, Pos2, Rect, Stroke, Vec2};
+use spektrafilm_gui::catalog_view::show_catalog_view;
+use spektrafilm_gui::filmstrip::{FILMSTRIP_HEIGHT, show_filmstrip};
+use spektrafilm_gui::glass::GlassBackdrop;
 use spektrafilm_gui::panels::show_right_panel;
-use spektrafilm_gui::state::{InspectorTab, StudioAppState};
+use spektrafilm_gui::state::{AccordionModule, MediaMode, StudioAppState};
 use spektrafilm_gui::theme;
 use spektrafilm_studio::{AppLanguage, DepthSource, ProfileSummary, UserStore, WorkflowMode};
 
@@ -224,120 +227,151 @@ fn make_all_active_test_state() -> StudioAppState {
 }
 
 #[test]
-fn test_right_inspector_never_overflows_window_across_all_tabs_and_sizes() {
+fn test_right_inspector_never_overflows_window_across_all_accordions_and_sizes() {
     let ctx = egui::Context::default();
     let mut state = make_all_active_test_state();
+    // Expand ALL 9 color-coded accordions at once across the 7 module colors!
+    for &m in AccordionModule::ALL {
+        state.expanded_modules.insert(m);
+    }
     theme::apply_studio_theme(&ctx, &state.theme);
 
-    // Test standard desktop (1280x760), half-screen (780x560), and minimum window (680x480)
-    // in both Classic Docked SidePanel and Variante A floating Glass inspector across all 5 languages.
     for &lang in AppLanguage::EXPLICIT {
         state.theme.language = lang;
-        for glass_ui in [false, true] {
-            state.theme.glass_ui = glass_ui;
-            theme::apply_studio_theme(&ctx, &state.theme);
+        theme::apply_studio_theme(&ctx, &state.theme);
 
-            for (win_w, win_h, panel_w) in [
-                (1280.0_f32, 760.0_f32, 376.0_f32),
-                (780.0, 560.0, 310.0),
-                (680.0, 480.0, 290.0),
-            ] {
-                for &tab in InspectorTab::ALL {
-                    state.active_tab = tab;
+        for (win_w, win_h, panel_w) in [
+            (1280.0_f32, 760.0_f32, 364.0_f32),
+            (780.0, 560.0, 310.0),
+            (680.0, 480.0, 290.0),
+        ] {
+            let mut used_max_x = 0.0_f32;
+            let mut panel_right = 0.0_f32;
 
-                    let mut used_max_x = 0.0_f32;
-                    let mut panel_right = 0.0_f32;
-
-                    // Run 3 frames so egui settles panel sizes & scroll areas
-                    for _ in 0..3 {
-                        let raw_input = egui::RawInput {
-                            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(win_w, win_h))),
-                            ..Default::default()
-                        };
-                        let _ = ctx.run(raw_input, |ctx| {
-                            let theme_cfg = state.theme.clone();
-                            let panel_min = 250.0_f32.min(win_w * 0.45);
-                            let panel_max = (win_w * 0.45).clamp(panel_min, 480.0);
-                            let panel_default = panel_w.clamp(panel_min, panel_max);
-
-                            if glass_ui {
-                                let insp_top = 56.0_f32;
-                                let insp_h = (win_h - insp_top - 42.0).max(120.0);
-                                let insp_w = panel_default;
-                                let insp_x = (win_w - insp_w - 8.0).max(8.0);
-                                let resp = egui::Area::new(egui::Id::new("glass_inspector"))
-                                    .fixed_pos(Pos2::new(insp_x, insp_top))
-                                    .order(egui::Order::Middle)
-                                    .show(ctx, |ui| {
-                                        Frame::new()
-                                            .fill(theme_cfg.c_panel_surface())
-                                            .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
-                                            .corner_radius(CornerRadius::same(
-                                                theme_cfg.corner_radius.saturating_add(4),
-                                            ))
-                                            .inner_margin(Margin::symmetric(10, 10))
-                                            .show(ui, |ui| {
-                                                let inner_w = (insp_w - 22.0).max(180.0);
-                                                let inner_h = (insp_h - 22.0).max(80.0);
-                                                ui.set_max_width(inner_w);
-                                                ui.set_width(inner_w);
-                                                ui.set_min_height(inner_h);
-                                                ui.set_max_height(inner_h);
-                                                let _ = show_right_panel(ui, &mut state);
-                                                ui.min_rect().right()
-                                            })
-                                            .inner
-                                    });
-                                panel_right = resp.response.rect.right();
-                                used_max_x = resp.inner;
-                            } else {
-                                let resp = egui::SidePanel::right("controls_panel")
-                                    .frame(
-                                        Frame::new()
-                                            .fill(theme_cfg.c_panel_surface())
-                                            .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
-                                            .corner_radius(CornerRadius::ZERO)
-                                            .inner_margin(Margin::symmetric(10, 10)),
-                                    )
-                                    .resizable(true)
-                                    .default_width(panel_default)
-                                    .min_width(panel_min)
-                                    .max_width(panel_max)
-                                    .show(ctx, |ui| {
-                                        let _ = show_right_panel(ui, &mut state);
-                                        ui.min_rect().right()
-                                    });
-                                panel_right = resp.response.rect.right();
-                                used_max_x = resp.inner;
-                            }
+            for _ in 0..3 {
+                let raw_input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(win_w, win_h))),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw_input, |ctx| {
+                    let theme_cfg = state.theme.clone();
+                    let panel_min = 250.0_f32.min(win_w * 0.45);
+                    let panel_max = (win_w * 0.46).clamp(panel_min, 480.0);
+                    let panel_default = panel_w.clamp(panel_min, panel_max);
+                    let insp_top = 56.0_f32;
+                    let insp_h = (win_h - insp_top - 42.0).max(120.0);
+                    let insp_w = panel_default;
+                    let insp_x = (win_w - insp_w - 8.0).max(8.0);
+                    let resp = egui::Area::new(egui::Id::new("glass_inspector_v110"))
+                        .fixed_pos(Pos2::new(insp_x, insp_top))
+                        .order(egui::Order::Middle)
+                        .show(ctx, |ui| {
+                            Frame::new()
+                                .fill(theme_cfg.c_panel_surface())
+                                .stroke(Stroke::new(1.0_f32, theme_cfg.c_glass_border()))
+                                .corner_radius(CornerRadius::same(theme_cfg.corner_radius.saturating_add(2)))
+                                .inner_margin(Margin::symmetric(10, 10))
+                                .show(ui, |ui| {
+                                    let inner_w = (insp_w - 22.0).max(180.0);
+                                    let inner_h = (insp_h - 22.0).max(80.0);
+                                    ui.set_max_width(inner_w);
+                                    ui.set_width(inner_w);
+                                    ui.set_min_height(inner_h);
+                                    ui.set_max_height(inner_h);
+                                    let _ = show_right_panel(ui, &mut state, None);
+                                    ui.min_rect().right()
+                                })
+                                .inner
                         });
-                    }
+                    panel_right = resp.response.rect.right();
+                    used_max_x = resp.inner;
+                });
+            }
 
-                    assert!(
-                        panel_right <= win_w + 1.0,
-                        "lang={} glass={glass_ui} Tab {:?} at {win_w}x{win_h}: panel right ({panel_right:.1}) exceeded window width ({win_w:.1})",
-                        lang.code(),
-                        tab
-                    );
-                    assert!(
-                        used_max_x <= win_w + 2.0,
-                        "lang={} glass={glass_ui} Tab {:?} at {win_w}x{win_h}: inspector content right ({used_max_x:.1}) overflowed window right ({win_w:.1}, panel_right={panel_right:.1})",
-                        lang.code(),
-                        tab
-                    );
+            assert!(
+                panel_right <= win_w + 1.0,
+                "lang={} at {win_w}x{win_h}: panel right ({panel_right:.1}) exceeded window width ({win_w:.1})",
+                lang.code()
+            );
+            assert!(
+                used_max_x <= win_w + 2.0,
+                "lang={} at {win_w}x{win_h}: inspector content right ({used_max_x:.1}) overflowed window right ({win_w:.1}, panel_right={panel_right:.1})",
+                lang.code()
+            );
+        }
+    }
+}
+
+#[test]
+fn test_filmstrip_and_catalog_view_never_overflow_across_sizes_and_languages() {
+    let ctx = egui::Context::default();
+    let mut state = make_all_active_test_state();
+    let s1 = state.register_or_activate_session(std::path::PathBuf::from("photo_a.jpg"), MediaMode::Photo, true);
+    let s2 = state.register_or_activate_session(std::path::PathBuf::from("photo_b.jpg"), MediaMode::Photo, false);
+    let _s3 = state.register_or_activate_session(std::path::PathBuf::from("clip_c.mp4"), MediaMode::Video, false);
+    let backdrop = GlassBackdrop::default();
+
+    for &lang in AppLanguage::EXPLICIT {
+        state.theme.language = lang;
+        theme::apply_studio_theme(&ctx, &state.theme);
+
+        for batch in [false, true] {
+            state.clear_batch_selection();
+            if batch {
+                state.toggle_batch_select(s1, false);
+                state.toggle_batch_select(s2, false);
+            }
+            for (win_w, win_h) in [(1280.0_f32, 760.0_f32), (780.0, 560.0), (680.0, 480.0)] {
+                let mut strip_right = 0.0_f32;
+                let mut cat_right = 0.0_f32;
+                let strip_w = (win_w - 290.0 - 24.0).max(200.0);
+                for _ in 0..2 {
+                    let raw_input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(win_w, win_h))),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(raw_input, |ctx| {
+                        let r1 = egui::Area::new(egui::Id::new("test_strip"))
+                            .fixed_pos(Pos2::new(8.0, win_h - FILMSTRIP_HEIGHT - 36.0))
+                            .show(ctx, |ui| {
+                                ui.set_width(strip_w);
+                                ui.set_max_width(strip_w);
+                                let _ = show_filmstrip(ui, &mut state, &backdrop);
+                                ui.min_rect().right()
+                            });
+                        strip_right = r1.inner;
+
+                        let r2 = egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| {
+                                let _ = show_catalog_view(ui, &mut state, &backdrop);
+                                ui.min_rect().right()
+                            });
+                        cat_right = r2.inner;
+                    });
                 }
+                assert!(
+                    strip_right <= win_w + 2.0,
+                    "lang={} batch={batch} at {win_w}x{win_h}: filmstrip overflowed ({strip_right:.1} > {win_w:.1})",
+                    lang.code()
+                );
+                assert!(
+                    cat_right <= win_w + 2.0,
+                    "lang={} batch={batch} at {win_w}x{win_h}: catalog overflowed ({cat_right:.1} > {win_w:.1})",
+                    lang.code()
+                );
             }
         }
     }
 }
 
 #[test]
-fn test_video_tab_with_photo_mode_and_analog_video_never_overflows() {
+fn test_video_accordion_with_photo_mode_and_analog_video_never_overflows() {
     let ctx = egui::Context::default();
     let mut state = make_all_active_test_state();
-    state.media_mode = spektrafilm_gui::state::MediaMode::Photo;
-    state.active_tab = InspectorTab::Video;
-    state.theme.glass_ui = true;
+    state.media_mode = MediaMode::Photo;
+    state.expanded_modules.clear();
+    state.expanded_modules.insert(AccordionModule::VideoVhs);
     state.recipe.analog_video.model = spektrafilm_studio::AnalogVideoModel::NtscRs;
     state.recipe.analog_video.enabled = true;
     state.recipe.analog_video.crt.enabled = true;
@@ -367,7 +401,7 @@ fn test_video_tab_with_photo_mode_and_analog_video_never_overflows() {
                             .show(ui, |ui| {
                                 ui.set_max_width(268.0);
                                 ui.set_width(268.0);
-                                let _ = show_right_panel(ui, &mut state);
+                                let _ = show_right_panel(ui, &mut state, None);
                                 ui.min_rect().right()
                             })
                             .inner
@@ -377,7 +411,7 @@ fn test_video_tab_with_photo_mode_and_analog_video_never_overflows() {
         }
         assert!(
             used_max_x <= win_w + 2.0,
-            "lang={} Photo+VHS Video tab overflowed: {used_max_x:.1} > {win_w:.1}",
+            "lang={} Photo+VHS Video accordion overflowed: {used_max_x:.1} > {win_w:.1}",
             lang.code()
         );
     }

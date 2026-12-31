@@ -1,32 +1,33 @@
 use egui::{Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
-use spektrafilm_studio::{DepthMapBuf, DepthSource};
+use spektrafilm_studio::{DepthMapBuf, DepthSource, tr};
 
 use crate::components::ASCII_LOGO_HERO;
-use crate::histogram::PreviewHistogram;
-use crate::state::{CompareMode, MediaMode, StudioAppState};
+use crate::glass::{GlassBackdrop, paint_ambient_background};
+use crate::state::{CompareMode, CropDragKind, MediaMode, StudioAppState};
 
-/// Render the central darkroom preview canvas with cursor-anchored zoom, latched Split-Wipe handle,
-/// Spacebar Original hold, Vintage Bokeh focus-point picking & overlay, live RGB histogram, and HUD.
-/// `safe_insets` (`[left, top, right, bottom]`) reserves breathing room for floating semi-transparent
-/// glass toolbars/panels when computing the default `Fit` framing, while allowing zoomed/panned photos
-/// to glide seamlessly behind the translucent UI!
+/// Render the central darkroom preview canvas with Layer-01 blurred ambient photo backdrop,
+/// cursor-anchored zoom, sleek Before/After Split-Wipe (`Vorher`/`Nachher`), Spacebar Original hold,
+/// Vintage Bokeh focus-point picking & overlay, interactive Drag-Box Crop overlay, and bottom HUD.
+/// Returns the rendered photograph rectangle (`img_rect`) so floating Milchglas panels can sample
+/// the exact overlapping blurred photo slice on the next pass.
+#[allow(clippy::too_many_arguments)]
 pub fn show_canvas(
     ui: &mut egui::Ui,
     state: &mut StudioAppState,
     processed_tex: Option<&TextureHandle>,
     original_tex: Option<&TextureHandle>,
-    histogram: Option<&PreviewHistogram>,
     depth_map: Option<&DepthMapBuf>,
+    backdrop: &GlassBackdrop,
     safe_insets: [f32; 4],
-) {
+) -> Option<Rect> {
     let available = ui.available_rect_before_wrap();
     let (rect, response) = ui.allocate_exact_size(available.size(), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     let theme = state.theme.clone();
 
-    painter.rect_filled(rect, 0.0, theme.c_canvas());
+    // Layer 01: Neutral darkroom base + softly blurred active photograph (~6% visibility).
+    paint_ambient_background(&painter, ui.ctx().screen_rect(), backdrop, &theme);
 
-    // Safe unobstructed viewport rect for initial Fit framing, empty welcome card & HUD overlays
     let safe_rect = Rect::from_min_max(
         Pos2::new(
             (rect.left() + safe_insets[0]).min(rect.right() - 120.0),
@@ -44,18 +45,17 @@ pub fn show_canvas(
         } else {
             draw_empty_welcome(&painter, safe_rect, state);
         }
-        return;
+        return None;
     };
 
     let tex_size = proc_tex.size_vec2();
-    let pad = 28.0;
+    let pad = 26.0;
     let fit_scale = ((safe_rect.width() - pad * 2.0).max(80.0) / tex_size.x.max(1.0))
         .min((safe_rect.height() - pad * 2.0).max(80.0) / tex_size.y.max(1.0))
         .max(0.05);
     state.last_fit_scale = fit_scale;
 
-    // Cursor-anchored smooth wheel zoom
-    if response.hovered() {
+    if response.hovered() && !state.crop_mode {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll.abs() > 0.1 {
             let old_zoom = state.zoom;
@@ -71,7 +71,7 @@ pub fn show_canvas(
             state.zoom = new_zoom;
         }
     }
-    if response.double_clicked() {
+    if response.double_clicked() && !state.crop_mode {
         state.reset_view();
     }
 
@@ -79,9 +79,10 @@ pub fn show_canvas(
     let center = safe_rect.center() + Vec2::new(state.pan[0], state.pan[1]);
     let img_rect = Rect::from_center_size(center, display_size);
 
-    // Interactive Vintage Bokeh focus-point picking (Focus-Pick button or Shift+Click)
+    // Interactive Vintage Bokeh focus-point picking (disabled while crop_mode is active)
     let shift_held = ui.input(|i| i.modifiers.shift);
-    let can_pick_focus = state.recipe.vintage_bokeh.active
+    let can_pick_focus = !state.crop_mode
+        && state.recipe.vintage_bokeh.active
         && (state.focus_pick_mode || shift_held);
     if can_pick_focus && response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -109,54 +110,42 @@ pub fn show_canvas(
         }
     }
 
-    // Latched split-wipe drag vs canvas pan
+    // Latched split-wipe drag vs canvas pan (disabled when crop_mode handles drag gestures)
     let split_x = img_rect.left() + img_rect.width() * state.split_ratio.clamp(0.02, 0.98);
-    if response.drag_started() {
-        state.dragging_split = state.compare_mode == CompareMode::Split
-            && response
-                .interact_pointer_pos()
-                .is_some_and(|p| (p.x - split_x).abs() < 26.0);
-    }
-    if response.drag_stopped() {
-        state.dragging_split = false;
-    }
-
-    if state.dragging_split && response.dragged() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            state.split_ratio = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.02, 0.98);
+    if !state.crop_mode {
+        if response.drag_started() {
+            state.dragging_split = state.compare_mode == CompareMode::Split
+                && response
+                    .interact_pointer_pos()
+                    .is_some_and(|p| (p.x - split_x).abs() < 26.0);
         }
-    } else if response.dragged() {
-        let delta = response.drag_delta();
-        state.pan[0] += delta.x;
-        state.pan[1] += delta.y;
+        if response.drag_stopped() {
+            state.dragging_split = false;
+        }
+
+        if state.dragging_split && response.dragged() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                state.split_ratio = ((pos.x - img_rect.left()) / img_rect.width().max(1.0)).clamp(0.02, 0.98);
+            }
+        } else if response.dragged() {
+            let delta = response.drag_delta();
+            state.pan[0] += delta.x;
+            state.pan[1] += delta.y;
+        }
     }
 
-    // Toggleable tactile print-card shadow & hairline frame around photograph
-    let frame_rect = img_rect.expand(1.5);
-    if theme.canvas_card_shadow {
-        let is_framed = state.recipe.paper_frame.active;
-        let offset = if is_framed { Vec2::new(6.0, 12.0) } else { Vec2::new(2.0, 6.0) };
-        let alpha = if is_framed { 115 } else { 95 };
-        painter.rect_filled(
-            frame_rect.expand(if is_framed { 5.0 } else { 2.0 }).translate(offset),
-            CornerRadius::same(if is_framed { 6 } else { 4 }),
-            Color32::from_black_alpha(alpha / 2),
-        );
-        painter.rect_filled(
-            frame_rect.translate(offset * 0.55),
-            CornerRadius::same(3),
-            Color32::from_black_alpha(alpha),
-        );
-    }
+    // Subtle hairline border framing the displayed photograph
+    let frame_rect = img_rect.expand(1.0);
     painter.rect_stroke(
         frame_rect,
         CornerRadius::same(2),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 26)),
         egui::StrokeKind::Outside,
     );
 
-    let hold_before =
-        state.media_mode == MediaMode::Photo && ui.input(|i| i.key_down(egui::Key::Space));
+    let hold_before = !state.crop_mode
+        && state.media_mode == MediaMode::Photo
+        && ui.input(|i| i.key_down(egui::Key::Space));
     let full_uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
     let accent = theme.c_accent();
 
@@ -175,7 +164,8 @@ pub fn show_canvas(
         } else {
             painter.image(proc_tex.id(), img_rect, full_uv, Color32::WHITE);
         }
-    } else if state.media_mode == MediaMode::Photo
+    } else if !state.crop_mode
+        && state.media_mode == MediaMode::Photo
         && state.compare_mode == CompareMode::Split
         && !state.recipe.paper_frame.active
     {
@@ -198,33 +188,37 @@ pub fn show_canvas(
             painter.image(orig.id(), left_rect, left_uv, Color32::WHITE);
             painter.image(proc_tex.id(), right_rect, right_uv, Color32::WHITE);
 
-            // Crisp divider line + tactile circular grip handle
+            // Crisp white/glass divider line + sleek center grip handle
             painter.line_segment(
                 [Pos2::new(sx, img_rect.top()), Pos2::new(sx, img_rect.bottom())],
-                Stroke::new(1.8_f32, accent),
+                Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 215)),
             );
             let handle_center = Pos2::new(sx, img_rect.center().y);
-            painter.circle_filled(handle_center, 14.0, Color32::from_rgba_unmultiplied(18, 18, 22, 230));
-            painter.circle_stroke(handle_center, 14.0, Stroke::new(1.6_f32, accent));
+            painter.circle_filled(handle_center, 15.0, Color32::from_rgba_unmultiplied(18, 20, 26, 218));
+            painter.circle_stroke(
+                handle_center,
+                15.0,
+                Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 195)),
+            );
             painter.text(
                 handle_center,
                 Align2::CENTER_CENTER,
                 "◀ ▶",
-                FontId::proportional(9.5),
-                accent,
+                FontId::proportional(9.0),
+                Color32::WHITE,
             );
 
             draw_hud_pill(
                 &painter,
                 img_rect.left_top() + Vec2::new(12.0, 12.0),
-                state.tr("canvas.original_badge"),
-                theme.c_muted(),
+                state.tr("canvas.before_badge"),
+                Color32::from_rgb(225, 228, 234),
             );
-            let analog_lbl = state.tr("canvas.analog_badge");
+            let after_lbl = state.tr("canvas.after_badge");
             draw_hud_pill(
                 &painter,
-                Pos2::new((img_rect.right() - 100.0).max(sx + 10.0), img_rect.top() + 12.0),
-                analog_lbl,
+                Pos2::new((img_rect.right() - 88.0).max(sx + 10.0), img_rect.top() + 12.0),
+                after_lbl,
                 accent,
             );
         } else {
@@ -234,8 +228,9 @@ pub fn show_canvas(
         painter.image(proc_tex.id(), img_rect, full_uv, Color32::WHITE);
     }
 
-    // Optional Vintage Bokeh focus-point crosshair & sharp-zone ring overlay (never baked into export)
-    if !hold_before
+    // Optional Vintage Bokeh focus crosshair & sharp-zone ellipse
+    if !state.crop_mode
+        && !hold_before
         && state.media_mode == MediaMode::Photo
         && state.recipe.vintage_bokeh.active
         && state.show_focus_overlay
@@ -245,21 +240,20 @@ pub fn show_canvas(
             img_rect.left() + img_rect.width() * bk.focus_x.clamp(0.0, 1.0),
             img_rect.top() + img_rect.height() * bk.focus_y.clamp(0.0, 1.0),
         );
-        let overlay_accent = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 200);
-        let ring_accent = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 125);
+        let cyan = Color32::from_rgb(56, 182, 255);
+        let overlay_accent = Color32::from_rgba_unmultiplied(cyan.r(), cyan.g(), cyan.b(), 205);
+        let ring_accent = Color32::from_rgba_unmultiplied(cyan.r(), cyan.g(), cyan.b(), 130);
 
-        // Crosshair
         painter.line_segment(
             [fx_pos - Vec2::new(11.0, 0.0), fx_pos + Vec2::new(11.0, 0.0)],
-            Stroke::new(1.5_f32, overlay_accent),
+            Stroke::new(1.4_f32, overlay_accent),
         );
         painter.line_segment(
             [fx_pos - Vec2::new(0.0, 11.0), fx_pos + Vec2::new(0.0, 11.0)],
-            Stroke::new(1.5_f32, overlay_accent),
+            Stroke::new(1.4_f32, overlay_accent),
         );
-        painter.circle_stroke(fx_pos, 4.0, Stroke::new(1.4_f32, overlay_accent));
+        painter.circle_stroke(fx_pos, 4.0, Stroke::new(1.3_f32, overlay_accent));
 
-        // Dashed sharp-zone ellipse for RadialZone / AutoAi (or fallback when no depth map loaded)
         if bk.depth_source != DepthSource::ExternalMap || depth_map.is_none() {
             let aspect = img_rect.width() / img_rect.height().max(1.0);
             let norm = (0.5 * aspect).hypot(0.5);
@@ -284,26 +278,17 @@ pub fn show_canvas(
         }
     }
 
-    // Optional live RGB/Luma histogram overlay in top-right corner of safe area
-    if state.show_histogram && safe_rect.width() >= 240.0 {
-        if let Some(hist) = histogram {
-            let hist_rect = Rect::from_min_size(
-                Pos2::new(safe_rect.right() - 208.0, safe_rect.top() + 10.0),
-                Vec2::new(196.0, 74.0),
-            );
-            hist.paint(&painter, hist_rect, &theme);
-        }
+    // Interactive Drag-Box Crop Overlay
+    if state.crop_mode {
+        draw_crop_overlay(ui, &painter, state, img_rect, &response);
     }
 
     // Floating bottom-left film & telemetry HUD pill
     let stock_name = state.active_film_display_name();
     let format_mm = state.recipe.runtime.camera.film_format_mm;
     let dims_txt = state
-        .image_dims
-        .map(|(w, h)| {
-            let (rw, rh) = state.recipe.rotation.rotated_dimensions(w, h);
-            format!("{rw}×{rh}")
-        })
+        .effective_rotated_dims()
+        .map(|(rw, rh)| format!("{rw}×{rh}"))
         .unwrap_or_default();
     let rot_suffix = if state.recipe.rotation.is_identity() {
         String::new()
@@ -349,20 +334,245 @@ pub fn show_canvas(
     };
     draw_hud_pill(
         &painter,
-        Pos2::new(safe_rect.left() + 14.0, safe_rect.bottom() - 32.0),
+        Pos2::new(safe_rect.left() + 12.0, safe_rect.bottom() - 32.0),
         &hud,
-        if state.media_mode == MediaMode::Video {
-            if state.video.preview_busy {
-                accent
-            } else {
-                theme.c_text()
-            }
-        } else if state.preview_rendering {
+        if (state.media_mode == MediaMode::Video && state.video.preview_busy)
+            || state.preview_rendering
+        {
             accent
         } else {
             theme.c_text()
         },
     );
+
+    Some(img_rect)
+}
+
+fn draw_crop_overlay(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    state: &mut StudioAppState,
+    img_rect: Rect,
+    canvas_resp: &egui::Response,
+) {
+    let theme = state.theme.clone();
+    let lang = state.lang();
+    let emerald = Color32::from_rgb(46, 204, 158);
+    let mut s = state.crop_draft.sanitized();
+    let img_w = img_rect.width().max(1.0);
+    let img_h = img_rect.height().max(1.0);
+    let (eff_w, eff_h) = state.effective_rotated_dims().unwrap_or((img_w as u32, img_h as u32));
+    let target_ar = s.aspect.target_ratio(s.orientation, eff_w, eff_h);
+
+    let box_rect = Rect::from_min_max(
+        Pos2::new(img_rect.left() + s.x0 * img_w, img_rect.top() + s.y0 * img_h),
+        Pos2::new(img_rect.left() + s.x1 * img_w, img_rect.top() + s.y1 * img_h),
+    );
+
+    let hit_radius = 12.0_f32;
+    let classify_hit = |p: Pos2| -> CropDragKind {
+        let near = |a: f32, b: f32| (a - b).abs() <= hit_radius;
+        let l = near(p.x, box_rect.left());
+        let r = near(p.x, box_rect.right());
+        let t = near(p.y, box_rect.top());
+        let b = near(p.y, box_rect.bottom());
+        if t && l { return CropDragKind::ResizeNW; }
+        if t && r { return CropDragKind::ResizeNE; }
+        if b && r { return CropDragKind::ResizeSE; }
+        if b && l { return CropDragKind::ResizeSW; }
+        if t && p.x > box_rect.left() && p.x < box_rect.right() { return CropDragKind::ResizeN; }
+        if b && p.x > box_rect.left() && p.x < box_rect.right() { return CropDragKind::ResizeS; }
+        if l && p.y > box_rect.top() && p.y < box_rect.bottom() { return CropDragKind::ResizeW; }
+        if r && p.y > box_rect.top() && p.y < box_rect.bottom() { return CropDragKind::ResizeE; }
+        if box_rect.contains(p) { return CropDragKind::Move; }
+        if img_rect.contains(p) { return CropDragKind::NewBox; }
+        CropDragKind::None
+    };
+
+    if let Some(hover) = ui.input(|i| i.pointer.hover_pos()) {
+        let kind = if state.crop_drag != CropDragKind::None {
+            state.crop_drag
+        } else {
+            classify_hit(hover)
+        };
+        let cursor = match kind {
+            CropDragKind::ResizeNW | CropDragKind::ResizeSE => CursorIcon::ResizeNwSe,
+            CropDragKind::ResizeNE | CropDragKind::ResizeSW => CursorIcon::ResizeNeSw,
+            CropDragKind::ResizeN | CropDragKind::ResizeS => CursorIcon::ResizeVertical,
+            CropDragKind::ResizeE | CropDragKind::ResizeW => CursorIcon::ResizeHorizontal,
+            CropDragKind::Move => CursorIcon::Grab,
+            CropDragKind::NewBox => CursorIcon::Crosshair,
+            CropDragKind::None => CursorIcon::Default,
+        };
+        ui.ctx().set_cursor_icon(cursor);
+    }
+
+    if canvas_resp.drag_started() {
+        if let Some(pos) = canvas_resp.interact_pointer_pos() {
+            let kind = classify_hit(pos);
+            state.crop_drag = kind;
+            let u = ((pos.x - img_rect.left()) / img_w).clamp(0.0, 1.0);
+            let v = ((pos.y - img_rect.top()) / img_h).clamp(0.0, 1.0);
+            state.crop_drag_anchor = [u, v];
+            state.crop_drag_start_box = [s.x0, s.y0, s.x1, s.y1];
+        }
+    }
+    if canvas_resp.drag_stopped() {
+        state.crop_drag = CropDragKind::None;
+    }
+
+    if state.crop_drag != CropDragKind::None && canvas_resp.dragged() {
+        if let Some(pos) = canvas_resp.interact_pointer_pos() {
+            let u = ((pos.x - img_rect.left()) / img_w).clamp(0.0, 1.0);
+            let v = ((pos.y - img_rect.top()) / img_h).clamp(0.0, 1.0);
+            let [ax, ay] = state.crop_drag_anchor;
+            let [mut bx0, mut by0, mut bx1, mut by1] = state.crop_drag_start_box;
+            let img_ar = eff_w.max(1) as f32 / eff_h.max(1) as f32;
+
+            match state.crop_drag {
+                CropDragKind::Move => {
+                    let bw = bx1 - bx0;
+                    let bh = by1 - by0;
+                    let dx = u - ax;
+                    let dy = v - ay;
+                    bx0 = (bx0 + dx).clamp(0.0, 1.0 - bw);
+                    by0 = (by0 + dy).clamp(0.0, 1.0 - bh);
+                    bx1 = bx0 + bw;
+                    by1 = by0 + bh;
+                }
+                CropDragKind::NewBox => {
+                    let mut x0 = ax.min(u);
+                    let mut x1 = ax.max(u);
+                    let mut y0 = ay.min(v);
+                    let mut y1 = ay.max(v);
+                    if let Some(tar) = target_ar {
+                        let norm_ratio = tar as f32 / img_ar;
+                        let w = (x1 - x0).max(0.04);
+                        let h = (w / norm_ratio).clamp(0.04, 1.0);
+                        let eff_w_n = (h * norm_ratio).clamp(0.04, 1.0);
+                        if u >= ax { x1 = (x0 + eff_w_n).min(1.0); } else { x0 = (x1 - eff_w_n).max(0.0); }
+                        if v >= ay { y1 = (y0 + h).min(1.0); } else { y0 = (y1 - h).max(0.0); }
+                    }
+                    bx0 = x0;
+                    by0 = y0;
+                    bx1 = x1;
+                    by1 = y1;
+                }
+                kind => {
+                    let min_s = 0.04_f32;
+                    match kind {
+                        CropDragKind::ResizeNW => { bx0 = u.min(bx1 - min_s); by0 = v.min(by1 - min_s); }
+                        CropDragKind::ResizeN => { by0 = v.min(by1 - min_s); }
+                        CropDragKind::ResizeNE => { bx1 = u.max(bx0 + min_s); by0 = v.min(by1 - min_s); }
+                        CropDragKind::ResizeE => { bx1 = u.max(bx0 + min_s); }
+                        CropDragKind::ResizeSE => { bx1 = u.max(bx0 + min_s); by1 = v.max(by0 + min_s); }
+                        CropDragKind::ResizeS => { by1 = v.max(by0 + min_s); }
+                        CropDragKind::ResizeSW => { bx0 = u.min(bx1 - min_s); by1 = v.max(by0 + min_s); }
+                        CropDragKind::ResizeW => { bx0 = u.min(bx1 - min_s); }
+                        _ => {}
+                    }
+                    if let Some(tar) = target_ar {
+                        let norm_ratio = tar as f32 / img_ar;
+                        let w = (bx1 - bx0).max(min_s);
+                        let h = (w / norm_ratio).clamp(min_s, 1.0);
+                        let w_clamped = (h * norm_ratio).clamp(min_s, 1.0);
+                        if matches!(kind, CropDragKind::ResizeNW | CropDragKind::ResizeSW | CropDragKind::ResizeW) {
+                            bx0 = (bx1 - w_clamped).max(0.0);
+                        } else {
+                            bx1 = (bx0 + w_clamped).min(1.0);
+                        }
+                        if matches!(kind, CropDragKind::ResizeNW | CropDragKind::ResizeNE | CropDragKind::ResizeN) {
+                            by0 = (by1 - h).max(0.0);
+                        } else {
+                            by1 = (by0 + h).min(1.0);
+                        }
+                    }
+                }
+            }
+            s.x0 = bx0;
+            s.y0 = by0;
+            s.x1 = bx1;
+            s.y1 = by1;
+            s.active = true;
+            state.crop_draft = s.sanitized();
+            s = state.crop_draft;
+        }
+    }
+
+    // Recalculate box_rect after any drag
+    let box_rect = Rect::from_min_max(
+        Pos2::new(img_rect.left() + s.x0 * img_w, img_rect.top() + s.y0 * img_h),
+        Pos2::new(img_rect.left() + s.x1 * img_w, img_rect.top() + s.y1 * img_h),
+    );
+
+    // Darkened outer mask (4 strips around box_rect)
+    let mask = Color32::from_rgba_unmultiplied(8, 9, 12, 168);
+    if box_rect.top() > img_rect.top() {
+        painter.rect_filled(Rect::from_min_max(img_rect.min, Pos2::new(img_rect.right(), box_rect.top())), 0.0, mask);
+    }
+    if box_rect.bottom() < img_rect.bottom() {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(img_rect.left(), box_rect.bottom()), img_rect.max), 0.0, mask);
+    }
+    if box_rect.left() > img_rect.left() {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(img_rect.left(), box_rect.top()), Pos2::new(box_rect.left(), box_rect.bottom())), 0.0, mask);
+    }
+    if box_rect.right() < img_rect.right() {
+        painter.rect_filled(Rect::from_min_max(Pos2::new(box_rect.right(), box_rect.top()), Pos2::new(img_rect.right(), box_rect.bottom())), 0.0, mask);
+    }
+
+    // Rule-of-thirds 3×3 grid inside box
+    let grid_col = Color32::from_rgba_unmultiplied(255, 255, 255, 95);
+    for t in [1.0 / 3.0_f32, 2.0 / 3.0_f32] {
+        let gx = box_rect.left() + box_rect.width() * t;
+        let gy = box_rect.top() + box_rect.height() * t;
+        painter.line_segment([Pos2::new(gx, box_rect.top()), Pos2::new(gx, box_rect.bottom())], Stroke::new(0.8_f32, grid_col));
+        painter.line_segment([Pos2::new(box_rect.left(), gy), Pos2::new(box_rect.right(), gy)], Stroke::new(0.8_f32, grid_col));
+    }
+
+    // Crisp outer border & 8 corner/edge handles
+    painter.rect_stroke(box_rect, 0.0, Stroke::new(1.8_f32, emerald), egui::StrokeKind::Inside);
+    let handles = [
+        box_rect.left_top(),
+        Pos2::new(box_rect.center().x, box_rect.top()),
+        box_rect.right_top(),
+        Pos2::new(box_rect.right(), box_rect.center().y),
+        box_rect.right_bottom(),
+        Pos2::new(box_rect.center().x, box_rect.bottom()),
+        box_rect.left_bottom(),
+        Pos2::new(box_rect.left(), box_rect.center().y),
+    ];
+    for h in handles {
+        let hr = Rect::from_center_size(h, Vec2::new(9.0, 9.0));
+        painter.rect_filled(hr, CornerRadius::same(2), Color32::WHITE);
+        painter.rect_stroke(hr, CornerRadius::same(2), Stroke::new(1.2_f32, emerald), egui::StrokeKind::Inside);
+    }
+
+    // Floating mini action bar below crop box (`Übernehmen | Zurücksetzen | Abbrechen`)
+    let cw = ((s.x1 - s.x0) * eff_w as f32).round().max(1.0) as u32;
+    let ch = ((s.y1 - s.y0) * eff_h as f32).round().max(1.0) as u32;
+    let bar_pos = Pos2::new(
+        (box_rect.center().x - 140.0).clamp(img_rect.left(), (img_rect.right() - 280.0).max(img_rect.left())),
+        (box_rect.bottom() + 10.0).min(img_rect.bottom() - 36.0).max(img_rect.top() + 8.0),
+    );
+    let bar_rect = Rect::from_min_size(bar_pos, Vec2::new(280.0, 32.0));
+    painter.rect_filled(bar_rect, CornerRadius::same(8), Color32::from_rgba_unmultiplied(18, 20, 26, 232));
+    painter.rect_stroke(bar_rect, CornerRadius::same(8), Stroke::new(1.0_f32, theme.c_glass_border()), egui::StrokeKind::Inside);
+
+    ui.allocate_ui_at_rect(bar_rect.shrink2(Vec2::new(6.0, 4.0)), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
+            ui.label(egui::RichText::new(format!("{cw}×{ch}")).monospace().small().color(theme.c_muted()));
+            if ui.add(egui::Button::new(egui::RichText::new(tr(lang, "crop.apply")).color(Color32::from_rgb(16, 18, 22))).fill(emerald)).clicked() {
+                state.apply_crop_draft();
+            }
+            if ui.small_button(tr(lang, "crop.reset")).clicked() {
+                state.reset_crop();
+            }
+            if ui.small_button(tr(lang, "app.cancel")).clicked() {
+                state.cancel_crop_mode();
+            }
+        });
+    });
 }
 
 fn draw_video_waiting(painter: &egui::Painter, rect: Rect, state: &StudioAppState) {
@@ -388,51 +598,38 @@ fn draw_video_waiting(painter: &egui::Painter, rect: Rect, state: &StudioAppStat
 fn draw_empty_welcome(painter: &egui::Painter, rect: Rect, state: &StudioAppState) {
     let theme = &state.theme;
     let center = rect.center();
-    let card_w = (rect.width() - 32.0).clamp(260.0, 560.0);
-    let card_h = (rect.height() - 32.0).clamp(220.0, 310.0);
+    let card_w = (rect.width() - 32.0).clamp(260.0, 540.0);
+    let card_h = (rect.height() - 32.0).clamp(220.0, 300.0);
     let card = Rect::from_center_size(center, Vec2::new(card_w, card_h));
-    let scale = (card_w / 560.0).clamp(0.68, 1.0);
+    let scale = (card_w / 540.0).clamp(0.68, 1.0);
     let r = CornerRadius::same(16);
 
-    if theme.tactile_shadows {
-        painter.rect_filled(
-            card.translate(Vec2::new(6.0, 10.0)),
-            r,
-            Color32::from_black_alpha(125),
-        );
-        painter.rect_filled(
-            card.translate(Vec2::new(-1.5, -1.5)),
-            r,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 12),
-        );
-    }
-    painter.rect_filled(card, r, theme.c_card());
+    painter.rect_filled(card, r, theme.c_panel_surface());
     painter.rect_stroke(
         card,
         r,
-        Stroke::new(1.1_f32, theme.c_border()),
+        Stroke::new(1.0_f32, theme.c_glass_border()),
         egui::StrokeKind::Inside,
     );
 
-    // Recessed instrument well for the handcrafted ASCII Laterna Magica lantern logo
-    let logo_w = (card_w - 44.0).clamp(210.0, 430.0);
-    let logo_h = (128.0 * scale).clamp(88.0, 128.0);
+    let logo_w = (card_w - 44.0).clamp(210.0, 420.0);
+    let logo_h = (122.0 * scale).clamp(84.0, 122.0);
     let logo_well = Rect::from_center_size(
         center - Vec2::new(0.0, card_h * 0.18),
         Vec2::new(logo_w, logo_h),
     );
-    painter.rect_filled(logo_well, CornerRadius::same(10), theme.c_recessed());
+    painter.rect_filled(logo_well, CornerRadius::same(10), Color32::from_rgba_unmultiplied(12, 14, 18, 190));
     painter.rect_stroke(
         logo_well,
         CornerRadius::same(10),
-        Stroke::new(1.0_f32, theme.c_border()),
+        Stroke::new(1.0_f32, theme.c_glass_border()),
         egui::StrokeKind::Inside,
     );
     painter.text(
         logo_well.center(),
         Align2::CENTER_CENTER,
         ASCII_LOGO_HERO,
-        FontId::monospace((12.5 * scale).max(8.5)),
+        FontId::monospace((12.2 * scale).max(8.5)),
         theme.c_accent(),
     );
 
@@ -467,24 +664,23 @@ fn draw_empty_welcome(painter: &egui::Painter, rect: Rect, state: &StudioAppStat
 }
 
 fn draw_hud_pill(painter: &egui::Painter, pos: Pos2, label: &str, text_color: Color32) {
-    let est_w = (label.chars().count() as f32 * 6.8 + 20.0).max(74.0);
-    let badge_rect = Rect::from_min_size(pos, Vec2::new(est_w, 24.0));
+    let font = FontId::proportional(11.2);
+    let galley = painter.layout_no_wrap(label.to_string(), font.clone(), text_color);
+    let badge_rect = Rect::from_min_size(pos, Vec2::new((galley.size().x + 20.0).max(60.0), 23.0));
     painter.rect_filled(
         badge_rect,
-        CornerRadius::same(6),
-        Color32::from_rgba_unmultiplied(14, 14, 18, 215),
+        CornerRadius::same(7),
+        Color32::from_rgba_unmultiplied(14, 16, 22, 198),
     );
     painter.rect_stroke(
         badge_rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 26)),
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
         egui::StrokeKind::Inside,
     );
-    painter.text(
-        badge_rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(11.5),
+    painter.galley(
+        Pos2::new(badge_rect.center().x - galley.size().x * 0.5, badge_rect.center().y - galley.size().y * 0.5),
+        galley,
         text_color,
     );
 }
