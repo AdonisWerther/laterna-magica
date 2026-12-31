@@ -1,4 +1,5 @@
-import { RefreshCw, Trash2, Upload, WandSparkles } from "lucide-react";
+import { useState } from "react";
+import { RefreshCw, Save, Trash2, Upload, WandSparkles } from "lucide-react";
 import { protocolUrl } from "../../lib/tauri";
 import type { Translator } from "../../lib/i18n";
 import type { ReferenceTransferControls, UiSnapshot } from "../../types";
@@ -16,6 +17,8 @@ interface MatchModuleProps {
   onApplyCandidate: (idx: number) => void;
   onUpdateControls: (c: ReferenceTransferControls) => void;
   onToggleGrade: () => void;
+  onSavePreset: (name: string) => void;
+  onJumpToLut: () => void;
   onReset: () => void;
   t: Translator;
 }
@@ -30,13 +33,17 @@ export function MatchModule({
   onApplyCandidate,
   onUpdateControls,
   onToggleGrade,
+  onSavePreset,
+  onJumpToLut,
   onReset,
   t,
 }: MatchModuleProps) {
+  const [presetName, setPresetName] = useState("");
   const grade = snapshot.recipe.reference_grade;
   const ctrl = snapshot.referenceControls;
+  const report = snapshot.referenceReport;
+  const sig = report?.signature;
 
-  // sheet3: collapsed Analog Match row displays mini ref thumb + "{name} aktiv"
   const collapsedSub =
     !expanded && (grade.active || snapshot.selectedMatchIndex !== null)
       ? `${snapshot.activeFilmName} ${t("match.active_short", "aktiv")}`
@@ -56,6 +63,22 @@ export function MatchModule({
         }}
       />
     ) : undefined;
+
+  const sharpnessLabel = sig
+    ? sig.sharpness.sharpness_score < 0.35
+      ? "Weich"
+      : sig.sharpness.sharpness_score < 0.65
+      ? "Mittel"
+      : "Scharf"
+    : "";
+
+  const grainLabel = sig
+    ? sig.grain.grain_rms_luma >= 0.028
+      ? "Starkes Korn"
+      : sig.grain.grain_rms_luma >= 0.012
+      ? "Mittleres Korn"
+      : "Feines Korn"
+    : "";
 
   return (
     <ModuleAccordion
@@ -96,33 +119,51 @@ export function MatchModule({
           />
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: 11, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {snapshot.referenceReport?.signature.reference_name ?? "Referenz"}
+              {sig?.reference_name ?? "Referenz"}
             </div>
-            {snapshot.referenceReport && (
+            {report && (
               <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                {snapshot.referenceReport.candidates.length} Matches · {snapshot.referenceReport.elapsed_ms} ms
+                {report.candidates.length} Matches · {report.elapsed_ms} ms
               </div>
             )}
           </div>
         </div>
       )}
 
-      {snapshot.referenceReport && snapshot.referenceReport.candidates.length > 0 && (
+      {/* Detected analog signature traits */}
+      {sig && (
+        <div className="info-badge-row">
+          <span className="info-badge is-accent">{sig.color.is_monochrome ? "S/W" : "Farbe"}</span>
+          <span className="info-badge">Schärfe: {sharpnessLabel}</span>
+          <span className="info-badge">{grainLabel}</span>
+          {sig.halation.halation_detected && <span className="info-badge">Halation erkannt</span>}
+          {(sig.color.black_floor ?? 0) > 0.075 && <span className="info-badge">Gehobene Schatten</span>}
+        </div>
+      )}
+
+      {/* Top candidates with print paper / direct scan subtitle */}
+      {report && report.candidates.length > 0 && (
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          {snapshot.referenceReport.candidates.map((cand, i) => {
+          {report.candidates.map((cand, i) => {
             const sel = snapshot.selectedMatchIndex === i;
+            const sub = cand.scan_film ? "Direktscan" : cand.print_name ?? "Standard-Papier";
             return (
               <button
                 key={`${cand.film_id}-${i}`}
                 type="button"
                 className={`mini-chip ${sel ? "is-active" : ""}`}
-                style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 8px", textAlign: "left" }}
+                style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 8px", textAlign: "left", gap: 8 }}
                 onClick={() => onApplyCandidate(i)}
               >
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  #{cand.rank} {cand.film_name}
-                </span>
-                <span className="tabular" style={{ fontSize: 10.5, opacity: 0.88 }}>
+                <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 1 }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>
+                    #{cand.rank} {cand.film_name}
+                  </span>
+                  <span style={{ fontSize: 9.5, opacity: 0.65, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {sub}
+                  </span>
+                </div>
+                <span className="tabular" style={{ fontSize: 10.5, opacity: 0.9, flexShrink: 0 }}>
                   {Math.round(cand.score_pct)}%
                 </span>
               </button>
@@ -131,6 +172,7 @@ export function MatchModule({
         </div>
       )}
 
+      <span className="rgb-group-label">Transfer-Intensität</span>
       <SliderRow
         label={t("match.color_fidelity", "Farbtreue")}
         value={ctrl.color_fidelity * 100}
@@ -141,18 +183,80 @@ export function MatchModule({
         format={(v) => `${Math.round(v)}%`}
         onChange={(v) => onUpdateControls({ ...ctrl, color_fidelity: v / 100 })}
       />
+
       <ToggleRow
-        label={t("match.apply_softness", "Schärfe übernehmen")}
+        label={t("match.apply_softness", "Schärfe / Weichheit")}
         checked={ctrl.apply_softness}
         small
         onChange={(v) => onUpdateControls({ ...ctrl, apply_softness: v })}
       />
+      {ctrl.apply_softness && (
+        <SliderRow
+          label="Weichheit-Anteil"
+          value={ctrl.softness_amount * 100}
+          min={0}
+          max={150}
+          step={1}
+          defaultValue={100}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => onUpdateControls({ ...ctrl, softness_amount: v / 100 })}
+        />
+      )}
+
       <ToggleRow
         label={t("match.apply_grain", "Korn & Halation")}
         checked={ctrl.apply_grain_halation}
         small
         onChange={(v) => onUpdateControls({ ...ctrl, apply_grain_halation: v })}
       />
+      {ctrl.apply_grain_halation && (
+        <SliderRow
+          label="Korn/Hal.-Anteil"
+          value={ctrl.grain_halation_amount * 100}
+          min={0}
+          max={150}
+          step={1}
+          defaultValue={100}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => onUpdateControls({ ...ctrl, grain_halation_amount: v / 100 })}
+        />
+      )}
+
+      {(report || grade.active) && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 5, borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: 6 }}>
+          <div style={{ display: "flex", gap: 5 }}>
+            <input
+              type="text"
+              className="search-input"
+              style={{ paddingLeft: 8 }}
+              placeholder="Look-Preset Name…"
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+            />
+            <button
+              type="button"
+              className="mini-chip is-active"
+              style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}
+              onClick={() => {
+                onSavePreset(presetName || sig?.reference_name || "Match Look");
+                setPresetName("");
+              }}
+            >
+              <Save size={11} /> Preset
+            </button>
+          </div>
+          <div style={{ display: "flex", gap: 5 }}>
+            <button type="button" className="mini-chip" style={{ flex: 1 }} onClick={onJumpToLut}>
+              Als LUT exportieren…
+            </button>
+            {grade.active && (
+              <button type="button" className="mini-chip" style={{ flex: 0.7 }} onClick={onToggleGrade}>
+                Grade aus
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </ModuleAccordion>
   );
 }

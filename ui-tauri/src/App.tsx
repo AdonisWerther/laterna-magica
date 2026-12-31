@@ -461,6 +461,7 @@ export default function App() {
               onRequestPresetThumbs={handleRequestPresetThumbs}
               onRecipeChange={handleRecipeChange}
               onTemporalChange={(temporal) => void api.updateVideoState({ temporal })}
+              onUpdateVideoState={(patch) => void api.updateVideoState(patch)}
               onResetModule={(m) => void api.resetModule(m)}
               onApplyStarterLook={(id) => void api.applyStarterLook(id)}
               onLoadPreset={(id) => void api.loadPreset(id)}
@@ -483,10 +484,13 @@ export default function App() {
                 if (snapshot.recipe.reference_grade.active) void api.clearReferenceGrade();
                 else if (snapshot.selectedMatchIndex !== null) void api.applyMatchCandidate(snapshot.selectedMatchIndex);
               }}
+              onClearRefGrade={() => void api.clearReferenceGrade()}
+              onJumpToLut={() => setExpandedModule("lut")}
               onLoadSecondExp={() => void api.loadSecondExposureDialog()}
               onClearSecondExp={() => void api.clearSecondExposure()}
               onRotate={(dir) => void api.rotate90(dir)}
               onToggleCrop={() => void api.setCropMode(!snapshot.cropMode)}
+              onResetCrop={() => void api.resetCrop()}
               onCropPreset={(aspect, orient) => void api.setCropPreset(aspect, orient)}
               cropOrientation={cropOrientation}
               onFlipCropOrientation={() => setCropOrientation((o) => (o === "landscape" ? "portrait" : "landscape"))}

@@ -132,6 +132,30 @@ export type VhsPhysPreset =
   | "magnet-head"
   | "dimmer";
 export type VhsPhysStandard = "ntsc" | "pal" | "pal60";
+export type VhsTubeKind =
+  | "off"
+  | "plumbicon"
+  | "plumbicon-bias"
+  | "plumbicon-act"
+  | "plumbicon-dbc"
+  | "vidicon"
+  | "newvicon"
+  | "saticon"
+  | "chalnicon";
+
+export interface DiffusionFilterParams {
+  active: boolean;
+  filter_family: "black_pro_mist" | "pro_mist" | "glimmerglass" | "cinebloom" | string;
+  strength: number;
+  spatial_scale: number;
+  halo_warmth: number;
+  core_intensity: number;
+  core_size: number;
+  halo_intensity: number;
+  halo_size: number;
+  bloom_intensity: number;
+  bloom_size: number;
+}
 
 export interface CropParams {
   active: boolean;
@@ -163,19 +187,7 @@ export interface StudioRecipe {
       film_format_mm: number;
       filter_uv: [number, number, number];
       filter_ir: [number, number, number];
-      diffusion_filter: {
-        active: boolean;
-        filter_family: string;
-        strength: number;
-        spatial_scale: number;
-        halo_warmth: number;
-        core_intensity: number;
-        core_size: number;
-        halo_intensity: number;
-        halo_size: number;
-        bloom_intensity: number;
-        bloom_size: number;
-      };
+      diffusion_filter: DiffusionFilterParams;
     };
     enlarger: {
       illuminant: string;
@@ -188,6 +200,7 @@ export interface StudioRecipe {
       m_filter_neutral: number;
       c_filter_neutral: number;
       lens_blur: number;
+      diffusion_filter: DiffusionFilterParams;
       preflash_exposure: number;
       preflash_y_filter_shift: number;
       preflash_m_filter_shift: number;
@@ -225,9 +238,14 @@ export interface StudioRecipe {
         scatter_spatial_scale: number;
         halation_amount: number;
         halation_spatial_scale: number;
+        scatter_core_um: [number, number, number];
+        scatter_tail_um: [number, number, number];
+        scatter_tail_weight: [number, number, number];
         boost_ev: number;
         boost_range: number;
         protect_ev: number;
+        halation_strength: [number, number, number];
+        halation_first_sigma_um: [number, number, number];
         halation_n_bounces: number;
         halation_bounce_decay: number;
         halation_renormalize: boolean;
@@ -238,6 +256,13 @@ export interface StudioRecipe {
         amount: number;
         inhibition_samelayer: number;
         inhibition_interlayer: number;
+        gamma_samelayer_rgb: [number, number, number];
+        gamma_interlayer_r_to_gb: [number, number];
+        gamma_interlayer_g_to_rb: [number, number];
+        gamma_interlayer_b_to_rg: [number, number];
+        diffusion_size_um: number;
+        diffusion_tail_um: number;
+        diffusion_tail_weight: number;
         [k: string]: unknown;
       };
       glare: { active: boolean; percent: number; roughness: number; blur: number };
@@ -249,6 +274,11 @@ export interface StudioRecipe {
       density_curves_morph: {
         active: boolean;
         gamma_factor: number;
+        gamma_factor_fast: number;
+        gamma_factor_slow: number;
+        gamma_factor_red: number;
+        gamma_factor_green: number;
+        gamma_factor_blue: number;
         developer_exhaustion: number;
         [k: string]: unknown;
       };
@@ -465,7 +495,7 @@ export interface AnalogVideoParams {
     preset: VhsPhysPreset;
     standard: VhsPhysStandard;
     seed: number;
-    camera_tube: string;
+    camera_tube: VhsTubeKind;
     extra_toml: string;
   };
 }
@@ -644,7 +674,12 @@ export interface ReferenceMatchReport {
     reference_name: string;
     source_width: number;
     source_height: number;
-    color: { is_monochrome: boolean };
+    color: {
+      is_monochrome: boolean;
+      black_floor?: number;
+      white_ceiling?: number;
+      contrast_spread?: number;
+    };
     sharpness: { sharpness_score: number; bloom_strength: number };
     grain: { grain_rms_luma: number };
     halation: { halation_detected: boolean; halation_strength: number };

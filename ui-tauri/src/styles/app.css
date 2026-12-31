@@ -1119,3 +1119,88 @@
   font-size: 14.5px;
   font-weight: 600;
 }
+
+/* Enthusiast insider control helpers */
+.rgb-group-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgba(236, 239, 244, 0.52);
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+.info-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.info-badge {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.065);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: rgba(236, 239, 244, 0.82);
+  white-space: nowrap;
+}
+
+.info-badge.is-accent {
+  background: rgba(var(--m-rgb, 230, 169, 74), 0.16);
+  border-color: rgba(var(--m-rgb, 230, 169, 74), 0.45);
+  color: #f6f8fc;
+}
+
+.active-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(142, 214, 72, 0.12);
+  border: 1px solid rgba(142, 214, 72, 0.4);
+  font-size: 10.5px;
+  color: #e6f5d6;
+}
+
+.code-textarea {
+  width: 100%;
+  min-height: 54px;
+  resize: vertical;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(0, 0, 0, 0.36);
+  color: #dce4f5;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.38;
+  outline: none;
+}
+
+.code-textarea:focus {
+  border-color: rgba(var(--m-rgb, 96, 134, 248), 0.65);
+}
+
+.color-swatch-chip {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  padding: 0;
+  cursor: pointer;
+}
+
+.color-swatch-chip.is-active {
+  outline: 2px solid rgb(var(--m-rgb, 44, 198, 238));
+  outline-offset: 1px;
+}
+
+.de-gel-label {
+  font-size: 10px;
+  color: rgba(236, 239, 244, 0.62);
+}

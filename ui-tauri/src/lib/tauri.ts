@@ -99,12 +99,15 @@ export const api = {
     trimIn?: number;
     trimOut?: number | null;
     temporal?: TemporalParams;
+    previewMaxDim?: number;
+    outputMaxDim?: number | null;
     codec?: string;
     crf?: number;
     encoderPreset?: string;
     audioCopy?: boolean;
     parallelEncode?: boolean;
     useHardwareEncoder?: boolean;
+    overwrite?: boolean;
     loopEnabled?: boolean;
   }) => invoke<void>("update_video_state", payload),
   videoTogglePlayback: () => invoke<void>("video_toggle_playback"),

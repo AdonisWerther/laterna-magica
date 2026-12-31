@@ -22,6 +22,30 @@ const CATEGORIES: { id: string; label: string; fb: string }[] = [
   { id: "bw", label: "film.cat_bw", fb: "S/W" },
 ];
 
+const METERING_METHODS: { value: string; label: string }[] = [
+  { value: "center_weighted", label: "Mittenbetont" },
+  { value: "matrix", label: "Matrix" },
+  { value: "multi_zone", label: "Mehrfeld (Multi-Zone)" },
+  { value: "highlight_weighted", label: "Lichterbetont" },
+  { value: "partial", label: "Selektiv (Partial)" },
+  { value: "median", label: "Median" },
+  { value: "average", label: "Integral (Average)" },
+];
+
+const ENLARGER_ILLUMINANTS: { value: string; label: string }[] = [
+  { value: "TH-KG3", label: "TH-KG3 (Halogen + Wärmeschutz)" },
+  { value: "D50", label: "D50 (Grafik / Tageslicht warm)" },
+  { value: "D55", label: "D55 (Tageslicht neutral)" },
+  { value: "D65", label: "D65 (Normlicht kühl)" },
+];
+
+const DIFFUSION_FAMILIES = [
+  { value: "black_pro_mist", label: "Black Pro-Mist" },
+  { value: "pro_mist", label: "Pro-Mist" },
+  { value: "glimmerglass", label: "Glimmerglass" },
+  { value: "cinebloom", label: "CineBloom" },
+];
+
 interface FilmModuleProps {
   expanded: boolean;
   onToggleExpand: () => void;
@@ -37,6 +61,7 @@ interface FilmModuleProps {
   onApplyStarterLook: (id: string) => void;
   onLoadPreset: (id: string) => void;
   onSavePreset: (name: string) => void;
+  onClearRefGrade: () => void;
   t: Translator;
 }
 
@@ -55,6 +80,7 @@ export function FilmModule({
   onApplyStarterLook,
   onLoadPreset,
   onSavePreset,
+  onClearRefGrade,
   t,
 }: FilmModuleProps) {
   const [cat, setCat] = useState("all");
@@ -70,15 +96,25 @@ export function FilmModule({
     }
   }, [darkroomOpen, snapshot.activeSessionId, onRequestPresetThumbs]);
 
+  const recipe = snapshot.recipe;
+  const activeThumbGen = snapshot.filmThumbGens[recipe.film_profile];
+
+  const activeFilm = useMemo(
+    () => snapshot.filmCatalog.find((f) => f.id === recipe.film_profile) ?? null,
+    [snapshot.filmCatalog, recipe.film_profile]
+  );
+
+  const activePrint = useMemo(
+    () => (recipe.print_profile ? snapshot.printCatalog.find((p) => p.id === recipe.print_profile) ?? null : null),
+    [snapshot.printCatalog, recipe.print_profile]
+  );
+
   const filteredPapers = useMemo(() => {
     const pq = paperQuery.trim().toLowerCase();
     return snapshot.printCatalog.filter(
       (p) => !pq || p.display_name.toLowerCase().includes(pq) || p.id.toLowerCase().includes(pq)
     );
   }, [snapshot.printCatalog, paperQuery]);
-
-  const recipe = snapshot.recipe;
-  const activeThumbGen = snapshot.filmThumbGens[recipe.film_profile];
 
   const FLAGSHIP_ORDER = useMemo(
     () => [
@@ -115,27 +151,29 @@ export function FilmModule({
     });
   }, [snapshot.filmCatalog, cat, query, showApprox, FLAGSHIP_ORDER]);
 
-  const formatIdx = useMemo(() => {
-    if (!filmFormats.length) return 0;
-    let best = 0;
-    let bestDist = Infinity;
-    filmFormats.forEach((f, i) => {
-      const d = Math.abs(f.width_mm - recipe.runtime.camera.film_format_mm);
-      if (d < bestDist) {
-        bestDist = d;
-        best = i;
-      }
-    });
-    return best;
-  }, [filmFormats, recipe.runtime.camera.film_format_mm]);
-
-  const currentFormat = filmFormats[formatIdx];
-
   const updateRecipe = (fn: (r: StudioRecipe) => void, commit = false) => {
     const next: StudioRecipe = structuredClone(recipe);
     fn(next);
     onRecipeChange(next, commit);
   };
+
+  const enl = recipe.runtime.enlarger;
+  const ediff = enl.diffusion_filter ?? {
+    active: false,
+    filter_family: "black_pro_mist",
+    strength: 0.5,
+    spatial_scale: 1.0,
+    halo_warmth: 0.0,
+    core_intensity: 1.0,
+    core_size: 1.0,
+    halo_intensity: 1.0,
+    halo_size: 1.0,
+    bloom_intensity: 1.0,
+    bloom_size: 1.0,
+  };
+  const morph = recipe.runtime.print_render.density_curves_morph;
+  const dir = recipe.runtime.film_render.dir_couplers;
+  const dirSameRgb = dir.gamma_samelayer_rgb ?? [0.341, 0.324, 0.273];
 
   const collapsedPreview = !expanded && recipe.film_active ? (
     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -164,7 +202,19 @@ export function FilmModule({
       onReset={onReset}
       collapsedRight={collapsedPreview}
     >
-      {/* Category underline tabs with | separators (sheet2) */}
+      {/* Active Reference Grade banner */}
+      {recipe.reference_grade.active && (
+        <div className="active-banner">
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            Referenz-Grade: {recipe.reference_grade.reference_name || "Match"}
+          </span>
+          <button type="button" className="mini-chip" onClick={onClearRefGrade}>
+            Aus
+          </button>
+        </div>
+      )}
+
+      {/* Category underline tabs */}
       <div className="cat-tabs">
         {CATEGORIES.map((c, idx) => (
           <div key={c.id} className="cat-tab-wrap">
@@ -206,7 +256,7 @@ export function FilmModule({
         </button>
       </div>
 
-      {/* 3-column live film preview tiles (sheet1 / sheet2) */}
+      {/* 3-column live film preview tiles */}
       <div className="film-grid thin-scroll">
         <button
           type="button"
@@ -257,77 +307,171 @@ export function FilmModule({
         })}
       </div>
 
-      {/* Primary 1-row sliders matching sheet1 */}
+      {/* Active film stock technical badges */}
+      {recipe.film_active && activeFilm && (
+        <div className="info-badge-row">
+          <span className="info-badge is-accent">{activeFilm.display_name}</span>
+          {activeFilm.is_positive && <span className="info-badge">Dia / Positiv</span>}
+          {activeFilm.is_bw && <span className="info-badge">S/W Emulsion</span>}
+          {activeFilm.antihalation && activeFilm.antihalation !== "unknown" && (
+            <span className="info-badge">AH: {activeFilm.antihalation}</span>
+          )}
+          {activeFilm.is_approximate && <span className="info-badge">≈ Approximiert</span>}
+        </div>
+      )}
+
+      {/* B&W Development Time selector */}
+      {recipe.film_active && activeFilm && activeFilm.development_times.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+          <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+            {t("film.dev_time", "S/W-Entwicklungszeit")}
+          </span>
+          <select
+            className="glass-select"
+            value={recipe.runtime.film_render.development_time ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value;
+              updateRecipe((r) => {
+                r.runtime.film_render.development_time = raw === "" ? null : parseFloat(raw);
+              }, true);
+            }}
+          >
+            <option value="">Standard (Mitte)</option>
+            {activeFilm.development_times.map((dt) => (
+              <option key={dt} value={dt}>
+                {dt} min
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {/* Full Camera Exposure, Metering & Push/Pull */}
       <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 2 }}>
         <SliderRow
-          label={t("film.exposure", "Belichtung")}
+          label={t("film.exposure", "Belichtung (EV)")}
           value={recipe.runtime.camera.exposure_compensation_ev}
-          min={-3}
-          max={3}
+          min={-4.0}
+          max={4.0}
           step={0.05}
           defaultValue={0}
-          format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`}
+          format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} EV`}
           onChange={(v) => updateRecipe((r) => { r.runtime.camera.exposure_compensation_ev = v; })}
           onCommit={(v) => updateRecipe((r) => { r.runtime.camera.exposure_compensation_ev = v; }, true)}
         />
-        {filmFormats.length > 0 && (
-          <SliderRow
-            label={t("film.format", "Format")}
-            value={formatIdx}
-            min={0}
-            max={filmFormats.length - 1}
-            step={1}
-            defaultValue={Math.max(0, filmFormats.findIndex((f) => f.id === "35mm"))}
-            format={() => currentFormat?.short_label ?? `${Math.round(recipe.runtime.camera.film_format_mm)}mm`}
-            onChange={(i) => {
-              const p = filmFormats[Math.round(i)];
-              if (p) {
-                updateRecipe((r) => {
-                  r.runtime.camera.film_format_mm = p.width_mm;
-                  if (p.recommended_lens_blur_um > 0) {
-                    r.runtime.camera.lens_blur_um = p.recommended_lens_blur_um;
-                  }
-                });
-              }
-            }}
-            onCommit={(i) => {
-              const p = filmFormats[Math.round(i)];
-              if (p) {
-                updateRecipe((r) => { r.runtime.camera.film_format_mm = p.width_mm; }, true);
-              }
-            }}
-          />
-        )}
-        <SliderRow
-          label="Push / Pull"
-          value={recipe.runtime.film_render.density_curve_gamma}
-          min={0.65}
-          max={1.45}
-          step={0.01}
-          defaultValue={1.0}
-          format={(v) => {
-            const diff = v - 1.0;
-            return Math.abs(diff) < 0.005 ? "0" : `${diff > 0 ? "+" : ""}${diff.toFixed(2)}`;
-          }}
-          onChange={(v) => updateRecipe((r) => { r.runtime.film_render.density_curve_gamma = v; })}
-          onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.density_curve_gamma = v; }, true)}
-        />
-      </div>
-
-      {/* Collapsible Darkroom / Paper / DIR */}
-      <SubSection title={t("film.section_darkroom", "Dunkelkammer & Papier")} onOpenChange={setDarkroomOpen}>
         <ToggleRow
-          label={t("film.auto_exposure", "Auto-Belichtung")}
+          label={t("film.auto_exposure", "Kamera-Belichtungsmesser (Auto-EV)")}
           checked={recipe.runtime.camera.auto_exposure}
           small
           onChange={(v) => updateRecipe((r) => { r.runtime.camera.auto_exposure = v; }, true)}
         />
-        <ToggleRow
-          label={t("film.direct_scan", "Direktscan (Negativ)")}
-          checked={recipe.scan_film}
-          small
-          onChange={(v) => updateRecipe((r) => { r.scan_film = v; }, true)}
+        {recipe.runtime.camera.auto_exposure && (
+          <select
+            className="glass-select"
+            value={recipe.runtime.camera.auto_exposure_method}
+            onChange={(e) =>
+              updateRecipe((r) => { r.runtime.camera.auto_exposure_method = e.target.value; }, true)
+            }
+          >
+            {METERING_METHODS.map((m) => (
+              <option key={m.value} value={m.value}>Messmethode: {m.label}</option>
+            ))}
+          </select>
+        )}
+        <SliderRow
+          label="Push / Pull (Gamma)"
+          value={recipe.runtime.film_render.density_curve_gamma}
+          min={0.5}
+          max={1.8}
+          step={0.01}
+          defaultValue={1.0}
+          format={(v) => `${v.toFixed(2)}×`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.film_render.density_curve_gamma = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.density_curve_gamma = v; }, true)}
         />
+
+        {/* Physical Film Formats: quick pills + exact mm slider */}
+        <span className="rgb-group-label">{t("film.format", "Filmformat (mm)")}</span>
+        {filmFormats.length > 0 && (
+          <div className="chip-row">
+            {filmFormats.map((p) => {
+              const isAct = Math.abs(p.width_mm - recipe.runtime.camera.film_format_mm) < 0.6;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`mini-chip ${isAct ? "is-active" : ""}`}
+                  title={p.description}
+                  onClick={() =>
+                    updateRecipe((r) => {
+                      r.runtime.camera.film_format_mm = p.width_mm;
+                      if (p.recommended_lens_blur_um > 0) {
+                        r.runtime.camera.lens_blur_um = p.recommended_lens_blur_um;
+                      }
+                      if (p.width_mm <= 18) {
+                        r.runtime.scanner.unsharp_mask = [0.55, 0.25];
+                      }
+                    }, true)
+                  }
+                >
+                  {p.short_label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        <SliderRow
+          label={t("film.format_mm", "Bildbreite")}
+          value={recipe.runtime.camera.film_format_mm}
+          min={4.5}
+          max={240.0}
+          step={0.5}
+          defaultValue={35.0}
+          format={(v) => `${v.toFixed(1)} mm`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.camera.film_format_mm = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.camera.film_format_mm = v; }, true)}
+        />
+      </div>
+
+      {/* 1. Dunkelkammer, Vergrößerer & Fotopapier */}
+      <SubSection
+        title={t("film.section_darkroom", "Dunkelkammer, Vergrößerer & Fotopapier")}
+        onOpenChange={setDarkroomOpen}
+      >
+        {activeFilm?.is_positive ? (
+          <ToggleRow
+            label={t("film.force_print_pos", "Dia auf Fotopapier vergrößern")}
+            checked={recipe.force_print_positive}
+            small
+            onChange={(v) => updateRecipe((r) => { r.force_print_positive = v; if (v) r.scan_film = false; }, true)}
+          />
+        ) : (
+          <>
+            <ToggleRow
+              label={t("film.direct_scan", "Direktscan (Film ohne Papier)")}
+              checked={recipe.scan_film}
+              small
+              onChange={(v) =>
+                updateRecipe((r) => {
+                  r.scan_film = v;
+                  if (v) r.direct_negative_scan = false;
+                }, true)
+              }
+            />
+            <ToggleRow
+              label={t("film.direct_neg_scan", "Negativ-Scan direkt invertieren")}
+              checked={recipe.direct_negative_scan}
+              small
+              onChange={(v) =>
+                updateRecipe((r) => {
+                  r.direct_negative_scan = v;
+                  if (v) r.scan_film = false;
+                }, true)
+              }
+            />
+          </>
+        )}
+
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{t("film.paper_profile", "Fotopapier")}</span>
           <div className="search-input-wrap">
@@ -386,9 +530,227 @@ export function FilmModule({
             })}
           </div>
         </div>
+
+        {activePrint && activePrint.development_times.length > 0 && (
+          <select
+            className="glass-select"
+            value={recipe.runtime.print_render.development_time ?? ""}
+            onChange={(e) => {
+              const raw = e.target.value;
+              updateRecipe((r) => {
+                r.runtime.print_render.development_time = raw === "" ? null : parseFloat(raw);
+              }, true);
+            }}
+          >
+            <option value="">Papier-Entwicklungszeit: Standard</option>
+            {activePrint.development_times.map((dt) => (
+              <option key={dt} value={dt}>{dt} min</option>
+            ))}
+          </select>
+        )}
+
+        <span className="rgb-group-label">{t("film.enlarger_group", "Vergrößerer & Farbmischkopf (Dichroit)")}</span>
+        <select
+          className="glass-select"
+          value={enl.illuminant}
+          onChange={(e) => updateRecipe((r) => { r.runtime.enlarger.illuminant = e.target.value; }, true)}
+        >
+          {ENLARGER_ILLUMINANTS.map((il) => (
+            <option key={il.value} value={il.value}>Lampe: {il.label}</option>
+          ))}
+        </select>
+        <SliderRow
+          label={t("film.print_exp", "Print-Belichtung")}
+          value={enl.print_exposure}
+          min={0.3}
+          max={2.5}
+          step={0.01}
+          defaultValue={1.0}
+          format={(v) => `${v.toFixed(2)}×`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.print_exposure = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.print_exposure = v; }, true)}
+        />
+        <ToggleRow
+          label="Belichtungskompensation"
+          checked={enl.print_exposure_compensation}
+          small
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.print_exposure_compensation = v; }, true)}
+        />
+        <ToggleRow
+          label="Print-Belichtung normieren"
+          checked={enl.normalize_print_exposure}
+          small
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.normalize_print_exposure = v; }, true)}
+        />
+        <SliderRow
+          label={t("film.y_filter", "Gelbfilter (Y-Shift)")}
+          value={enl.y_filter_shift}
+          min={-40}
+          max={40}
+          step={0.5}
+          defaultValue={0}
+          format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} CC`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.y_filter_shift = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.y_filter_shift = v; }, true)}
+        />
+        <SliderRow
+          label={t("film.m_filter", "Magentafilter (M-Shift)")}
+          value={enl.m_filter_shift}
+          min={-40}
+          max={40}
+          step={0.5}
+          defaultValue={0}
+          format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} CC`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.m_filter_shift = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.m_filter_shift = v; }, true)}
+        />
+        <SliderRow
+          label="Neutral Y"
+          value={enl.y_filter_neutral}
+          min={0}
+          max={130}
+          step={1}
+          defaultValue={55}
+          format={(v) => `${Math.round(v)}`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.y_filter_neutral = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.y_filter_neutral = v; }, true)}
+        />
+        <SliderRow
+          label="Neutral M"
+          value={enl.m_filter_neutral}
+          min={0}
+          max={130}
+          step={1}
+          defaultValue={65}
+          format={(v) => `${Math.round(v)}`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.m_filter_neutral = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.m_filter_neutral = v; }, true)}
+        />
+        <SliderRow
+          label="Neutral C"
+          value={enl.c_filter_neutral}
+          min={0}
+          max={130}
+          step={1}
+          defaultValue={0}
+          format={(v) => `${Math.round(v)}`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.c_filter_neutral = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.c_filter_neutral = v; }, true)}
+        />
+        <SliderRow
+          label={t("film.enlarger_blur", "Vergrößerer-Optik")}
+          value={enl.lens_blur}
+          min={0}
+          max={3.0}
+          step={0.05}
+          defaultValue={0}
+          format={(v) => `${v.toFixed(2)} px`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.lens_blur = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.lens_blur = v; }, true)}
+        />
+
+        <span className="rgb-group-label">{t("film.preflash_group", "Vorbelichtung (Pre-Flash) & Diffusion")}</span>
+        <SliderRow
+          label="Pre-Flash Stärke"
+          value={enl.preflash_exposure}
+          min={0}
+          max={0.25}
+          step={0.002}
+          defaultValue={0}
+          format={(v) => v.toFixed(3)}
+          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.preflash_exposure = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.preflash_exposure = v; }, true)}
+        />
+        {enl.preflash_exposure > 0.001 && (
+          <>
+            <SliderRow
+              label="Pre-Flash Y-Shift"
+              value={enl.preflash_y_filter_shift}
+              min={-30}
+              max={30}
+              step={0.5}
+              defaultValue={0}
+              format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} CC`}
+              onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.preflash_y_filter_shift = v; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.preflash_y_filter_shift = v; }, true)}
+            />
+            <SliderRow
+              label="Pre-Flash M-Shift"
+              value={enl.preflash_m_filter_shift}
+              min={-30}
+              max={30}
+              step={0.5}
+              defaultValue={0}
+              format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)} CC`}
+              onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.preflash_m_filter_shift = v; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.preflash_m_filter_shift = v; }, true)}
+            />
+          </>
+        )}
+        <ToggleRow
+          label="Black-Bloom (Vergrößerer-Diff.)"
+          checked={ediff.active}
+          small
+          onChange={(v) =>
+            updateRecipe((r) => {
+              r.runtime.enlarger.diffusion_filter = { ...ediff, active: v };
+            }, true)
+          }
+        />
+        {ediff.active && (
+          <>
+            <select
+              className="glass-select"
+              value={ediff.filter_family}
+              onChange={(e) =>
+                updateRecipe((r) => {
+                  r.runtime.enlarger.diffusion_filter = { ...ediff, filter_family: e.target.value };
+                }, true)
+              }
+            >
+              {DIFFUSION_FAMILIES.map((f) => (
+                <option key={f.value} value={f.value}>{f.label}</option>
+              ))}
+            </select>
+            <SliderRow
+              label="Diffusion Stärke"
+              value={ediff.strength}
+              min={0.05}
+              max={2.0}
+              step={0.05}
+              defaultValue={0.5}
+              format={(v) => v.toFixed(2)}
+              onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.diffusion_filter = { ...ediff, strength: v }; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.diffusion_filter = { ...ediff, strength: v }; }, true)}
+            />
+            <SliderRow
+              label="Diffusion Skala"
+              value={ediff.spatial_scale}
+              min={0.3}
+              max={2.5}
+              step={0.05}
+              defaultValue={1.0}
+              format={(v) => `${v.toFixed(2)}×`}
+              onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.diffusion_filter = { ...ediff, spatial_scale: v }; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.diffusion_filter = { ...ediff, spatial_scale: v }; }, true)}
+            />
+            <SliderRow
+              label="Halo-Wärme"
+              value={ediff.halo_warmth}
+              min={-1.0}
+              max={1.5}
+              step={0.05}
+              defaultValue={0}
+              format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}`}
+              onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.diffusion_filter = { ...ediff, halo_warmth: v }; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.diffusion_filter = { ...ediff, halo_warmth: v }; }, true)}
+            />
+          </>
+        )}
+
         {toningPresets.length > 0 && (
           <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 2 }}>
-            <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{t("film.toning", "Dunkelkammer-Tonung")}</span>
+            <span className="rgb-group-label">{t("film.toning", "Dunkelkammer-Tonung (RGB-Gain)")}</span>
             <div className="chip-row">
               {toningPresets.map((tp) => {
                 const active = tp.id === "off"
@@ -416,74 +778,212 @@ export function FilmModule({
               })}
             </div>
             {recipe.darkroom_toning.active && (
-              <SliderRow
-                label={t("lut.strength", "Stärke")}
-                value={recipe.darkroom_toning.strength * 100}
-                min={0}
-                max={100}
-                step={1}
-                defaultValue={65}
-                format={(v) => `${Math.round(v)}%`}
-                onChange={(v) => updateRecipe((r) => { r.darkroom_toning.strength = v / 100; })}
-                onCommit={(v) => updateRecipe((r) => { r.darkroom_toning.strength = v / 100; }, true)}
-              />
+              <>
+                <SliderRow
+                  label={t("lut.strength", "Stärke")}
+                  value={recipe.darkroom_toning.strength * 100}
+                  min={0}
+                  max={100}
+                  step={1}
+                  defaultValue={65}
+                  format={(v) => `${Math.round(v)}%`}
+                  onChange={(v) => updateRecipe((r) => { r.darkroom_toning.strength = v / 100; })}
+                  onCommit={(v) => updateRecipe((r) => { r.darkroom_toning.strength = v / 100; }, true)}
+                />
+                <span style={{ fontSize: 10, color: "var(--text-muted)" }}>Schatten-Tönung (R / G / B Gain)</span>
+                {(["R", "G", "B"] as const).map((ch, idx) => (
+                  <SliderRow
+                    key={`st-${ch}`}
+                    label={`Schatten ${ch}`}
+                    value={recipe.darkroom_toning.shadow_tint[idx]}
+                    min={0.1}
+                    max={1.4}
+                    step={0.01}
+                    defaultValue={1.0}
+                    format={(v) => v.toFixed(2)}
+                    onChange={(v) => updateRecipe((r) => { r.darkroom_toning.shadow_tint[idx] = v; r.darkroom_toning.preset_id = "custom"; })}
+                    onCommit={(v) => updateRecipe((r) => { r.darkroom_toning.shadow_tint[idx] = v; r.darkroom_toning.preset_id = "custom"; }, true)}
+                  />
+                ))}
+                <span style={{ fontSize: 10, color: "var(--text-muted)" }}>Lichter-Tönung (R / G / B Gain)</span>
+                {(["R", "G", "B"] as const).map((ch, idx) => (
+                  <SliderRow
+                    key={`ht-${ch}`}
+                    label={`Lichter ${ch}`}
+                    value={recipe.darkroom_toning.highlight_tint[idx]}
+                    min={0.1}
+                    max={1.4}
+                    step={0.01}
+                    defaultValue={1.0}
+                    format={(v) => v.toFixed(2)}
+                    onChange={(v) => updateRecipe((r) => { r.darkroom_toning.highlight_tint[idx] = v; r.darkroom_toning.preset_id = "custom"; })}
+                    onCommit={(v) => updateRecipe((r) => { r.darkroom_toning.highlight_tint[idx] = v; r.darkroom_toning.preset_id = "custom"; }, true)}
+                  />
+                ))}
+              </>
             )}
           </div>
         )}
+      </SubSection>
+
+      {/* 2. Papier-Gradation & Entwickler-Erschöpfung */}
+      <SubSection title={t("film.section_morph", "Papier-Gradation & Entwickler-Erschöpfung")}>
         <SliderRow
-          label={t("film.print_exp", "Print-Bel.")}
-          value={recipe.runtime.enlarger.print_exposure}
-          min={0.3}
-          max={2.2}
-          step={0.02}
+          label="Papier-Gamma"
+          value={recipe.runtime.print_render.density_curve_gamma}
+          min={0.5}
+          max={1.8}
+          step={0.01}
           defaultValue={1.0}
-          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.print_exposure = v; })}
-          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.print_exposure = v; }, true)}
-        />
-        <SliderRow
-          label={t("film.y_filter", "Gelbfilter (Y)")}
-          value={recipe.runtime.enlarger.y_filter_shift}
-          min={-40}
-          max={40}
-          step={1}
-          defaultValue={0}
-          format={(v) => `${v >= 0 ? "+" : ""}${Math.round(v)}`}
-          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.y_filter_shift = v; })}
-          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.y_filter_shift = v; }, true)}
-        />
-        <SliderRow
-          label={t("film.m_filter", "Magentafilter (M)")}
-          value={recipe.runtime.enlarger.m_filter_shift}
-          min={-40}
-          max={40}
-          step={1}
-          defaultValue={0}
-          format={(v) => `${v >= 0 ? "+" : ""}${Math.round(v)}`}
-          onChange={(v) => updateRecipe((r) => { r.runtime.enlarger.m_filter_shift = v; })}
-          onCommit={(v) => updateRecipe((r) => { r.runtime.enlarger.m_filter_shift = v; }, true)}
+          format={(v) => `${v.toFixed(2)}×`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curve_gamma = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.print_render.density_curve_gamma = v; }, true)}
         />
         <ToggleRow
-          label={t("film.dir_couplers", "DIR-Kuppler")}
-          checked={recipe.runtime.film_render.dir_couplers.active}
+          label="Kurven-Morph aktiv"
+          checked={morph.active}
+          small
+          onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.active = v; }, true)}
+        />
+        {morph.active && (
+          <>
+            <SliderRow
+              label="Gesamt-Gradation"
+              value={morph.gamma_factor}
+              min={0.5}
+              max={1.8}
+              step={0.01}
+              defaultValue={1.0}
+              format={(v) => `${v.toFixed(2)}×`}
+              onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor = v; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor = v; }, true)}
+            />
+            <SliderRow
+              label="Fast-Schicht (Schatten)"
+              value={morph.gamma_factor_fast ?? 1.0}
+              min={0.5}
+              max={1.8}
+              step={0.01}
+              defaultValue={1.0}
+              format={(v) => `${v.toFixed(2)}×`}
+              onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_fast = v; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_fast = v; }, true)}
+            />
+            <SliderRow
+              label="Slow-Schicht (Lichter)"
+              value={morph.gamma_factor_slow ?? 1.0}
+              min={0.5}
+              max={1.8}
+              step={0.01}
+              defaultValue={1.0}
+              format={(v) => `${v.toFixed(2)}×`}
+              onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_slow = v; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_slow = v; }, true)}
+            />
+            <SliderRow
+              label="Entwickler-Erschöpf."
+              value={morph.developer_exhaustion}
+              min={0}
+              max={1.0}
+              step={0.01}
+              defaultValue={0}
+              format={(v) => `${Math.round(v * 100)}%`}
+              onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.developer_exhaustion = v; })}
+              onCommit={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.developer_exhaustion = v; }, true)}
+            />
+            <span className="rgb-group-label">RGB-Farbkontrast</span>
+            <SliderRow label="Gamma Rot" value={morph.gamma_factor_red ?? 1.0} min={0.6} max={1.5} step={0.01} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_red = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_red = v; }, true)} />
+            <SliderRow label="Gamma Grün" value={morph.gamma_factor_green ?? 1.0} min={0.6} max={1.5} step={0.01} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_green = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_green = v; }, true)} />
+            <SliderRow label="Gamma Blau" value={morph.gamma_factor_blue ?? 1.0} min={0.6} max={1.5} step={0.01} defaultValue={1.0} format={(v) => `${v.toFixed(2)}×`} onChange={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_blue = v; })} onCommit={(v) => updateRecipe((r) => { r.runtime.print_render.density_curves_morph.gamma_factor_blue = v; }, true)} />
+          </>
+        )}
+      </SubSection>
+
+      {/* 3. Chemische DIR-Kuppler */}
+      <SubSection title={t("film.section_dir", "Chemische DIR-Kuppler")}>
+        <ToggleRow
+          label={t("film.dir_couplers", "DIR-Kuppler aktiv")}
+          checked={dir.active}
           small
           onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.active = v; }, true)}
         />
         <SliderRow
-          label={t("film.dir_amount", "DIR-Stärke")}
-          value={recipe.runtime.film_render.dir_couplers.amount}
+          label={t("film.dir_amount", "Gesamtstärke")}
+          value={dir.amount}
           min={0}
-          max={2}
+          max={2.5}
           step={0.05}
           defaultValue={1.0}
+          format={(v) => `${v.toFixed(2)}×`}
           onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.amount = v; })}
           onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.amount = v; }, true)}
         />
+        <SliderRow
+          label="Zwischenschicht-Hem."
+          value={dir.inhibition_interlayer}
+          min={0}
+          max={2.5}
+          step={0.05}
+          defaultValue={1.0}
+          format={(v) => `${v.toFixed(2)}×`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.inhibition_interlayer = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.inhibition_interlayer = v; }, true)}
+        />
+        <SliderRow
+          label="Eigenschicht-Hem."
+          value={dir.inhibition_samelayer}
+          min={0}
+          max={2.5}
+          step={0.05}
+          defaultValue={1.0}
+          format={(v) => `${v.toFixed(2)}×`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.inhibition_samelayer = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.inhibition_samelayer = v; }, true)}
+        />
+        <SliderRow
+          label="Diffusions-Radius"
+          value={dir.diffusion_size_um ?? 20.0}
+          min={2}
+          max={80}
+          step={1}
+          defaultValue={20}
+          format={(v) => `${Math.round(v)} µm`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.diffusion_size_um = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.diffusion_size_um = v; }, true)}
+        />
+        <SliderRow
+          label="Diffusions-Tail"
+          value={dir.diffusion_tail_um ?? 200.0}
+          min={20}
+          max={400}
+          step={5}
+          defaultValue={200}
+          format={(v) => `${Math.round(v)} µm`}
+          onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.diffusion_tail_um = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.diffusion_tail_um = v; }, true)}
+        />
+        <SliderRow
+          label="Tail-Gewichtung"
+          value={dir.diffusion_tail_weight ?? 0.06}
+          min={0}
+          max={0.5}
+          step={0.01}
+          defaultValue={0.06}
+          format={(v) => v.toFixed(2)}
+          onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.diffusion_tail_weight = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.diffusion_tail_weight = v; }, true)}
+        />
+        <span className="rgb-group-label">Eigenschicht-Gamma (R / G / B)</span>
+        <SliderRow label="Same-Layer R" value={dirSameRgb[0]} min={0} max={1.0} step={0.005} defaultValue={0.341} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.gamma_samelayer_rgb = [v, dirSameRgb[1], dirSameRgb[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.gamma_samelayer_rgb = [v, dirSameRgb[1], dirSameRgb[2]]; }, true)} />
+        <SliderRow label="Same-Layer G" value={dirSameRgb[1]} min={0} max={1.0} step={0.005} defaultValue={0.324} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.gamma_samelayer_rgb = [dirSameRgb[0], v, dirSameRgb[2]]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.gamma_samelayer_rgb = [dirSameRgb[0], v, dirSameRgb[2]]; }, true)} />
+        <SliderRow label="Same-Layer B" value={dirSameRgb[2]} min={0} max={1.0} step={0.005} defaultValue={0.273} format={(v) => v.toFixed(3)} onChange={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.gamma_samelayer_rgb = [dirSameRgb[0], dirSameRgb[1], v]; })} onCommit={(v) => updateRecipe((r) => { r.runtime.film_render.dir_couplers.gamma_samelayer_rgb = [dirSameRgb[0], dirSameRgb[1], v]; }, true)} />
       </SubSection>
 
+      {/* 4. Starter-Looks (ALL) & Eigene Presets */}
       <SubSection title={t("film.section_looks", "Starter-Looks & Presets")}>
         <div className="chip-row">
-          {starterLooks.slice(0, 8).map((lk) => (
-            <button key={lk.id} type="button" className="mini-chip" onClick={() => onApplyStarterLook(lk.id)}>
+          {starterLooks.map((lk) => (
+            <button key={lk.id} type="button" className="mini-chip" title={lk.description ?? lk.subtitle} onClick={() => onApplyStarterLook(lk.id)}>
               {lk.label}
             </button>
           ))}

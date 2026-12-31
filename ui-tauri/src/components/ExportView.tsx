@@ -38,6 +38,8 @@ const VIDEO_CODECS: { value: string; label: string }[] = [
   { value: "libwebp_anim", label: "WebP (Animiert)" },
 ];
 
+const ENCODER_PRESETS = ["ultrafast", "veryfast", "fast", "medium", "slow", "slower"];
+
 interface ExportViewProps {
   snapshot: UiSnapshot;
   onRecipeChange: (next: StudioRecipe, commit?: boolean) => void;
@@ -45,9 +47,11 @@ interface ExportViewProps {
     codec?: string;
     crf?: number;
     encoderPreset?: string;
+    outputMaxDim?: number | null;
     audioCopy?: boolean;
     parallelEncode?: boolean;
     useHardwareEncoder?: boolean;
+    overwrite?: boolean;
   }) => void;
   onExportActive: () => void;
   onExportBatch: () => void;
@@ -208,13 +212,36 @@ export function ExportView({
             <SliderRow
               label="CRF"
               value={v.crf}
-              min={10}
-              max={35}
+              min={0}
+              max={51}
               step={1}
               defaultValue={18}
               format={(x) => String(Math.round(x))}
               rgb="108, 122, 245"
               onChange={(x) => onVideoExportConfig({ crf: Math.round(x) })}
+            />
+            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+              <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>Encoder-Preset</span>
+              <select
+                className="glass-select"
+                value={v.encoderPreset}
+                onChange={(e) => onVideoExportConfig({ encoderPreset: e.target.value })}
+              >
+                {ENCODER_PRESETS.map((ep) => (
+                  <option key={ep} value={ep}>{ep}</option>
+                ))}
+              </select>
+            </div>
+            <SliderRow
+              label="Max. Auflösung"
+              value={v.outputMaxDim ?? 0}
+              min={0}
+              max={4320}
+              step={64}
+              defaultValue={0}
+              format={(x) => (Math.round(x) === 0 ? "Original" : `${Math.round(x)} px`)}
+              rgb="108, 122, 245"
+              onChange={(x) => onVideoExportConfig({ outputMaxDim: Math.round(x) === 0 ? null : Math.round(x) })}
             />
             <ToggleRow
               label={t("export.audio_copy", "Audio übernehmen")}
@@ -227,6 +254,12 @@ export function ExportView({
               checked={v.parallelEncode}
               rgb="108, 122, 245"
               onChange={(parallelEncode) => onVideoExportConfig({ parallelEncode })}
+            />
+            <ToggleRow
+              label="Datei überschreiben"
+              checked={v.overwrite}
+              rgb="108, 122, 245"
+              onChange={(overwrite) => onVideoExportConfig({ overwrite })}
             />
           </>
         )}

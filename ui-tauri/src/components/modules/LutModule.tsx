@@ -89,6 +89,27 @@ export function LutModule({
         onChange={(m) => updateRecipe((r) => { r.mode = m; }, true)}
       />
 
+      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+        <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+          Eingangsfarbraum (Override){snapshot.detectedIcc ? ` · ICC: ${snapshot.detectedIcc}` : ""}
+        </span>
+        <select
+          className="glass-select"
+          value={recipe.input_color_space_override ?? ""}
+          onChange={(e) =>
+            updateRecipe((r) => {
+              r.input_color_space_override =
+                e.target.value === "" ? null : (e.target.value as WorkingColorSpace);
+            }, true)
+          }
+        >
+          <option value="">Auto (ICC / Standard)</option>
+          <option value="adobe_rgb">Adobe RGB (1998)</option>
+          <option value="display_p3">Display P3</option>
+          <option value="srgb">sRGB</option>
+        </select>
+      </div>
+
       <div style={{ display: "flex", gap: 6 }}>
         <select
           className="glass-select"

@@ -1749,12 +1749,15 @@ pub fn update_video_state(
     trim_in: Option<u64>,
     trim_out: Option<Option<u64>>,
     temporal: Option<spektrafilm_video::TemporalParams>,
+    preview_max_dim: Option<u32>,
+    output_max_dim: Option<Option<u32>>,
     codec: Option<String>,
     crf: Option<u32>,
     encoder_preset: Option<String>,
     audio_copy: Option<bool>,
     parallel_encode: Option<bool>,
     use_hardware_encoder: Option<bool>,
+    overwrite: Option<bool>,
     loop_enabled: Option<bool>,
     app: AppHandle,
     backend: State<'_, AppBackend>,
@@ -1776,6 +1779,12 @@ pub fn update_video_state(
             if let Some(t) = temporal {
                 s.video.temporal = t;
             }
+            if let Some(pd) = preview_max_dim {
+                s.video.preview_max_dim = pd.clamp(160, 2560);
+            }
+            if let Some(od) = output_max_dim {
+                s.video.output_max_dim = od.map(|v| v.clamp(160, 4320));
+            }
             if let Some(cd) = codec {
                 s.video.codec = cd;
             }
@@ -1793,6 +1802,9 @@ pub fn update_video_state(
             }
             if let Some(hw) = use_hardware_encoder {
                 s.video.use_hardware_encoder = hw;
+            }
+            if let Some(ov) = overwrite {
+                s.video.overwrite = ov;
             }
             if let Some(l) = loop_enabled {
                 s.video.loop_enabled = l;

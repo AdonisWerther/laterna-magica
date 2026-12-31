@@ -35,6 +35,12 @@ interface RightInspectorProps {
   onRequestPresetThumbs: (kind: "paper" | "scanner" | "leak" | "scratch" | "texture") => void;
   onRecipeChange: (next: StudioRecipe, commit?: boolean) => void;
   onTemporalChange: (next: TemporalParams) => void;
+  onUpdateVideoState: (patch: {
+    frame?: number;
+    trimIn?: number;
+    trimOut?: number | null;
+    previewMaxDim?: number;
+  }) => void;
   onResetModule: (m: ModuleId) => void;
   onApplyStarterLook: (id: string) => void;
   onLoadPreset: (id: string) => void;
@@ -51,10 +57,13 @@ interface RightInspectorProps {
   onApplyMatchCandidate: (idx: number) => void;
   onUpdateMatchControls: (c: ReferenceTransferControls) => void;
   onToggleRefGrade: () => void;
+  onClearRefGrade: () => void;
+  onJumpToLut: () => void;
   onLoadSecondExp: () => void;
   onClearSecondExp: () => void;
-  onRotate: (dir: "ccw" | "cw") => void;
+  onRotate: (dir: "ccw" | "cw" | "180" | "reset") => void;
   onToggleCrop: () => void;
+  onResetCrop: () => void;
   onCropPreset: (aspect: CropAspectPreset, orient: CropOrientation) => void;
   cropOrientation: CropOrientation;
   onFlipCropOrientation: () => void;
@@ -86,6 +95,7 @@ export function RightInspector(props: RightInspectorProps) {
           onApplyStarterLook={props.onApplyStarterLook}
           onLoadPreset={props.onLoadPreset}
           onSavePreset={props.onSavePreset}
+          onClearRefGrade={props.onClearRefGrade}
           t={t}
         />
 
@@ -126,6 +136,8 @@ export function RightInspector(props: RightInspectorProps) {
           onApplyCandidate={props.onApplyMatchCandidate}
           onUpdateControls={props.onUpdateMatchControls}
           onToggleGrade={props.onToggleRefGrade}
+          onSavePreset={props.onSavePreset}
+          onJumpToLut={props.onJumpToLut}
           onReset={() => props.onResetModule("match")}
           t={t}
         />
@@ -153,6 +165,7 @@ export function RightInspector(props: RightInspectorProps) {
           onRecipeChange={props.onRecipeChange}
           onRotate={props.onRotate}
           onToggleCrop={props.onToggleCrop}
+          onResetCrop={props.onResetCrop}
           onCropPreset={props.onCropPreset}
           onFlipCropOrientation={props.onFlipCropOrientation}
           onReset={() => props.onResetModule("frame")}
@@ -165,6 +178,7 @@ export function RightInspector(props: RightInspectorProps) {
           snapshot={snapshot}
           onRecipeChange={props.onRecipeChange}
           onTemporalChange={props.onTemporalChange}
+          onUpdateVideoState={props.onUpdateVideoState}
           onReset={() => props.onResetModule("video")}
           t={t}
         />

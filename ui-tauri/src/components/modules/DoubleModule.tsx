@@ -2,6 +2,7 @@ import { Blend, Plus } from "lucide-react";
 import { protocolUrl } from "../../lib/tauri";
 import type { Translator } from "../../lib/i18n";
 import type {
+  DoubleExposureFitMode,
   DoubleExposureMode,
   DoubleExposurePreset,
   OpticalColorFilter,
@@ -15,12 +16,15 @@ const RGB = "46, 204, 152";
 
 const GELS: { id: OpticalColorFilter; color: string; label: string }[] = [
   { id: "none", color: "#d8dce4", label: "Ohne" },
+  { id: "red25", color: "#d94b4b", label: "Rot 25 (R)" },
   { id: "orange21", color: "#e5894b", label: "Orange 21" },
-  { id: "red25", color: "#d94b4b", label: "Rot 25" },
-  { id: "blue80_a", color: "#3d83f2", label: "Blau 80A" },
-  { id: "cyan", color: "#2cc2d8", label: "Cyan" },
-  { id: "magenta", color: "#a852f2", label: "Magenta" },
+  { id: "yellow8", color: "#eab93a", label: "Gelb 8" },
   { id: "green11", color: "#4ac97a", label: "Grün 11" },
+  { id: "cyan", color: "#2cc2d8", label: "Cyan" },
+  { id: "blue80_a", color: "#3d83f2", label: "Blau 80A" },
+  { id: "magenta", color: "#a852f2", label: "Magenta" },
+  { id: "warm85_b", color: "#e09b5c", label: "Warm 85B" },
+  { id: "cool82_c", color: "#6ea7e8", label: "Kühl 82C" },
 ];
 
 interface DoubleModuleProps {
@@ -66,7 +70,7 @@ export function DoubleModule({
       onToggleActive={() => updateRecipe((r) => { r.double_exposure.active = !r.double_exposure.active; }, true)}
       onReset={onReset}
     >
-      {/* Side-by-side Exposure 1 & 2 cards (sheet3) */}
+      {/* Side-by-side Exposure 1 & 2 cards */}
       <div className="de-cards-row">
         <div className="de-card">
           <div className="de-card-thumb">
@@ -104,7 +108,15 @@ export function DoubleModule({
         </div>
       </div>
 
-      {/* Mode segmented bar matching sheet3 */}
+      {snapshot.secondExposurePath && (
+        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <button type="button" className="mini-chip" onClick={onClearSecond}>
+            {t("double.clear_exp2", "2. Bild entfernen")}
+          </button>
+        </div>
+      )}
+
+      {/* Mode segmented bar */}
       <SegmentedBar<DoubleExposureMode>
         rgb={RGB}
         value={de.mode}
@@ -116,73 +128,76 @@ export function DoubleModule({
         onChange={(m) => updateRecipe((r) => { r.double_exposure.mode = m; r.double_exposure.active = true; }, true)}
       />
 
-      {/* Circular spectral gel swatches matching sheet3 */}
+      {/* Spectral Optical Gels — BOTH Exposure 1 & Exposure 2 (all 10 gels!) */}
+      <span className="de-gel-label">Optisches Gel — 2. Belichtung</span>
       <div className="de-gel-row">
         {GELS.map((g) => (
           <button
-            key={g.id}
+            key={`e2-${g.id}`}
             type="button"
             className={`de-gel-swatch ${de.exp2_filter === g.id ? "is-active" : ""}`}
             style={{ background: g.color }}
-            title={g.label}
+            title={`Exp 2: ${g.label}`}
             onClick={() => updateRecipe((r) => { r.double_exposure.exp2_filter = g.id; r.double_exposure.active = true; }, true)}
           />
         ))}
       </div>
+      {de.exp2_filter !== "none" && (
+        <SliderRow
+          label="Gel-Stärke Exp 2"
+          value={de.exp2_filter_strength * 100}
+          min={0}
+          max={100}
+          step={1}
+          defaultValue={100}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.exp2_filter_strength = v / 100; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp2_filter_strength = v / 100; }, true)}
+        />
+      )}
 
-      {/* Primary 1-row sliders matching sheet3 */}
-      <SliderRow
-        label={t("double.mix_ev", "Misch-EV")}
-        value={de.exp2_ev}
-        min={-3}
-        max={2}
-        step={0.05}
-        defaultValue={-1.0}
-        format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}`}
-        onChange={(v) => updateRecipe((r) => { r.double_exposure.exp2_ev = v; })}
-        onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp2_ev = v; }, true)}
-      />
-      <SliderRow
-        label={t("double.offset", "Versatz X/Y")}
-        value={de.offset_x * 100}
-        min={-50}
-        max={50}
-        step={1}
-        defaultValue={0}
-        format={(v) => `${Math.round(v)}%`}
-        onChange={(v) => updateRecipe((r) => { r.double_exposure.offset_x = v / 100; })}
-        onCommit={(v) => updateRecipe((r) => { r.double_exposure.offset_x = v / 100; }, true)}
-      />
-      <SliderRow
-        label={t("double.splitzer", "Splitzer")}
-        value={de.splitzer_position * 100}
-        min={10}
-        max={90}
-        step={1}
-        defaultValue={50}
-        format={(v) => `${Math.round(v)}%`}
-        onChange={(v) => updateRecipe((r) => { r.double_exposure.splitzer_position = v / 100; if (r.double_exposure.splitzer_mode === "off") r.double_exposure.splitzer_mode = "left_right"; })}
-        onCommit={(v) => updateRecipe((r) => { r.double_exposure.splitzer_position = v / 100; }, true)}
-      />
-      <SliderRow
-        label={t("double.intermittency", "Intermittenz")}
-        value={de.intermittency_decay * 100}
-        min={0}
-        max={65}
-        step={1}
-        defaultValue={8}
-        format={(v) => `${Math.round(v)}%`}
-        onChange={(v) => updateRecipe((r) => { r.double_exposure.intermittency_decay = v / 100; })}
-        onCommit={(v) => updateRecipe((r) => { r.double_exposure.intermittency_decay = v / 100; }, true)}
+      <span className="de-gel-label">Optisches Gel — 1. Belichtung (Basis)</span>
+      <div className="de-gel-row">
+        {GELS.map((g) => (
+          <button
+            key={`e1-${g.id}`}
+            type="button"
+            className={`de-gel-swatch ${de.exp1_filter === g.id ? "is-active" : ""}`}
+            style={{ background: g.color }}
+            title={`Exp 1: ${g.label}`}
+            onClick={() => updateRecipe((r) => { r.double_exposure.exp1_filter = g.id; r.double_exposure.active = true; }, true)}
+          />
+        ))}
+      </div>
+      {de.exp1_filter !== "none" && (
+        <SliderRow
+          label="Gel-Stärke Exp 1"
+          value={de.exp1_filter_strength * 100}
+          min={0}
+          max={100}
+          step={1}
+          defaultValue={100}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.exp1_filter_strength = v / 100; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp1_filter_strength = v / 100; }, true)}
+        />
+      )}
+      <ToggleRow
+        label="Filterfaktor-Kompensation"
+        checked={de.filter_factor_comp}
+        small
+        onChange={(v) => updateRecipe((r) => { r.double_exposure.filter_factor_comp = v; }, true)}
       />
 
-      <SubSection title={t("double.advanced", "Chemie, Geometrie & Presets")}>
+      {/* 1. Presets & Radiometrie */}
+      <SubSection title={t("double.radiometry", "Presets & Radiometrie")} defaultOpen>
         <div className="chip-row">
           {presets.map((p) => (
             <button
               key={p.id}
               type="button"
               className={`mini-chip ${de.preset_id === p.id ? "is-active" : ""}`}
+              title={p.description}
               onClick={() =>
                 updateRecipe((r) => {
                   r.double_exposure = {
@@ -215,16 +230,236 @@ export function DoubleModule({
             </button>
           ))}
         </div>
+        <ToggleRow
+          label={t("double.swap", "Belichtungen tauschen")}
+          checked={de.swap_exposures}
+          small
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.swap_exposures = v; }, true)}
+        />
+        <ToggleRow
+          label="Auto-EV-Balance"
+          checked={de.auto_balance_ev}
+          small
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.auto_balance_ev = v; }, true)}
+        />
         <SliderRow
-          label={t("double.exp1_ev", "Basis-EV")}
+          label={t("double.exp1_ev", "Basis-EV (Exp 1)")}
           value={de.exp1_ev}
-          min={-3}
-          max={2}
+          min={-3.0}
+          max={2.0}
           step={0.05}
           defaultValue={-1.0}
-          format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}`}
+          format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} EV`}
           onChange={(v) => updateRecipe((r) => { r.double_exposure.exp1_ev = v; })}
           onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp1_ev = v; }, true)}
+        />
+        <SliderRow
+          label={t("double.mix_ev", "Misch-EV (Exp 2)")}
+          value={de.exp2_ev}
+          min={-3.0}
+          max={2.0}
+          step={0.05}
+          defaultValue={-1.0}
+          format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} EV`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.exp2_ev = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp2_ev = v; }, true)}
+        />
+        <SliderRow
+          label="SDR-Lichter-Exp."
+          value={de.sdr_highlight_expand * 100}
+          min={0}
+          max={100}
+          step={1}
+          defaultValue={30}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.sdr_highlight_expand = v / 100; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.sdr_highlight_expand = v / 100; }, true)}
+        />
+      </SubSection>
+
+      {/* 2. Fotochemie (Reziprozität & Latenz) */}
+      <SubSection title={t("double.photochemistry", "Fotochemie (Reziprozität & Latenz)")}>
+        <SliderRow
+          label={t("double.intermittency", "Intermittenz-Effekt")}
+          value={de.intermittency_decay * 100}
+          min={0}
+          max={65}
+          step={1}
+          defaultValue={8}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.intermittency_decay = v / 100; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.intermittency_decay = v / 100; }, true)}
+        />
+        <SliderRow
+          label="Schwarzschild p"
+          value={de.reciprocity_p}
+          min={0.75}
+          max={1.0}
+          step={0.01}
+          defaultValue={0.85}
+          format={(v) => v.toFixed(2)}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.reciprocity_p = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.reciprocity_p = v; }, true)}
+        />
+        <SliderRow
+          label="Clayden-Desens."
+          value={de.clayden_desensitize * 100}
+          min={0}
+          max={85}
+          step={1}
+          defaultValue={0}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.clayden_desensitize = v / 100; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.clayden_desensitize = v / 100; }, true)}
+        />
+        <SliderRow
+          label="Grundschleier (Fog)"
+          value={de.pre_flash_fog}
+          min={0}
+          max={0.08}
+          step={0.002}
+          defaultValue={0}
+          format={(v) => v.toFixed(3)}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.pre_flash_fog = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.pre_flash_fog = v; }, true)}
+        />
+        <SliderRow
+          label="Redscale Exp 2"
+          value={de.redscale_exp2 * 100}
+          min={0}
+          max={100}
+          step={1}
+          defaultValue={0}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.redscale_exp2 = v / 100; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.redscale_exp2 = v / 100; }, true)}
+        />
+      </SubSection>
+
+      {/* 3. Dunkelkammer (Mode B Sandwich / Mode C Split-Print) */}
+      {de.mode !== "in_camera_emulsion" && (
+        <SubSection title="Dunkelkammer (Sandwich / Split-Print)" defaultOpen>
+          <select
+            className="glass-select"
+            value={de.second_film_profile ?? ""}
+            onChange={(e) =>
+              updateRecipe((r) => {
+                r.double_exposure.second_film_profile = e.target.value === "" ? null : e.target.value;
+              }, true)
+            }
+          >
+            <option value="">2. Filmstock: Gleicher Film</option>
+            {snapshot.filmCatalog.map((f) => (
+              <option key={f.id} value={f.id}>{f.display_name}</option>
+            ))}
+          </select>
+          <SliderRow
+            label="Gamma Exp 2"
+            value={de.exp2_density_gamma}
+            min={0.65}
+            max={1.45}
+            step={0.01}
+            defaultValue={1.0}
+            format={(v) => `${v.toFixed(2)}×`}
+            onChange={(v) => updateRecipe((r) => { r.double_exposure.exp2_density_gamma = v; })}
+            onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp2_density_gamma = v; }, true)}
+          />
+          <SliderRow
+            label="Vergrößerer-Komp."
+            value={de.darkroom_enlarger_comp_ev}
+            min={-2.0}
+            max={3.0}
+            step={0.05}
+            defaultValue={0}
+            format={(v) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} EV`}
+            onChange={(v) => updateRecipe((r) => { r.double_exposure.darkroom_enlarger_comp_ev = v; })}
+            onCommit={(v) => updateRecipe((r) => { r.double_exposure.darkroom_enlarger_comp_ev = v; }, true)}
+          />
+          {de.mode === "negative_sandwich" ? (
+            <>
+              <SliderRow
+                label="Dichte-Balance"
+                value={de.sandwich_density_balance}
+                min={0.25}
+                max={1.75}
+                step={0.02}
+                defaultValue={1.0}
+                format={(v) => v.toFixed(2)}
+                onChange={(v) => updateRecipe((r) => { r.double_exposure.sandwich_density_balance = v; })}
+                onCommit={(v) => updateRecipe((r) => { r.double_exposure.sandwich_density_balance = v; }, true)}
+              />
+              <SliderRow
+                label="Träger-Schichten"
+                value={de.sandwich_base_layers}
+                min={1.0}
+                max={2.0}
+                step={0.05}
+                defaultValue={2.0}
+                format={(v) => `${v.toFixed(2)}×`}
+                onChange={(v) => updateRecipe((r) => { r.double_exposure.sandwich_base_layers = v; })}
+                onCommit={(v) => updateRecipe((r) => { r.double_exposure.sandwich_base_layers = v; }, true)}
+              />
+            </>
+          ) : (
+            <SliderRow
+              label="Split-Verhältnis"
+              value={de.paper_split_ratio * 100}
+              min={10}
+              max={90}
+              step={1}
+              defaultValue={50}
+              format={(v) => `${Math.round(v)}%`}
+              onChange={(v) => updateRecipe((r) => { r.double_exposure.paper_split_ratio = v / 100; })}
+              onCommit={(v) => updateRecipe((r) => { r.double_exposure.paper_split_ratio = v / 100; }, true)}
+            />
+          )}
+        </SubSection>
+      )}
+
+      {/* 4. Ausrichtung & Splitzer */}
+      <SubSection title={t("double.alignment", "Ausrichtung & Splitzer")}>
+        <SegmentedBar<DoubleExposureFitMode>
+          rgb={RGB}
+          value={de.fit_mode}
+          options={[
+            { value: "cover", label: "Cover" },
+            { value: "contain", label: "Contain" },
+            { value: "stretch", label: "Stretch" },
+          ]}
+          onChange={(fm) => updateRecipe((r) => { r.double_exposure.fit_mode = fm; }, true)}
+        />
+        <SliderRow
+          label="Versatz X"
+          value={de.offset_x * 100}
+          min={-50}
+          max={50}
+          step={1}
+          defaultValue={0}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.offset_x = v / 100; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.offset_x = v / 100; }, true)}
+        />
+        <SliderRow
+          label="Versatz Y"
+          value={de.offset_y * 100}
+          min={-50}
+          max={50}
+          step={1}
+          defaultValue={0}
+          format={(v) => `${Math.round(v)}%`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.offset_y = v / 100; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.offset_y = v / 100; }, true)}
+        />
+        <SliderRow
+          label="Skalierung"
+          value={de.scale}
+          min={0.5}
+          max={2.0}
+          step={0.01}
+          defaultValue={1.0}
+          format={(v) => `${v.toFixed(2)}×`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.scale = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.scale = v; }, true)}
         />
         <SliderRow
           label={t("double.rotation", "Drehung")}
@@ -237,28 +472,107 @@ export function DoubleModule({
           onChange={(v) => updateRecipe((r) => { r.double_exposure.rotation_deg = v; })}
           onCommit={(v) => updateRecipe((r) => { r.double_exposure.rotation_deg = v; }, true)}
         />
-        <select
-          className="glass-select"
-          value={de.splitzer_mode}
-          onChange={(e) => updateRecipe((r) => { r.double_exposure.splitzer_mode = e.target.value as SplitzerMode; }, true)}
-        >
-          <option value="off">Splitzer: Aus</option>
-          <option value="left_right">Links / Rechts</option>
-          <option value="top_bottom">Oben / Unten</option>
-          <option value="diagonal">Diagonal</option>
-          <option value="radial_center">Radial</option>
-        </select>
-        <ToggleRow
-          label={t("double.swap", "Belichtungen tauschen")}
-          checked={de.swap_exposures}
-          small
-          onChange={(v) => updateRecipe((r) => { r.double_exposure.swap_exposures = v; }, true)}
+        <SliderRow
+          label="Weichzeichnung Exp 2"
+          value={de.exp2_softness_sigma}
+          min={0}
+          max={8.0}
+          step={0.1}
+          defaultValue={0}
+          format={(v) => `${v.toFixed(1)} px`}
+          onChange={(v) => updateRecipe((r) => { r.double_exposure.exp2_softness_sigma = v; })}
+          onCommit={(v) => updateRecipe((r) => { r.double_exposure.exp2_softness_sigma = v; }, true)}
         />
-        {snapshot.secondExposurePath && (
-          <button type="button" className="mini-chip" onClick={onClearSecond}>
-            {t("double.clear_exp2", "2. Bild entfernen")}
+        <div style={{ display: "flex", gap: 6 }}>
+          <button
+            type="button"
+            className={`mini-chip ${de.flip_horizontal ? "is-active" : ""}`}
+            style={{ flex: 1 }}
+            onClick={() => updateRecipe((r) => { r.double_exposure.flip_horizontal = !r.double_exposure.flip_horizontal; }, true)}
+          >
+            Spiegeln H
           </button>
+          <button
+            type="button"
+            className={`mini-chip ${de.flip_vertical ? "is-active" : ""}`}
+            style={{ flex: 1 }}
+            onClick={() => updateRecipe((r) => { r.double_exposure.flip_vertical = !r.double_exposure.flip_vertical; }, true)}
+          >
+            Spiegeln V
+          </button>
+        </div>
+
+        <span className="rgb-group-label">{t("double.splitzer", "Splitzer-Blende")}</span>
+        <div className="chip-row">
+          {(
+            [
+              ["off", "Aus"],
+              ["left_right", "L/R"],
+              ["top_bottom", "O/U"],
+              ["diagonal", "Diag"],
+              ["radial_center", "Radial"],
+            ] as [SplitzerMode, string][]
+          ).map(([val, lbl]) => (
+            <button
+              key={val}
+              type="button"
+              className={`mini-chip ${de.splitzer_mode === val ? "is-active" : ""}`}
+              onClick={() => updateRecipe((r) => { r.double_exposure.splitzer_mode = val; }, true)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+        {de.splitzer_mode !== "off" && (
+          <>
+            <SliderRow
+              label="Splitzer-Position"
+              value={de.splitzer_position * 100}
+              min={10}
+              max={90}
+              step={1}
+              defaultValue={50}
+              format={(v) => `${Math.round(v)}%`}
+              onChange={(v) => updateRecipe((r) => { r.double_exposure.splitzer_position = v / 100; })}
+              onCommit={(v) => updateRecipe((r) => { r.double_exposure.splitzer_position = v / 100; }, true)}
+            />
+            <SliderRow
+              label="Splitzer-Weichheit"
+              value={de.splitzer_feather * 100}
+              min={0}
+              max={45}
+              step={1}
+              defaultValue={15}
+              format={(v) => `${Math.round(v)}%`}
+              onChange={(v) => updateRecipe((r) => { r.double_exposure.splitzer_feather = v / 100; })}
+              onCommit={(v) => updateRecipe((r) => { r.double_exposure.splitzer_feather = v / 100; }, true)}
+            />
+            <ToggleRow
+              label="Masken-Seiten tauschen"
+              checked={de.splitzer_swap}
+              small
+              onChange={(v) => updateRecipe((r) => { r.double_exposure.splitzer_swap = v; }, true)}
+            />
+          </>
         )}
+        <button
+          type="button"
+          className="mini-chip"
+          style={{ width: "100%", textAlign: "center" }}
+          onClick={() =>
+            updateRecipe((r) => {
+              r.double_exposure.offset_x = 0;
+              r.double_exposure.offset_y = 0;
+              r.double_exposure.scale = 1.0;
+              r.double_exposure.rotation_deg = 0;
+              r.double_exposure.flip_horizontal = false;
+              r.double_exposure.flip_vertical = false;
+              r.double_exposure.exp2_softness_sigma = 0;
+            }, true)
+          }
+        >
+          Ausrichtung zurücksetzen
+        </button>
       </SubSection>
     </ModuleAccordion>
   );
