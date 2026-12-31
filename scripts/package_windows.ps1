@@ -2,6 +2,8 @@ param(
     [string]$Version = "1.1.0",
     [string]$OutDir = "dist\LaternaMagica-win64",
     [string]$FfmpegDir = "",
+    [ValidateSet("tauri", "egui")]
+    [string]$Ui = "tauri",
     [switch]$SkipFfmpegBundle
 )
 
@@ -18,9 +20,18 @@ if ($mingwBin) {
     $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 }
 
-Write-Host "=== Building release binaries (v$Version) ==="
-cargo build --release -p spektrafilm-gui --bin LaternaMagica
-if ($LASTEXITCODE -ne 0) { throw "Release build of LaternaMagica failed ($LASTEXITCODE)" }
+Write-Host "=== Building release binaries (v$Version, ui=$Ui) ==="
+if ($Ui -eq "tauri") {
+    Write-Host "=== Building ui-tauri frontend ==="
+    npm --prefix ui-tauri run build
+    if ($LASTEXITCODE -ne 0) { throw "ui-tauri frontend build failed ($LASTEXITCODE)" }
+
+    cargo build --release -p laterna-tauri --bin laterna-tauri
+    if ($LASTEXITCODE -ne 0) { throw "Release build of laterna-tauri failed ($LASTEXITCODE)" }
+} else {
+    cargo build --release -p spektrafilm-gui --bin LaternaMagica
+    if ($LASTEXITCODE -ne 0) { throw "Release build of LaternaMagica (egui) failed ($LASTEXITCODE)" }
+}
 
 cargo build --release -p spektrafilm-cli --bin spektrafilm
 if ($LASTEXITCODE -ne 0) { throw "Release build of spektrafilm CLI failed ($LASTEXITCODE)" }
@@ -89,7 +100,27 @@ Write-Host "=== Assembling portable bundle: $OutDir ==="
 if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
 New-Item -ItemType Directory -Force -Path $OutDir, "$OutDir\user\presets", "$OutDir\user\luts" | Out-Null
 
-Copy-Item "target\release\LaternaMagica.exe" "$OutDir\LaternaMagica.exe" -Force
+if ($Ui -eq "tauri") {
+    Copy-Item "target\release\laterna-tauri.exe" "$OutDir\LaternaMagica.exe" -Force
+    $wv2Dll = Get-ChildItem -Path "target\release\build\webview2-com-sys*" -Recurse -Filter "WebView2Loader.dll" -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -match '\\x64\\' } |
+        Select-Object -First 1 -ExpandProperty FullName
+    if (-not $wv2Dll) {
+        $wv2Dll = Get-ChildItem -Path "$env:USERPROFILE\.cargo\registry\src" -Recurse -Filter "WebView2Loader.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
+    if ($wv2Dll) {
+        Write-Host "Bundling WebView2Loader.dll from $wv2Dll"
+        Copy-Item $wv2Dll "$OutDir\WebView2Loader.dll" -Force
+    } elseif ($mingwBin) {
+        throw "WebView2Loader.dll (x64) not found under target\release\build\webview2-com-sys* or Cargo registry"
+    } else {
+        Write-Warning "WebView2Loader.dll (x64) not found; assuming static WebView2Loader link on MSVC toolchain."
+    }
+} else {
+    Copy-Item "target\release\LaternaMagica.exe" "$OutDir\LaternaMagica.exe" -Force
+}
 Copy-Item "target\release\spektrafilm.exe" "$OutDir\spektrafilm-cli.exe" -Force
 Copy-Item "target\release\spektrafilm-f64.exe" "$OutDir\spektrafilm-f64.exe" -Force
 Copy-Item "data" "$OutDir\data" -Recurse -Force

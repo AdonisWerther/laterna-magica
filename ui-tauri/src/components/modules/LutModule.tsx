@@ -1,0 +1,139 @@
+import { useState } from "react";
+import { Box, Download, Upload } from "lucide-react";
+import type { Translator } from "../../lib/i18n";
+import type { LutColorSpace, LutPlacement, StudioRecipe, UiSnapshot, WorkflowMode } from "../../types";
+import { ModuleAccordion, SegmentedBar, SliderRow } from "../Controls";
+
+const RGB = "154, 168, 188";
+
+interface LutModuleProps {
+  expanded: boolean;
+  onToggleExpand: () => void;
+  snapshot: UiSnapshot;
+  onRecipeChange: (next: StudioRecipe, commit?: boolean) => void;
+  onImportLut: () => void;
+  onExportS9: (space: LutColorSpace, size: number) => void;
+  onReset: () => void;
+  t: Translator;
+}
+
+export function LutModule({
+  expanded,
+  onToggleExpand,
+  snapshot,
+  onRecipeChange,
+  onImportLut,
+  onExportS9,
+  onReset,
+  t,
+}: LutModuleProps) {
+  const recipe = snapshot.recipe;
+  const [space, setSpace] = useState<LutColorSpace>(snapshot.s9ExportSpace || "v_log");
+  const [size, setSize] = useState<number>(snapshot.s9ExportSize || 33);
+
+  const updateRecipe = (fn: (r: StudioRecipe) => void, commit = false) => {
+    const next: StudioRecipe = structuredClone(recipe);
+    fn(next);
+    onRecipeChange(next, commit);
+  };
+
+  return (
+    <ModuleAccordion
+      rgb={RGB}
+      icon={<Box size={15} strokeWidth={1.9} />}
+      label={t("mod.lut_title", "Lumix LUT")}
+      expanded={expanded}
+      onToggleExpand={onToggleExpand}
+      active={recipe.mode !== "spektrafilm" || Boolean(recipe.lut.lut_id)}
+      onReset={onReset}
+    >
+      <SegmentedBar<WorkflowMode>
+        rgb={RGB}
+        value={recipe.mode}
+        options={[
+          { value: "spektrafilm", label: "Film" },
+          { value: "spektrafilm_plus_lut", label: "+ LUT" },
+          { value: "lut_plus_analog_optics", label: "Nur LUT" },
+        ]}
+        onChange={(m) => updateRecipe((r) => { r.mode = m; }, true)}
+      />
+
+      <div style={{ display: "flex", gap: 6 }}>
+        <select
+          className="glass-select"
+          value={recipe.lut.lut_id ?? ""}
+          onChange={(e) => {
+            const entry = snapshot.luts.find((l) => l.id === e.target.value);
+            updateRecipe((r) => {
+              r.lut.lut_id = entry?.id ?? null;
+              r.lut.lut_name = entry?.display_name ?? null;
+              if (entry && r.mode === "spektrafilm") {
+                r.mode = "spektrafilm_plus_lut";
+              }
+            }, true);
+          }}
+        >
+          <option value="">{t("lut.none", "— Keine LUT —")}</option>
+          {snapshot.luts.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.display_name}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="mini-chip" style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }} onClick={onImportLut}>
+          <Upload size={11.5} />
+          <span>{t("lut.import", "Import")}</span>
+        </button>
+      </div>
+
+      {recipe.lut.lut_id && (
+        <>
+          <SliderRow
+            label={t("lut.strength", "Stärke")}
+            value={recipe.lut.strength * 100}
+            min={0}
+            max={100}
+            step={1}
+            defaultValue={100}
+            format={(v) => `${Math.round(v)}%`}
+            onChange={(v) => updateRecipe((r) => { r.lut.strength = v / 100; })}
+            onCommit={(v) => updateRecipe((r) => { r.lut.strength = v / 100; }, true)}
+          />
+          <SegmentedBar<LutPlacement>
+            rgb={RGB}
+            value={recipe.lut.placement}
+            options={[
+              { value: "pre_film", label: "Vor Film" },
+              { value: "post_film", label: "Nach Film" },
+            ]}
+            onChange={(p) => updateRecipe((r) => { r.lut.placement = p; }, true)}
+          />
+        </>
+      )}
+
+      <div style={{ borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+        <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{t("lut.s9_bake", "Lumix S9 .cube Export")}</span>
+        <div style={{ display: "flex", gap: 5 }}>
+          <select className="glass-select" value={space} onChange={(e) => setSpace(e.target.value as LutColorSpace)}>
+            <option value="v_log">V-Log</option>
+            <option value="srgb">sRGB / Rec.709</option>
+            <option value="adobe_rgb">Adobe RGB</option>
+          </select>
+          <select className="glass-select" style={{ width: 72, flexShrink: 0 }} value={size} onChange={(e) => setSize(parseInt(e.target.value, 10))}>
+            <option value={33}>33³</option>
+            <option value={17}>17³</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          className="glass-export-btn"
+          style={{ width: "100%", justifyContent: "center" }}
+          onClick={() => onExportS9(space, size)}
+        >
+          <Download size={12.5} />
+          <span>{t("lut.export_cube", ".cube LUT exportieren")}</span>
+        </button>
+      </div>
+    </ModuleAccordion>
+  );
+}

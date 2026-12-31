@@ -1,0 +1,103 @@
+:root {
+  /* Base obsidian & glass neutrals */
+  --bg-obsidian: #0c0e12;
+  --bg-deep: #090b0e;
+  --ambient-opacity: 0.14;
+  --glass-opacity: 0.62;
+  --glass-blur: 28px;
+  --glass-surface: rgba(20, 23, 29, var(--glass-opacity));
+  --glass-surface-strong: rgba(16, 19, 25, 0.78);
+  --glass-surface-subtle: rgba(255, 255, 255, 0.045);
+  --glass-surface-hover: rgba(255, 255, 255, 0.08);
+  --glass-border: rgba(255, 255, 255, 0.095);
+  --glass-border-strong: rgba(255, 255, 255, 0.16);
+  --glass-specular: rgba(255, 255, 255, 0.14);
+
+  /* Typography */
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", monospace;
+  --text-primary: #eceff4;
+  --text-secondary: rgba(232, 236, 243, 0.72);
+  --text-muted: rgba(214, 221, 232, 0.48);
+
+  /* 7 Approved Module Accent Colors (RGB triplets for dynamic alpha gradients) */
+  --mod-film-rgb: 230, 169, 74;      /* Amber / Gold */
+  --mod-film: #e6a94a;
+  --mod-optics-rgb: 56, 182, 255;    /* Cyan / Blue */
+  --mod-optics: #38b6ff;
+  --mod-grain-rgb: 228, 92, 92;      /* Coral / Red */
+  --mod-grain: #e45c5c;
+  --mod-match-rgb: 168, 98, 245;     /* Violet / Magenta */
+  --mod-match: #a862f5;
+  --mod-double-rgb: 168, 98, 245;    /* Violet / Magenta */
+  --mod-double: #a862f5;
+  --mod-frame-rgb: 46, 204, 158;     /* Emerald / Teal */
+  --mod-frame: #2ecc9e;
+  --mod-video-rgb: 108, 122, 245;    /* Indigo (7th module color) */
+  --mod-video: #6c7af5;
+  --mod-slate-rgb: 154, 168, 188;    /* Silver / Slate */
+  --mod-slate: #9aa8bc;
+
+  /* Radii */
+  --radius-window: 10px;
+  --radius-panel: 12px;
+  --radius-card: 10px;
+  --radius-control: 7px;
+  --radius-tile: 6px;
+  --radius-pill: 999px;
+
+  /* Elevation shadows */
+  --shadow-panel: 0 18px 46px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-photo: 0 24px 64px rgba(0, 0, 0, 0.62), 0 4px 16px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.065);
+  --shadow-modal: 0 32px 80px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.12);
+
+  /* Shell dimensions */
+  --topbar-h: 46px;
+  --inspector-w: 332px;
+  --filmstrip-h: 112px;
+  --outer-gap: 10px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-obsidian);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.35;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+input[type="text"],
+input[type="search"] {
+  user-select: text;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}

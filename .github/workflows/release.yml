@@ -31,6 +31,19 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui-tauri/package-lock.json
+
+      - name: Build Tauri Milchglas frontend (ui-tauri)
+        shell: pwsh
+        run: |
+          npm --prefix ui-tauri ci
+          npm --prefix ui-tauri run build
+
       - name: Run Rust workspace tests
         shell: pwsh
         run: cargo test --workspace --exclude spektrafilm-gui
